@@ -241,6 +241,13 @@ main.main-inbox{padding-bottom:240px}
 .placement-add>.field{margin-bottom:8px}
 .placement-add .grid2 .field,.placement-add #pl-ensemble .field,
 .placement-add #pl-project .field{margin-bottom:10px}
+/* Inline create inside the asset preview (placement picker + cast editor):
+   the form swaps in under its picker, preview and scroll untouched. */
+.picker-row .picker-new{flex:none}
+.preview-create{border:1px solid var(--line2);background:var(--panel2);
+  border-radius:10px;padding:12px 14px;margin:10px 0}
+.preview-create .field{margin-bottom:10px}
+.preview-create .grid2 .field{margin-bottom:10px}
 .section-head{display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin:26px 0 4px}
 .section-head h2{margin:0;flex:1 1 200px}
 
@@ -2291,6 +2298,121 @@ function syncAssetDraft(){
     prompt:$("as-prompt").value,hostedUrl:$("as-url").value,
     recipeId:$("as-recipe").value,tags:$("as-tags").value,
     reviewState:$("as-review").value,notes:$("as-notes").value};}
+/* ---- inline creation in the asset preview ----
+   Sorting project art constantly surfaces a character/ensemble/project that
+   does not exist yet. Each destination picker (add-placement ×3, depicted
+   cast) carries a "+ New …" button opening a small form in place — same
+   guards and universe swap as the triage dock, but surgical DOM updates
+   only: the preview never re-renders, so scroll and unsaved edits survive.
+   Creating selects the new record in its picker; Bradley still confirms
+   with + Add placement / + Add to cast. */
+function placementCharOptionsHtml(){
+  if(!cat().characters.length)
+    return '<option value="">— No characters yet — create one —</option>';
+  return '<option value="">— Choose character —</option>'+cat().characters.slice()
+    .sort(function(x,y){return x.name.localeCompare(y.name);}).map(function(c){
+      var u=c.universeId?universeById(c.universeId):null;
+      return '<option value="'+esc(c.id)+'">'+esc(c.name+(c.alias?" / "+c.alias:"")+
+        (u?" — "+u.name:" — Unassigned"))+'</option>';}).join("");}
+function placementCollOptionsHtml(kind){
+  var list=collectionsOf(kind).slice().sort(function(x,y){return x.name.localeCompare(y.name);});
+  if(!list.length)return '<option value="">— No '+kind+'s yet — create one —</option>';
+  return '<option value="">— Choose '+kind+' —</option>'+list.map(function(r){
+    var u=r.universeId?universeById(r.universeId):null;
+    return '<option value="'+esc(r.id)+'">'+esc(r.name+(u?" — "+u.name:" — Unassigned"))+'</option>';}).join("");}
+function previewCreatePrefix(context,kind){return "pc-"+context+"-"+kind;}
+/* Universe defaults to where the asset primarily lives (Marvel for an X-Men
+   project asset); Inbox assets fall back to the sidebar filter, like the dock. */
+function previewDefaultUniverseId(a){
+  var uid2=a?primaryUniverseId(a):null;
+  if(uid2)return uid2;
+  return (state.universeFilter!=="all"&&state.universeFilter!=="unassigned")
+    ?state.universeFilter:"";}
+function previewCreateHtml(context,kind,a){
+  var p=previewCreatePrefix(context,kind);
+  var noun=kind;
+  var hint=kind==="character"
+    ?"Gets Costume, Action, Casual, Dinner and Beach/Pool automatically; details can come later."
+    :kind==="ensemble"
+    ?"Members can be added on its page later; the depicted cast stays as recorded on each image."
+    :"Freeform collection — no categories, no cast required.";
+  var namePh=kind==="character"?"e.g. Dinah Laurel Lance"
+    :kind==="ensemble"?"e.g. X-Men":"e.g. X-Men: Costa Rica";
+  var h='<div class="preview-create" role="group" aria-label="Create new '+noun+'">';
+  if(kind==="character"){
+    h+='<div class="grid2">'+
+      '<div class="field"><label for="'+p+'-name">New character name</label>'+
+      '<input id="'+p+'-name" placeholder="'+namePh+'"></div>'+
+      '<div class="field"><label for="'+p+'-alias">Alias / hero name <span class="faint">(optional)</span></label>'+
+      '<input id="'+p+'-alias" placeholder="e.g. Black Canary"></div></div>';
+  }else{
+    h+='<div class="field"><label for="'+p+'-name">New '+noun+' name</label>'+
+      '<input id="'+p+'-name" placeholder="'+namePh+'"></div>';
+  }
+  var defaultUni=previewDefaultUniverseId(a);
+  h+='<div class="field"><label for="'+p+'-universe">Universe</label>'+
+    '<select id="'+p+'-universe" data-prev="'+esc(defaultUni)+'">'+
+    universeOptions(defaultUni,true,true)+'</select>'+
+    '<div class="inline-universe-row" id="'+p+'-universe-row" hidden>'+
+    '<input id="'+p+'-universe-name" placeholder="New universe name, e.g. Marvel" '+
+    'aria-label="New universe name">'+
+    '<button type="button" class="small" data-action="preview-universe-create" '+
+    'data-context="'+context+'" data-kind="'+kind+'" aria-label="Create universe">Create</button>'+
+    '<button type="button" class="ghost small" data-action="preview-universe-cancel" '+
+    'data-context="'+context+'" data-kind="'+kind+'">Cancel</button></div></div>'+
+    '<div class="btn-row">'+
+    '<button type="button" class="small" data-action="preview-create" '+
+    'data-context="'+context+'" data-kind="'+kind+'">Create &amp; select</button>'+
+    '<button type="button" class="ghost small" data-action="preview-create-cancel" '+
+    'data-context="'+context+'" data-kind="'+kind+'">Cancel</button>'+
+    '<span class="muted small-text" id="'+p+'-feedback" role="status">'+esc(hint)+'</span>'+
+    '</div></div>';
+  return h;}
+var previewUniverseReturn={};
+function setPreviewCreateFeedback(context,kind,text,kindOf){
+  var el=$(previewCreatePrefix(context,kind)+"-feedback");if(!el)return;
+  el.textContent=text;
+  el.className="small-text"+(kindOf==="error"?" inline-error":
+    kindOf==="ok"?" inline-ok":" muted");
+  el.setAttribute("role",kindOf==="error"?"alert":"status");}
+function openPreviewCreate(context,kind){
+  var box=$(context==="cast"?"cast-create":"pl-create-"+kind);
+  if(!box)return;
+  if(!box.innerHTML)box.innerHTML=previewCreateHtml(context,kind,assetById(state.assetId));
+  box.hidden=false;
+  var name=$(previewCreatePrefix(context,kind)+"-name");
+  if(name)name.focus();}
+function closePreviewCreate(context,kind,focusPicker){
+  var box=$(context==="cast"?"cast-create":"pl-create-"+kind);
+  if(box)box.hidden=true;
+  if(focusPicker){
+    var btn=document.querySelector("[data-action='preview-new']"+
+      "[data-context='"+context+"'][data-kind='"+kind+"']");
+    if(btn)btn.focus();}}
+/* Rebuild every preview picker after a create (a character made for a
+   placement is immediately castable, and vice versa), preserving current
+   selections; the target picker lands on the new record. */
+function refreshPreviewPickers(context,kind,newId){
+  function refill(id,html,value){
+    var sel=$(id);if(!sel)return;
+    var keep=value!=null?value:sel.value;
+    sel.innerHTML=html;sel.value=keep;
+    if(sel.value!==keep)sel.value="";}
+  refill("pl-character-id",placementCharOptionsHtml(),
+    context==="placement"&&kind==="character"?newId:null);
+  refill("pl-ensemble-id",placementCollOptionsHtml("ensemble"),
+    kind==="ensemble"?newId:null);
+  refill("pl-project-id",placementCollOptionsHtml("project"),
+    kind==="project"?newId:null);
+  if(state.assetId){
+    if(context==="cast"){state.castSearch="";
+      var search=$("cast-search");if(search)search.value="";}
+    refill("cast-character",
+      characterOptionsHtml(castOf(state.assetId).map(function(c){return c.id;}),
+        state.castSearch,
+        cat().characters.length?"— Choose character —"
+          :"— No characters yet — create one —"),
+      context==="cast"?newId:null);}}
 function placementsHtml(a){
   var list=placementsOf(a.id).slice().sort(function(x,y){
     return (y.isPrimary?1:0)-(x.isPrimary?1:0)||placementLabel(x).localeCompare(placementLabel(y));});
@@ -2311,32 +2433,29 @@ function placementsHtml(a){
           esc(p.id)+'">Remove</button>')+
       '</div>';});
   /* add-placement picker: all three sub-forms rendered, toggled in place so
-     unsaved preview edits are never lost to a re-render */
-  var charOpts='<option value="">— Choose character —</option>'+cat().characters.slice()
-    .sort(function(x,y){return x.name.localeCompare(y.name);}).map(function(c){
-      var u=c.universeId?universeById(c.universeId):null;
-      return '<option value="'+esc(c.id)+'">'+esc(c.name+(c.alias?" / "+c.alias:"")+
-        (u?" — "+u.name:" — Unassigned"))+'</option>';}).join("");
+     unsaved preview edits are never lost to a re-render. Each picker has a
+     "+ New …" button opening an inline create form under it. */
   var catOpts=cat().categoryDefs.slice()
     .sort(function(x,y){return (x.sortOrder||0)-(y.sortOrder||0);}).map(function(c){
       return '<option value="'+esc(c.id)+'">'+esc(c.label)+'</option>';}).join("");
-  function collOpts(kind){
-    var list=collectionsOf(kind).slice().sort(function(x,y){return x.name.localeCompare(y.name);});
-    if(!list.length)return '<option value="">— No '+kind+'s yet — create one from the sidebar —</option>';
-    return '<option value="">— Choose '+kind+' —</option>'+list.map(function(r){
-      var u=r.universeId?universeById(r.universeId):null;
-      return '<option value="'+esc(r.id)+'">'+esc(r.name+(u?" — "+u.name:" — Unassigned"))+'</option>';}).join("");}
+  function newBtn(kind){
+    return '<button type="button" class="secondary small picker-new" data-action="preview-new" '+
+      'data-context="placement" data-kind="'+kind+'">+ New '+kind+'</button>';}
   h+='<div class="placement-add"><div class="field"><label for="pl-type">Add placement — collection type <span class="faint">(reference only)</span></label>'+
     '<select id="pl-type"><option value="character">👤 Character + category</option>'+
     '<option value="ensemble">👥 Ensemble</option><option value="project">🗂 Project</option></select></div>'+
     '<div id="pl-character"><div class="grid2">'+
-    '<div class="field"><label for="pl-character-id">Character</label><select id="pl-character-id">'+charOpts+'</select></div>'+
+    '<div class="field"><label for="pl-character-id">Character</label>'+
+    '<div class="picker-row"><select id="pl-character-id">'+placementCharOptionsHtml()+'</select>'+
+    newBtn("character")+'</div></div>'+
     '<div class="field"><label for="pl-category-id">Category</label><select id="pl-category-id">'+catOpts+'</select></div>'+
-    '</div></div>'+
+    '</div><div id="pl-create-character" hidden></div></div>'+
     '<div id="pl-ensemble" hidden><div class="field"><label for="pl-ensemble-id">Ensemble</label>'+
-    '<select id="pl-ensemble-id">'+collOpts("ensemble")+'</select></div></div>'+
+    '<div class="picker-row"><select id="pl-ensemble-id">'+placementCollOptionsHtml("ensemble")+'</select>'+
+    newBtn("ensemble")+'</div></div><div id="pl-create-ensemble" hidden></div></div>'+
     '<div id="pl-project" hidden><div class="field"><label for="pl-project-id">Project</label>'+
-    '<select id="pl-project-id">'+collOpts("project")+'</select></div></div>'+
+    '<div class="picker-row"><select id="pl-project-id">'+placementCollOptionsHtml("project")+'</select>'+
+    newBtn("project")+'</div></div><div id="pl-create-project" hidden></div></div>'+
     '<div class="btn-row"><button type="button" class="secondary small" data-action="placement-add">+ Add placement</button>'+
     '<span class="muted small-text" id="placement-feedback" role="status"></span></div></div>';
   return h;}
@@ -2368,8 +2487,13 @@ function castHtml(a){
     '<input type="search" id="cast-search" placeholder="Search characters…" value="'+esc(state.castSearch)+
     '" aria-label="Search characters to add to cast">'+
     '<select id="cast-character" aria-label="Character to add to depicted cast">'+
-    characterOptionsHtml(cast.map(function(c){return c.id;}),state.castSearch,"— Choose character —")+
-    '</select><button type="button" class="secondary small" data-action="cast-add">+ Add to cast</button></div>';
+    characterOptionsHtml(cast.map(function(c){return c.id;}),state.castSearch,
+      cat().characters.length?"— Choose character —":"— No characters yet — create one —")+
+    '</select><button type="button" class="secondary small picker-new" data-action="preview-new" '+
+    'data-context="cast" data-kind="character">+ New character</button>'+
+    '<button type="button" class="secondary small" data-action="cast-add">+ Add to cast</button></div>'+
+    '<div id="cast-create" hidden></div>'+
+    '<p class="small-text" style="margin:6px 0 0"><span class="muted" id="cast-create-feedback" role="status"></span></p>';
   return h;}
 function coverContext(a){
   if(state.view==="ensemble"&&state.ensembleId&&collectionPlacements("ensemble",state.ensembleId)
@@ -5790,6 +5914,92 @@ var actions={
     syncAssetDraft();
     addCast(a.id,sel.value).then(function(){renderAll();openAsset(a.id);})
       .catch(function(err){showBanner("bad","<p><strong>✕ Cast not updated:</strong> "+esc(errText(err))+"</p>");});},
+  /* inline creation from the preview pickers (placement + cast) */
+  "preview-new":function(el){
+    openPreviewCreate(el.getAttribute("data-context"),el.getAttribute("data-kind"));},
+  "preview-create-cancel":function(el){
+    closePreviewCreate(el.getAttribute("data-context"),el.getAttribute("data-kind"),true);},
+  "preview-universe-create":function(el){
+    var context=el.getAttribute("data-context"),kind=el.getAttribute("data-kind");
+    var p=previewCreatePrefix(context,kind);
+    var input=$(p+"-universe-name");if(!input)return;
+    el.disabled=true;
+    createUniverse(input.value).then(function(u){
+      el.disabled=false;input.value="";
+      refreshSidebar();
+      var sel=$(p+"-universe"),row=$(p+"-universe-row");
+      refreshUniverseSelectEl(sel,u.id);
+      if(sel){sel.hidden=false;sel.setAttribute("data-prev",u.id);}
+      if(row)row.hidden=true;
+      setPreviewCreateFeedback(context,kind,
+        "✓ Universe “"+u.name+"” created and selected.","ok");
+      var name=$(p+"-name");if(name)name.focus();
+    }).catch(function(err){
+      el.disabled=false;
+      setPreviewCreateFeedback(context,kind,err.message||errText(err),"error");
+      input.focus();input.select();});},
+  "preview-universe-cancel":function(el){
+    var context=el.getAttribute("data-context"),kind=el.getAttribute("data-kind");
+    var p=previewCreatePrefix(context,kind);
+    var sel=$(p+"-universe"),row=$(p+"-universe-row");
+    refreshUniverseSelectEl(sel,previewUniverseReturn[p]||"");
+    if(sel){sel.hidden=false;sel.setAttribute("data-prev",previewUniverseReturn[p]||"");
+      sel.focus();}
+    if(row)row.hidden=true;
+    setPreviewCreateFeedback(context,kind,"","");},
+  "preview-create":function(el){
+    var context=el.getAttribute("data-context"),kind=el.getAttribute("data-kind");
+    var p=previewCreatePrefix(context,kind);
+    var nameEl=$(p+"-name"),uniSel=$(p+"-universe"),uniRow=$(p+"-universe-row");
+    if(!nameEl||!uniSel)return;
+    if(uniRow&&!uniRow.hidden){
+      setPreviewCreateFeedback(context,kind,
+        "✕ Create the new universe first, or Cancel/Esc to pick an existing one.","error");
+      var un=$(p+"-universe-name");if(un)un.focus();return;}
+    var name=nameEl.value.trim();
+    if(!name){setPreviewCreateFeedback(context,kind,
+      "✕ Name is required to create a "+kind+".","error");nameEl.focus();return;}
+    var universeId=uniSel.value||null;
+    function fail(err){
+      el.disabled=false;
+      setPreviewCreateFeedback(context,kind,err.message||errText(err),"error");
+      nameEl.focus();nameEl.select();}
+    function done(rec){
+      el.disabled=false;
+      nameEl.value="";
+      var aliasEl=$(p+"-alias");if(aliasEl)aliasEl.value="";
+      closePreviewCreate(context,kind,false);
+      refreshSidebar();
+      refreshPreviewPickers(context,kind,rec.id);
+      var msg="✓ "+kind.charAt(0).toUpperCase()+kind.slice(1)+" “"+rec.name+
+        "” created and selected — "+
+        (context==="cast"?"hit + Add to cast to record them in this image."
+          :"hit + Add placement to reference this image there.");
+      var fb=$(context==="cast"?"cast-create-feedback":"placement-feedback");
+      if(fb){fb.textContent=msg;fb.className="small-text inline-ok";}
+      var picker=$(context==="cast"?"cast-character":"pl-"+kind+"-id");
+      if(picker)picker.focus({preventScroll:true});}
+    el.disabled=true;
+    if(kind==="character"){
+      var nameProblem=characterNameError(name);
+      if(nameProblem){fail(new Error(nameProblem));return;}
+      var aliasEl2=$(p+"-alias");
+      var ch={id:uid(),universeId:universeId,name:name,
+        alias:aliasEl2?aliasEl2.value.trim():"",
+        baseDescription:"",knownGenerationIssues:false,generationIssueNotes:"",
+        priority:"Normal",coverAssetId:null,sortOrder:cat().characters.length,
+        updatedAt:nowIso()};
+      var nChars=cat().characters.length,nCats=cat().characterCategories.length;
+      cat().characters.push(ch);
+      defaultCategoryDefsSorted().forEach(function(c,i){
+        cat().characterCategories.push({characterId:ch.id,categoryId:c.id,sortOrder:i});});
+      saveCatalogue().then(function(){done(ch);},function(err){
+        cat().characters.length=nChars;cat().characterCategories.length=nCats;
+        fail(new Error("✕ Character not created — catalogue could not be saved: "+
+          errText(err)));});
+    }else{
+      createCollection(kind,name,universeId,"").then(done,fail);
+    }},
   "cast-remove":function(el){
     var a=assetById(state.assetId);if(!a)return;
     syncAssetDraft();
@@ -6385,6 +6595,19 @@ document.addEventListener("change",function(ev){
   if(ev.target.id==="new-universe"){
     if(ev.target.value==="__new__")openDialogUniverse();
     else dialogUniverse.returnTo=ev.target.value;}
+  var pcUni=/^(pc-(?:placement|cast)-(?:character|ensemble|project))-universe$/
+    .exec(ev.target.id||"");
+  if(pcUni&&ev.target.value==="__new__"){
+    var pcPrefix=pcUni[1];
+    previewUniverseReturn[pcPrefix]=ev.target.getAttribute("data-prev")||"";
+    var pcRow=$(pcPrefix+"-universe-row"),pcInput=$(pcPrefix+"-universe-name");
+    ev.target.hidden=true;
+    if(pcRow)pcRow.hidden=false;
+    var pcParts=pcPrefix.split("-");
+    setPreviewCreateFeedback(pcParts[1],pcParts[2],
+      "Name the new universe — Enter creates it, Esc goes back.","");
+    if(pcInput){pcInput.focus();pcInput.select();}}
+  else if(pcUni)ev.target.setAttribute("data-prev",ev.target.value);
   if(ev.target.id==="merge-target"){
     var mergeBtn=document.querySelector("[data-action='merge-universe-confirm']");
     var pv=$("merge-preview");
@@ -6418,6 +6641,17 @@ document.addEventListener("keydown",function(ev){
     var bd=document.querySelector("[data-action='create-dialog-universe']");if(bd)bd.click();return;}
   if(ev.key==="Escape"&&ev.target.id==="new-universe-name"){ev.preventDefault();
     var bc2=document.querySelector("[data-action='cancel-dialog-universe']");if(bc2)bc2.click();return;}
+  var pcKey=/^pc-(placement|cast)-(character|ensemble|project)-(name|alias|universe-name)$/
+    .exec(ev.target.id||"");
+  if(pcKey&&(ev.key==="Enter"||ev.key==="Escape")){
+    ev.preventDefault();
+    var pcAction=pcKey[3]==="universe-name"
+      ?(ev.key==="Enter"?"preview-universe-create":"preview-universe-cancel")
+      :(ev.key==="Enter"?"preview-create":"preview-create-cancel");
+    var pcBtn=document.querySelector("[data-action='"+pcAction+"']"+
+      "[data-context='"+pcKey[1]+"'][data-kind='"+pcKey[2]+"']");
+    if(pcBtn)pcBtn.click();
+    return;}
   if(ev.key==="Escape"&&$("modal-back").classList.contains("open"))closeModal();
   if(state.view==="inbox"&&state.cat&&state.inbox.assign.destType==="character"&&
      !$("modal-back").classList.contains("open")&&
@@ -6512,6 +6746,10 @@ window.AnansiGallery={state:state,renderAll:renderAll,newCatalogue:newCatalogue,
   destDescriptor:destDescriptor,addPlacement:addPlacement,
   removePlacementById:removePlacementById,makePrimaryPlacement:makePrimaryPlacement,
   addCast:addCast,removeCast:removeCast,openAsset:openAsset,
+  placementsHtml:placementsHtml,castHtml:castHtml,
+  previewCreateHtml:previewCreateHtml,refreshPreviewPickers:refreshPreviewPickers,
+  placementCollOptionsHtml:placementCollOptionsHtml,
+  placementCharOptionsHtml:placementCharOptionsHtml,
   buildSearchIndex:buildSearchIndex,searchLibrary:searchLibrary,
   assetMatchesFilters:assetMatchesFilters,assetBreadcrumb:assetBreadcrumb,
   coverageColumns:coverageColumns,coverageCounts:coverageCounts,coverageRows:coverageRows,
