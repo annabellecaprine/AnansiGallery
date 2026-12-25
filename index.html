@@ -95,7 +95,7 @@ main{padding:20px 22px 64px;min-width:0}
 .card:hover{border-color:var(--line2);filter:none}
 .card .cover{aspect-ratio:4/3;background:#100c1a;display:flex;align-items:center;justify-content:center;color:var(--faint);
   font-size:.9rem;text-align:center;padding:12px;overflow:hidden}
-.card .cover img{width:100%;height:100%;object-fit:cover;display:block}
+.card .cover img{width:100%;height:100%;object-fit:cover;object-position:center top;display:block}
 .card .body{padding:13px 15px 15px}
 .card .name{font-weight:700;font-size:1.05rem;line-height:1.3}
 .card .alias{color:var(--muted);font-size:.92rem}
@@ -163,6 +163,24 @@ main{padding:20px 22px 64px;min-width:0}
 .danger-zone{border-top:1px solid var(--line);margin-top:18px;padding-top:16px}
 .danger-zone h3{color:var(--bad)}
 [hidden]{display:none !important}
+
+/* inbox / triage (slice 2.5) */
+.inbox-badge{display:inline-flex;align-items:center;gap:5px;font-size:.82rem;font-weight:700;
+  border:1.5px solid var(--gold);color:var(--gold);border-radius:999px;padding:1px 10px;white-space:nowrap}
+.inbox-card{position:relative;background:var(--panel);border:2px solid var(--line);border-radius:12px;overflow:hidden}
+.inbox-card.selected{border-color:var(--gold);box-shadow:0 0 0 2px var(--gold) inset}
+.inbox-card .thumb{border:none;border-radius:0}
+.inbox-select{position:absolute;top:8px;left:8px;z-index:2;min-height:36px;padding:4px 11px;font-size:.86rem;
+  background:rgba(16,12,26,.92);color:var(--ink);border:1.5px solid var(--line2)}
+.inbox-card.selected .inbox-select{background:var(--gold);color:var(--gold-ink);border-color:var(--gold)}
+.inbox-thumb .imgbox img{object-position:center top}
+.assign-grid{display:grid;grid-template-columns:1fr 1fr;gap:0 18px}
+@media(max-width:760px){.assign-grid{grid-template-columns:1fr}}
+.cat-btns{display:flex;flex-wrap:wrap;gap:8px;margin:4px 0 12px}
+.seq-img{background:#100c1a;border:1px solid var(--line);border-radius:12px;min-height:340px;display:flex;
+  align-items:center;justify-content:center;color:var(--muted);text-align:center;padding:14px;overflow:hidden}
+.seq-img img{max-width:100%;max-height:62vh;display:block;border-radius:6px}
+.mode-toggle{display:flex;gap:8px;flex-wrap:wrap}
 </style>
 </head>
 <body>
@@ -179,6 +197,7 @@ main{padding:20px 22px 64px;min-width:0}
 <div id="app"></div>
 
 <input type="file" id="file-import" accept="image/*" multiple hidden>
+<input type="file" id="file-inbox" accept="image/*" multiple hidden>
 <input type="file" id="file-relink" accept="image/*" hidden>
 <input type="file" id="file-restore" accept=".json,application/json" hidden>
 
@@ -214,7 +233,10 @@ var state={
   universeFilter:"all", view:"roster", characterId:null, categoryId:null,
   search:"", sort:"name", importResults:null, banner:null,
   importPanel:{recipeId:"",prompt:"",hostedUrl:"",rename:true},
-  assetId:null, relinkAssetId:null
+  assetId:null, relinkAssetId:null,
+  inbox:{selected:{},lastClickedId:null,sort:"date",mode:"grid",seqIndex:0,
+    assign:{characterId:"",categoryId:"",recipeId:null,prompt:"",search:""},
+    showCreate:false,results:null,assignResults:null,undo:null,busy:false}
 };
 var thumbUrls={}; /* assetId -> object URL */
 
@@ -265,7 +287,7 @@ function defaultRecipe(){return {id:uid(),name:"Tensor comic — Krea-2 + MK Bru
   loraStrength:0.8,notes:""};}
 function newCatalogue(){var t=nowIso();return {schemaVersion:1,revision:0,createdAt:t,updatedAt:t,
   universes:[],categoryDefs:defaultCategoryDefs(),characters:[],characterCategories:[],
-  recipes:[defaultRecipe()],assets:[],placements:[],assetCharacters:[]};}
+  recipes:[defaultRecipe()],assets:[],placements:[],assetCharacters:[],recentCharacterIds:[]};}
 function validateCatalogue(c){
   if(!c||typeof c!=="object")return "Not a JSON object.";
   if(c.schemaVersion!==1)return "Unsupported schemaVersion: "+String(c.schemaVersion)+" (expected 1).";
@@ -296,6 +318,19 @@ function coverAsset(ch){
   return null;}
 function universeFolderName(ch){var u=ch.universeId?universeById(ch.universeId):null;
   return u?sanitizeFolder(u.name):"_Unassigned";}
+function isInboxAsset(a){return cat().placements.some(function(p){
+  return p.assetId===a.id&&p.collectionType==="inbox"&&p.isPrimary;});}
+function inboxAssets(){return cat().assets.filter(isInboxAsset);}
+function inboxCount(){return inboxAssets().length;}
+function defaultCategoryDefsSorted(){return cat().categoryDefs.filter(function(c){return c.isDefault;})
+  .sort(function(a,b){return (a.sortOrder||0)-(b.sortOrder||0);});}
+function touchRecentCharacter(id){
+  if(!Array.isArray(cat().recentCharacterIds))cat().recentCharacterIds=[];
+  cat().recentCharacterIds=[id].concat(cat().recentCharacterIds.filter(function(x){return x!==id;})).slice(0,8);}
+function isImageFile(file){
+  var ext=extOf(file.name);
+  var imageExts=["png","jpg","jpeg","webp","gif","avif","bmp"];
+  return imageExts.indexOf(ext)>=0||(file.type&&file.type.indexOf("image/")===0);}
 
 /* ================= save / load ================= */
 function setSaveStatus(){
@@ -379,6 +414,7 @@ function loadCatalogueFromRoot(){
       if(parsed&&parsed.spike===true){state.spikeWarning=true;state.cat=null;state.loadedRevision=null;return;}
       var problem=validateCatalogue(parsed);
       if(problem)throw new Error("catalogue.json failed validation: "+problem+" Nothing was overwritten.");
+      if(!Array.isArray(parsed.recentCharacterIds))parsed.recentCharacterIds=[];
       state.cat=parsed;state.loadedRevision=parsed.revision;state.spikeWarning=false;
       state.lastSaveAt=parsed.updatedAt||null;
       return getDir(state.root,[META_DIR,"thumbs"],true).then(function(){
@@ -446,8 +482,9 @@ function renderAll(){renderToolbar();renderBanners();setSaveStatus();
   var app=$("app");
   if(!state.cat){app.innerHTML=connectHtml();return;}
   app.innerHTML='<div class="layout"><aside class="sidebar">'+sidebarHtml()+'</aside><main>'+
-    (state.view==="character"&&characterById(state.characterId)?characterHtml():rosterHtml())+'</main></div>';
-  loadThumbs();
+    (state.view==="inbox"?inboxHtml():
+     state.view==="character"&&characterById(state.characterId)?characterHtml():rosterHtml())+'</main></div>';
+  loadThumbs();loadSeqImage();
 }
 function connectHtml(){
   var supported=(typeof window.showDirectoryPicker==="function")&&window.isSecureContext;
@@ -483,7 +520,12 @@ function sidebarHtml(){
     if(filter==="all")return true;
     if(filter==="unassigned")return !c.universeId;
     return c.universeId===filter;}).length;}
-  var h='<h2>Universes</h2>';
+  var nInbox=inboxCount();
+  var h='<h2>Inbox</h2><div style="display:flex;align-items:center;gap:2px">'+
+    '<button type="button" class="uni-item'+(state.view==="inbox"?" active":"")+'" data-action="open-inbox">'+
+    '<span class="grow">📥 Bulk import</span>'+
+    (nInbox?'<span class="inbox-badge">📥 '+nInbox+' unassigned</span>':'<span class="count">empty</span>')+
+    '</button></div><h2 style="margin-top:18px">Universes</h2>';
   h+=uniItemHtml("all","All characters",countFor("all"),false);
   cat().universes.slice().sort(function(a,b){return (a.sortOrder||0)-(b.sortOrder||0)||a.name.localeCompare(b.name);})
     .forEach(function(u){h+=uniItemHtml(u.id,u.name,countFor(u.id),true);});
@@ -696,6 +738,253 @@ function importResultsHtml(){
   return h;
 }
 
+
+/* ================= inbox triage view (slice 2.5) ================= */
+function sortedInboxAssets(){
+  var list=inboxAssets().slice();
+  var sort=state.inbox.sort;
+  list.sort(function(a,b){
+    if(sort==="filename")return String(a.originalFilename||a.title).localeCompare(String(b.originalFilename||b.title));
+    if(sort==="size")return (b.fileSize||0)-(a.fileSize||0);
+    return String(a.importedAt).localeCompare(String(b.importedAt))||
+      String(a.originalFilename||"").localeCompare(String(b.originalFilename||""));});
+  return list;
+}
+function pruneInboxSelection(list){
+  var ids={};list.forEach(function(a){ids[a.id]=true;});
+  Object.keys(state.inbox.selected).forEach(function(id){
+    if(!ids[id])delete state.inbox.selected[id];});
+}
+function selectedInboxAssets(list){
+  return list.filter(function(a){return state.inbox.selected[a.id];});}
+function seqCurrent(list){
+  if(!list.length)return null;
+  if(state.inbox.seqIndex>=list.length)state.inbox.seqIndex=list.length-1;
+  if(state.inbox.seqIndex<0)state.inbox.seqIndex=0;
+  return list[state.inbox.seqIndex];
+}
+function assignTargetAssets(list){
+  if(state.inbox.mode==="seq"){var cur=seqCurrent(list);return cur?[cur]:[];}
+  return selectedInboxAssets(list);
+}
+function ensureAssignDefaults(){
+  var a=state.inbox.assign;
+  if(a.recipeId===null)a.recipeId=cat().recipes.length?cat().recipes[0].id:"none";
+  if(!a.categoryId){var d=defaultCategoryDefsSorted();if(d.length)a.categoryId=d[0].id;}
+}
+function assignCharacterList(){
+  var recents=(cat().recentCharacterIds||[]).map(characterById).filter(Boolean);
+  var rest=cat().characters.filter(function(c){
+    return recents.indexOf(c)<0;}).sort(function(a,b){return a.name.localeCompare(b.name);});
+  return recents.concat(rest);
+}
+function assignCharacterOptionsHtml(){
+  var a=state.inbox.assign;
+  var q=a.search.trim().toLowerCase();
+  var h='<option value="">— Choose character —</option>';
+  assignCharacterList().forEach(function(c){
+    var u=c.universeId?universeById(c.universeId):null;
+    var label=c.name+(c.alias?" / "+c.alias:"")+(u?" — "+u.name:" — Unassigned");
+    var recent=(cat().recentCharacterIds||[]).indexOf(c.id)>=0;
+    if(q&&(c.name+" "+(c.alias||"")+" "+(u?u.name:"")).toLowerCase().indexOf(q)<0&&c.id!==a.characterId)return;
+    h+='<option value="'+esc(c.id)+'"'+(c.id===a.characterId?" selected":"")+'>'+
+      esc((recent?"↺ ":"")+label)+'</option>';});
+  return h;
+}
+function assignCategoryButtonsHtml(){
+  var a=state.inbox.assign;
+  var ch=a.characterId?characterById(a.characterId):null;
+  var defaults=defaultCategoryDefsSorted();
+  var seen={},cats=[];
+  defaults.forEach(function(c){seen[c.id]=true;cats.push(c);});
+  if(ch)assignedCategories(ch.id).forEach(function(c){
+    if(!seen[c.id]){seen[c.id]=true;cats.push(c);}});
+  return cats.map(function(c){
+    var idx=defaults.indexOf(c);
+    var hot=idx>=0?' <span class="n">('+(idx+1)+')</span>':"";
+    return '<button type="button" class="tab'+(c.id===a.categoryId?" active":"")+
+      '" data-action="assign-category" data-id="'+esc(c.id)+'" aria-pressed="'+(c.id===a.categoryId)+'">'+
+      esc(c.label)+hot+'</button>';}).join("");
+}
+function intakeResultsHtml(){
+  var r=state.inbox.results;if(!r)return "";
+  var h='<div class="import-results" role="status"><strong>Staging results:</strong> '+
+    r.staged.length+' staged in <code>_Inbox/</code> · '+r.duplicates.length+' duplicate(s) not copied · '+
+    r.skipped.length+' non-image(s) skipped · '+r.failed.length+' failed';
+  if(r.staged.length)h+='<p style="margin:8px 0 0" class="muted">Staged files are archived copies — the Downloads originals can be deleted now, before assignment.</p>';
+  if(r.duplicates.length){
+    h+='<p style="margin:10px 0 4px"><strong>Exact duplicates</strong> (same SHA-256 already in the library — no second copy written):</p><ul>'+
+      r.duplicates.map(function(d){return '<li><code>'+esc(d.fileName)+'</code> duplicates “'+esc(d.title)+'” at <code>'+
+        esc(d.path||"")+'</code>'+(d.inInbox?' <span class="muted">(already staged in Inbox)</span>':"")+'</li>';}).join("")+'</ul>';}
+  if(r.skipped.length)h+='<p style="margin:10px 0 4px"><strong>Skipped (not images):</strong> '+
+    r.skipped.map(function(n){return '<code>'+esc(n)+'</code>';}).join(", ")+'</p>';
+  if(r.failed.length)h+='<p style="margin:10px 0 4px"><strong>Failed:</strong></p><ul>'+
+    r.failed.map(function(f){return '<li><code>'+esc(f.fileName)+'</code> — '+esc(f.reason)+'</li>';}).join("")+'</ul>';
+  if(r.notes&&r.notes.length)h+='<ul>'+r.notes.map(function(n){return '<li>'+esc(n)+'</li>';}).join("")+'</ul>';
+  h+='<div class="btn-row" style="margin-top:10px"><button type="button" class="ghost small" data-action="dismiss-inbox-results">Dismiss results</button></div></div>';
+  return h;
+}
+function assignResultsHtml(){
+  var r=state.inbox.assignResults;if(!r)return "";
+  var h='<div class="import-results" role="status"><strong>'+esc(r.title||"Assignment results")+':</strong> '+
+    r.filed.length+' filed · '+r.failed.length+' failed';
+  if(r.filed.length)h+='<ul>'+r.filed.map(function(f){
+    return '<li>“'+esc(f.title)+'” → <code>'+esc(f.path)+'</code></li>';}).join("")+'</ul>';
+  if(r.failed.length)h+='<p style="margin:10px 0 4px"><strong>Failed</strong> (still in Inbox):</p><ul>'+
+    r.failed.map(function(f){return '<li><code>'+esc(f.fileName)+'</code> — '+esc(f.reason)+'</li>';}).join("")+'</ul>';
+  if(r.notes&&r.notes.length)h+='<ul>'+r.notes.map(function(n){return '<li>'+esc(n)+'</li>';}).join("")+'</ul>';
+  h+='<div class="btn-row" style="margin-top:10px"><button type="button" class="ghost small" data-action="dismiss-assign-results">Dismiss results</button></div></div>';
+  return h;
+}
+function assignmentBarHtml(list){
+  ensureAssignDefaults();
+  var a=state.inbox.assign;
+  var targets=assignTargetAssets(list);
+  var ch=a.characterId?characterById(a.characterId):null;
+  var catDef=a.categoryId?categoryById(a.categoryId):null;
+  var canAssign=!state.inbox.busy&&targets.length&&ch&&catDef;
+  var targetText=state.inbox.mode==="seq"
+    ?(targets.length?"Assigning current item: <strong>"+esc(targets[0].originalFilename||targets[0].title)+"</strong>":"No current item.")
+    :(targets.length?targets.length+" item(s) selected.":"Nothing selected — tick items below (or use Select all).");
+  var dest=ch&&catDef?universeFolderName(ch)+"/"+sanitizeFolder(ch.name)+"/"+catDef.folderName+"/":"";
+  var h='<section class="panel" aria-label="Assignment bar"><h2>Assign</h2>'+
+    '<p class="muted small-text" style="margin-top:0">'+targetText+
+    (dest?' Destination: <code>'+esc(dest)+'</code> with rename template <code>'+
+      esc(nameSlug(ch.name))+"_"+esc(nameSlug(catDef.folderName))+'_NNN</code>.':"")+'</p>'+
+    '<div class="assign-grid"><div>'+
+    '<div class="field"><label for="assign-char-search">Character <span class="faint">(search name/alias; ↺ = recent)</span></label>'+
+    '<input id="assign-char-search" type="search" placeholder="Search characters…" value="'+esc(a.search)+'"></div>'+
+    '<div class="field"><label for="assign-character">Assign to</label>'+
+    '<select id="assign-character">'+assignCharacterOptionsHtml()+'</select></div>'+
+    '<div class="btn-row" style="margin-bottom:12px"><button type="button" class="secondary small" data-action="toggle-inline-create">'+
+    (state.inbox.showCreate?"Cancel new character":"+ New character")+'</button></div>';
+  if(state.inbox.showCreate){
+    h+='<div class="field"><label for="inline-char-name">New character name</label>'+
+      '<input id="inline-char-name" placeholder="e.g. Dinah Laurel Lance"></div>'+
+      '<div class="field"><label for="inline-char-universe">Universe</label>'+
+      '<select id="inline-char-universe">'+universeOptions(
+        (state.universeFilter!=="all"&&state.universeFilter!=="unassigned")?state.universeFilter:"",true)+'</select></div>'+
+      '<div class="btn-row" style="margin-bottom:12px"><button type="button" class="small" data-action="create-inline-character">Create &amp; select</button>'+
+      '<span class="muted small-text">Gets the five default categories; details can come later.</span></div>';
+  }
+  h+='</div><div>'+
+    '<label>Category <span class="faint">(hotkeys 1–5 for the defaults)</span></label>'+
+    '<div class="cat-btns">'+assignCategoryButtonsHtml()+'</div>'+
+    '<div class="field"><label for="assign-recipe">Generation recipe</label>'+
+    '<select id="assign-recipe"><option value="none"'+(a.recipeId==="none"?" selected":"")+'>None</option>'+
+    recipeOptions(a.recipeId==="none"?"":a.recipeId,false)+'</select></div>'+
+    '<div class="field"><label for="assign-prompt">Shared prompt <span class="faint">(optional; blank keeps existing)</span></label>'+
+    '<textarea id="assign-prompt" rows="2" placeholder="Prompt that made this batch…">'+esc(a.prompt)+'</textarea></div>'+
+    '</div></div>'+
+    '<div class="btn-row"><button type="button" data-action="do-assign"'+(canAssign?"":" disabled")+'>'+
+    (state.inbox.mode==="seq"?"Assign &amp; next":"Assign selected ("+targets.length+")")+'</button>'+
+    '<button type="button" class="secondary" data-action="undo-assign"'+
+    (state.inbox.undo&&!state.inbox.busy?"":" disabled")+'>↩ Undo last assignment</button>'+
+    (state.inbox.undo?'<span class="muted small-text">'+esc(state.inbox.undo.label)+'</span>':
+      '<span class="muted small-text">Nothing to undo.</span>')+
+    '</div></section>';
+  return h;
+}
+function inboxCardHtml(a){
+  var sel=!!state.inbox.selected[a.id];
+  return '<div class="inbox-card'+(sel?" selected":"")+'">'+
+    '<button type="button" class="inbox-select" data-action="inbox-toggle" data-id="'+esc(a.id)+
+    '" aria-pressed="'+sel+'" aria-label="'+(sel?"Deselect ":"Select ")+esc(a.originalFilename||a.title)+'">'+
+    (sel?"☑ Selected":"☐ Select")+'</button>'+
+    '<button type="button" class="thumb inbox-thumb" data-action="inbox-open" data-id="'+esc(a.id)+'">'+
+    '<span class="imgbox" style="display:flex">'+thumbImgHtml(a,a.title)+'</span>'+
+    '<span class="cap" style="display:block"><span class="t">'+esc(a.originalFilename||a.title)+'</span>'+
+    '<span class="muted">'+fmtBytes(a.fileSize)+' · staged '+esc(fmtTime(a.importedAt))+'</span>'+
+    (a.fileTrashed?'<span class="muted" style="display:block">🗑 File in trash</span>':"")+
+    '</span></button></div>';
+}
+function seqHtml(list){
+  var cur=seqCurrent(list);
+  if(!cur)return "";
+  var i=state.inbox.seqIndex;
+  return '<section class="panel" aria-label="Sequential triage">'+
+    '<div class="btn-row" style="justify-content:space-between;margin-bottom:12px">'+
+    '<button type="button" class="ghost small" data-action="seq-prev"'+(i<=0?" disabled":"")+'>← Previous</button>'+
+    '<strong>Item '+(i+1)+' of '+list.length+'</strong>'+
+    '<button type="button" class="ghost small" data-action="seq-next"'+(i>=list.length-1?" disabled":"")+'>Next →</button></div>'+
+    '<div class="seq-img" id="seq-img-box" data-asset="'+esc(cur.id)+'">Loading original…</div>'+
+    '<p style="margin:12px 0 4px"><strong>'+esc(cur.originalFilename||cur.title)+'</strong></p>'+
+    '<p class="muted small-text" style="margin:0"><code>'+esc(cur.localRelativePath||"")+'</code> · '+
+    fmtBytes(cur.fileSize)+(cur.width&&cur.height?" · "+cur.width+" × "+cur.height+" px":"")+
+    ' · staged '+esc(fmtTime(cur.importedAt))+'</p>'+
+    '<div class="btn-row" style="margin-top:12px">'+
+    '<button type="button" class="secondary small" data-action="open-asset" data-id="'+esc(cur.id)+'">Open asset details</button>'+
+    '<span class="muted small-text">Assign below files this item and advances automatically.</span></div></section>';
+}
+function inboxHtml(){
+  ensureAssignDefaults();
+  var list=sortedInboxAssets();
+  pruneInboxSelection(list);
+  var n=list.length;
+  var selCount=selectedInboxAssets(list).length;
+  var h='<div class="roster-head"><h1>📥 Inbox</h1>'+
+    (n?'<span class="inbox-badge">📥 '+n+' unassigned</span>':'<span class="badge">✓ Inbox empty</span>')+
+    '<div class="mode-toggle" role="group" aria-label="Triage mode">'+
+    '<button type="button" class="'+(state.inbox.mode==="grid"?"":"secondary")+' small" data-action="inbox-mode" data-id="grid">▦ Grid</button>'+
+    '<button type="button" class="'+(state.inbox.mode==="seq"?"":"secondary")+' small" data-action="inbox-mode" data-id="seq">▶ Sequential</button>'+
+    '</div></div>';
+  h+='<section class="panel"><h2>Stage a bulk dump</h2>'+
+    '<p class="muted small-text" style="margin-top:0">Files are <strong>copied</strong> into <code>_Inbox/</code> in your library root '+
+    'with hash and thumbnail computed immediately — source files are never moved or deleted, and Downloads can be purged '+
+    'as soon as staging finishes. Exact duplicates of anything already in the library are flagged, never copied twice. '+
+    'Audit-style import on a character page remains the primary path; this is the secondary one for generation-session dumps.</p>'+
+    '<div class="dropzone" id="inbox-dropzone"><p>Drag &amp; drop many images here, or</p>'+
+    '<div class="btn-row" style="justify-content:center">'+
+    '<button type="button" data-action="stage-pick"'+(state.inbox.busy?" disabled":"")+'>Stage images…</button>'+
+    '<button type="button" class="secondary" data-action="stage-folder"'+(state.inbox.busy?" disabled":"")+'>Stage a folder…</button>'+
+    '</div><p class="small-text" style="margin:10px 0 0">Folder staging walks subfolders recursively; non-images are skipped and reported.</p></div>'+
+    '<p class="muted small-text" id="inbox-progress" role="status">'+(state.inbox.busy?"Working…":"")+'</p></section>';
+  h+=intakeResultsHtml();
+  h+=assignResultsHtml();
+  if(!n){
+    h+='<div class="empty-state"><p><strong>✓ Nothing unassigned.</strong> Stage a generation-session dump above, '+
+      'then triage it here — multi-select in the grid, or one at a time in sequential mode.</p></div>';
+    return h;
+  }
+  if(state.inbox.mode==="seq")h+=seqHtml(list);
+  h+=assignmentBarHtml(list);
+  if(state.inbox.mode==="grid"){
+    h+='<div class="roster-head" style="margin-top:18px"><h2 style="flex:1 1 200px;margin:0">Unassigned ('+n+')</h2>'+
+      '<div class="roster-tools">'+
+      '<span class="muted small-text" role="status">'+selCount+' selected</span>'+
+      '<button type="button" class="ghost small" data-action="inbox-select-all">Select all visible</button>'+
+      '<button type="button" class="ghost small" data-action="inbox-clear-selection"'+(selCount?"":" disabled")+'>Clear selection</button>'+
+      '<select id="inbox-sort" aria-label="Sort inbox">'+
+      '<option value="date"'+(state.inbox.sort==="date"?" selected":"")+'>Sort: Staged date</option>'+
+      '<option value="filename"'+(state.inbox.sort==="filename"?" selected":"")+'>Sort: Filename</option>'+
+      '<option value="size"'+(state.inbox.sort==="size"?" selected":"")+'>Sort: File size</option></select>'+
+      '</div></div>'+
+      '<p class="muted small-text">☐ Select ticks an item (Shift-click for a range). Clicking the image opens its preview; '+
+      'Ctrl/⌘-click toggles selection instead.</p>'+
+      '<div class="thumb-grid">'+list.map(inboxCardHtml).join("")+'</div>';
+  }
+  return h;
+}
+var seqObjectUrl=null;
+function loadSeqImage(){
+  var box=$("seq-img-box");if(!box)return;
+  var a=assetById(box.getAttribute("data-asset"));
+  if(!a){box.textContent="⚠ Asset not found.";return;}
+  var rel=a.fileTrashed?a.trashRelativePath:a.localRelativePath;
+  if(!rel){box.textContent="⚠ No local file for this asset.";return;}
+  readFileAt(state.root,pathParts(rel)).then(function(f){
+    if(seqObjectUrl)URL.revokeObjectURL(seqObjectUrl);
+    seqObjectUrl=URL.createObjectURL(f);
+    var b2=$("seq-img-box");
+    if(b2&&b2.getAttribute("data-asset")===a.id)
+      b2.innerHTML='<img src="'+seqObjectUrl+'" alt="'+esc(a.title)+'">';
+  }).catch(function(err){
+    var b2=$("seq-img-box");
+    if(b2)b2.innerHTML='<div><strong>⚠ File missing</strong> at <code>'+esc(rel)+'</code><br>'+
+      '<span class="muted small-text">'+esc(errText(err))+' Metadata is kept — open asset details to relink.</span></div>';
+  });
+}
+
 /* ================= modals ================= */
 var confirmResolver=null;
 function openModal(html,wide){
@@ -789,10 +1078,13 @@ function recipesDialog(editId){
 function openAsset(assetId){
   var a=assetById(assetId);if(!a)return;
   state.assetId=assetId;
-  var ch=characterById(state.characterId);
+  var inInbox=isInboxAsset(a);
+  var ch=inInbox?null:characterById(state.characterId);
   var recipe=a.recipeId?recipeById(a.recipeId):null;
   var placementCount=cat().placements.filter(function(p){return p.assetId===a.id;}).length;
   var h=modalHead(a.title);
+  if(inInbox)h+='<p><span class="inbox-badge">📥 Unassigned — in Inbox</span> '+
+    '<button type="button" class="secondary small" data-action="goto-inbox-asset" data-id="'+esc(a.id)+'">Assign in triage</button></p>';
   h+='<div class="asset-layout"><div>'+
     '<div class="asset-img" id="asset-img-box">Loading original…</div>'+
     '<table class="meta-table">'+
@@ -834,7 +1126,7 @@ function openAsset(assetId){
     '<div class="danger-zone"><h3>Remove / delete</h3>'+
     '<p class="muted small-text">These are three different operations. Only trashing touches the file, and it is restorable.</p>'+
     '<div class="btn-row">'+
-    '<button type="button" class="ghost small" data-action="remove-placement">Remove from this category</button>'+
+    (ch?'<button type="button" class="ghost small" data-action="remove-placement">Remove from this category</button>':"")+
     '<button type="button" class="ghost small" data-action="delete-record">Delete asset record…</button>'+
     (a.fileTrashed
       ?'<button type="button" class="secondary small" data-action="restore-file">Restore file from trash</button>'
@@ -931,7 +1223,7 @@ function importFiles(fileList){
     chain=chain.then(function(){return importOne(file,ch,catDef,dirParts,panel,files.length,results);})
       .catch(function(err){results.failed.push({fileName:file.name,reason:errText(err)});});
   });
-  chain.then(function(){
+  return chain.then(function(){
     state.importResults=results;
     if(results.imported.length){
       return saveCatalogue().then(function(){renderAll();}).catch(function(err){
@@ -944,8 +1236,7 @@ function importFiles(fileList){
 }
 function importOne(file,ch,catDef,dirParts,panel,batchSize,results){
   var ext=extOf(file.name);
-  var imageExts=["png","jpg","jpeg","webp","gif","avif","bmp"];
-  if(file.type&&file.type.indexOf("image/")!==0&&imageExts.indexOf(ext)<0)
+  if(!isImageFile(file))
     return Promise.reject(new Error("Not an image file ("+(file.type||ext||"unknown type")+")."));
   if(!ext)ext="png";
   return sha256Hex(file).then(function(hash){
@@ -995,6 +1286,270 @@ function importOne(file,ch,catDef,dirParts,panel,batchSize,results){
     });
   });
 }
+
+/* ================= bulk staging / assignment (slice 2.5) ================= */
+function setInboxProgress(text){
+  var el=$("inbox-progress");if(el)el.textContent=text;
+}
+function stageOne(file,results){
+  if(!isImageFile(file)){results.skipped.push(file.name);return Promise.resolve();}
+  var ext=extOf(file.name)||"png";
+  return sha256Hex(file).then(function(hash){
+    var dup=cat().assets.filter(function(a){return a.contentHash===hash;})[0];
+    if(dup){results.duplicates.push({fileName:file.name,title:dup.title,
+      path:dup.localRelativePath,inInbox:isInboxAsset(dup)});return null;}
+    return collisionFreeName(["_Inbox"],sanitizeFolder(file.name)).then(function(name){
+      var relParts=["_Inbox",name];
+      return writeFileAt(state.root,relParts,file).then(function(){
+        return makeThumbnail(file).catch(function(err){
+          results.notes.push("Thumbnail failed for "+file.name+" ("+errText(err)+") — original staged; preview will use the original.");
+          return {blob:null,width:null,height:null};});
+      }).then(function(thumb){
+        var assetId=uid();
+        var asset={id:assetId,title:file.name.replace(/\.[^.]+$/,"")||file.name,
+          originalFilename:file.name,localRelativePath:relParts.join("/"),
+          hostedUrl:"",prompt:"",recipeId:null,tags:[],notes:"",
+          contentHash:hash,format:ext,width:thumb.width,height:thumb.height,
+          fileSize:file.size,favorite:false,reviewState:"unreviewed",
+          importedAt:nowIso(),updatedAt:nowIso(),fileTrashed:false,trashRelativePath:""};
+        var finish=function(){
+          cat().assets.push(asset);
+          cat().placements.push({id:uid(),assetId:assetId,collectionType:"inbox",
+            collectionId:"inbox",categoryId:null,isPrimary:true});
+          results.staged.push({fileName:file.name,path:asset.localRelativePath});
+        };
+        if(thumb.blob){
+          return writeFileAt(state.root,[META_DIR,"thumbs",assetId+".webp"],thumb.blob)
+            .then(finish,function(err){
+              results.notes.push("Thumbnail write failed for "+file.name+" ("+errText(err)+") — original staged.");
+              finish();});
+        }
+        finish();return null;
+      });
+    });
+  });
+}
+function stageFiles(fileList){
+  if(state.inbox.busy||!fileList||!fileList.length)return Promise.resolve();
+  var files=Array.prototype.slice.call(fileList);
+  var results={staged:[],duplicates:[],skipped:[],failed:[],notes:[]};
+  state.inbox.busy=true;renderAll();
+  var chain=Promise.resolve(),done=0;
+  files.forEach(function(file){
+    chain=chain.then(function(){
+      setInboxProgress("Staging "+(done+1)+" of "+files.length+": "+file.name);
+      return stageOne(file,results);
+    }).catch(function(err){
+      results.failed.push({fileName:file.name,reason:errText(err)});
+    }).then(function(){done++;});
+  });
+  return chain.then(function(){
+    state.inbox.results=results;
+    var finish=function(){state.inbox.busy=false;renderAll();};
+    if(results.staged.length){
+      return saveCatalogue().then(finish).catch(function(err){
+        results.notes.push("⚠ Files were staged on disk but the catalogue could not be saved: "+errText(err));
+        finish();});
+    }
+    finish();return null;
+  });
+}
+function collectFolderFiles(dir,out){
+  var iterator=dir.values();
+  function step(){
+    return iterator.next().then(function(r){
+      if(r.done)return out;
+      var entry=r.value;
+      var sub;
+      if(entry.kind==="directory")sub=collectFolderFiles(entry,out);
+      else if(entry.kind==="file")sub=entry.getFile().then(function(f){out.push(f);});
+      else sub=Promise.resolve();
+      return sub.catch(function(){/* unreadable entry: skip, keep walking */}).then(step);
+    });
+  }
+  return step();
+}
+function stageFolder(){
+  if(typeof window.showDirectoryPicker!=="function"){
+    showBanner("bad","<p><strong>✕ Folder picking is unavailable in this browser.</strong> Use Chrome or Edge from HTTPS or <code>http://localhost</code>.</p>");
+    return;}
+  window.showDirectoryPicker({mode:"read"}).then(function(handle){
+    setInboxProgress("Scanning folder “"+handle.name+"” recursively…");
+    return collectFolderFiles(handle,[]);
+  }).then(function(files){
+    if(!files.length){
+      state.inbox.results={staged:[],duplicates:[],skipped:[],failed:[],
+        notes:["That folder contained no files."]};
+      renderAll();return null;
+    }
+    return stageFiles(files);
+  }).catch(function(err){
+    if(err&&err.name==="AbortError")return;
+    showBanner("bad","<p><strong>✕ Could not stage that folder:</strong> "+esc(errText(err))+"</p>");
+    renderAll();
+  });
+}
+function syncAssignBar(){
+  var a=state.inbox.assign;
+  var c=$("assign-character"),r=$("assign-recipe"),pr=$("assign-prompt"),sr=$("assign-char-search");
+  if(c)a.characterId=c.value;
+  if(r)a.recipeId=r.value;
+  if(pr)a.prompt=pr.value;
+  if(sr)a.search=sr.value;
+}
+function moveLibraryFile(fromParts,toParts){
+  return readFileAt(state.root,fromParts).then(function(f){
+    return f.arrayBuffer().then(function(buf){
+      return writeFileAt(state.root,toParts,new Blob([buf],{type:f.type}));});
+  }).then(function(){
+    return deleteAt(state.root,fromParts).then(function(){return null;},
+      function(err){return "copied to destination, but the old copy at "+fromParts.join("/")+
+        " could not be removed ("+errText(err)+") — delete it in Explorer.";});
+  });
+}
+function assignOne(asset,ch,catDef,bar,results,undoItems){
+  if(asset.fileTrashed)
+    return Promise.reject(new Error("File is in trash — restore it from asset details before assigning."));
+  var fromParts=pathParts(asset.localRelativePath);
+  var ext=extOf(asset.localRelativePath)||asset.format||"png";
+  var dirParts=[universeFolderName(ch),sanitizeFolder(ch.name),catDef.folderName];
+  var prefix=nameSlug(ch.name)+"_"+nameSlug(catDef.folderName);
+  return nextSequence(ch,catDef,dirParts,prefix,ext).then(function(named){
+    var destParts=dirParts.concat([named.name]);
+    return moveLibraryFile(fromParts,destParts).then(function(warning){
+      var undo={assetId:asset.id,fromPath:asset.localRelativePath,toPath:destParts.join("/"),
+        prevTitle:asset.title,prevRecipeId:asset.recipeId,prevPrompt:asset.prompt,
+        characterId:ch.id,categoryId:catDef.id,addedLink:false};
+      asset.localRelativePath=destParts.join("/");
+      asset.title=ch.name+" — "+catDef.label+" "+("00"+named.n).slice(-3);
+      asset.recipeId=(bar.recipeId&&bar.recipeId!=="none")?bar.recipeId:null;
+      if(bar.prompt&&bar.prompt.trim())asset.prompt=bar.prompt;
+      asset.updatedAt=nowIso();
+      var placement=cat().placements.filter(function(p){
+        return p.assetId===asset.id&&p.collectionType==="inbox";})[0];
+      cat().placements.forEach(function(p){if(p.assetId===asset.id)p.isPrimary=false;});
+      if(!placement){placement={id:uid(),assetId:asset.id};cat().placements.push(placement);}
+      placement.collectionType="character";placement.collectionId=ch.id;
+      placement.categoryId=catDef.id;placement.isPrimary=true;
+      if(!cat().assetCharacters.some(function(x){
+          return x.assetId===asset.id&&x.characterId===ch.id;})){
+        cat().assetCharacters.push({assetId:asset.id,characterId:ch.id});
+        undo.addedLink=true;}
+      undoItems.push(undo);
+      results.filed.push({title:asset.title,path:asset.localRelativePath});
+      if(warning)results.notes.push("⚠ "+asset.title+": "+warning);
+    });
+  });
+}
+function doAssign(){
+  if(state.inbox.busy)return Promise.resolve();
+  syncAssignBar();
+  var bar=state.inbox.assign;
+  var ch=bar.characterId?characterById(bar.characterId):null;
+  var catDef=bar.categoryId?categoryById(bar.categoryId):null;
+  var targets=assignTargetAssets(sortedInboxAssets());
+  if(!ch||!catDef||!targets.length)return Promise.resolve();
+  var results={title:"Assignment results",filed:[],failed:[],notes:[]};
+  var undoItems=[];
+  state.inbox.busy=true;renderAll();
+  if(!cat().characterCategories.some(function(x){
+      return x.characterId===ch.id&&x.categoryId===catDef.id;}))
+    cat().characterCategories.push({characterId:ch.id,categoryId:catDef.id,
+      sortOrder:assignedCategories(ch.id).length});
+  var chain=Promise.resolve();
+  targets.forEach(function(asset){
+    chain=chain.then(function(){
+      return assignOne(asset,ch,catDef,bar,results,undoItems);
+    }).catch(function(err){
+      results.failed.push({fileName:asset.originalFilename||asset.title,reason:errText(err)});
+    });
+  });
+  return chain.then(function(){
+    state.inbox.assignResults=results;
+    var finish=function(){state.inbox.busy=false;renderAll();};
+    if(results.filed.length){
+      touchRecentCharacter(ch.id);
+      undoItems.forEach(function(u){delete state.inbox.selected[u.assetId];});
+      state.inbox.undo={items:undoItems,
+        label:"Last: "+results.filed.length+" item(s) → "+ch.name+" / "+catDef.label};
+      return saveCatalogue().then(finish).catch(function(err){
+        results.notes.push("⚠ Files were moved but the catalogue could not be saved: "+errText(err)+
+          " Reload the catalogue before continuing.");
+        finish();});
+    }
+    finish();return null;
+  });
+}
+function undoOne(u,results,remaining){
+  var asset=assetById(u.assetId);
+  if(!asset){results.failed.push({fileName:u.toPath,reason:"Asset record no longer exists."});
+    remaining.push(u);return Promise.resolve();}
+  var stagedName=pathParts(u.fromPath).pop();
+  return collisionFreeName(["_Inbox"],stagedName).then(function(name){
+    var destParts=["_Inbox",name];
+    return moveLibraryFile(pathParts(u.toPath),destParts).then(function(warning){
+      asset.localRelativePath=destParts.join("/");
+      asset.title=u.prevTitle;asset.recipeId=u.prevRecipeId;asset.prompt=u.prevPrompt;
+      asset.updatedAt=nowIso();
+      var placement=cat().placements.filter(function(p){
+        return p.assetId===asset.id&&p.isPrimary;})[0];
+      cat().placements.forEach(function(p){if(p.assetId===asset.id)p.isPrimary=false;});
+      if(!placement){placement={id:uid(),assetId:asset.id};cat().placements.push(placement);}
+      placement.collectionType="inbox";placement.collectionId="inbox";
+      placement.categoryId=null;placement.isPrimary=true;
+      if(u.addedLink&&!cat().placements.some(function(p){
+          return p.assetId===asset.id&&p.collectionType==="character"&&p.collectionId===u.characterId;}))
+        cat().assetCharacters=cat().assetCharacters.filter(function(x){
+          return !(x.assetId===asset.id&&x.characterId===u.characterId);});
+      results.filed.push({title:asset.title,path:asset.localRelativePath});
+      if(warning)results.notes.push("⚠ "+asset.title+": "+warning);
+    });
+  }).catch(function(err){
+    results.failed.push({fileName:u.toPath,reason:errText(err)});
+    remaining.push(u);
+  });
+}
+function undoAssign(){
+  if(state.inbox.busy||!state.inbox.undo)return Promise.resolve();
+  var items=state.inbox.undo.items.slice().reverse();
+  var results={title:"Undo results (returned to Inbox)",filed:[],failed:[],notes:[]};
+  var remaining=[];
+  state.inbox.busy=true;renderAll();
+  var chain=Promise.resolve();
+  items.forEach(function(u){
+    chain=chain.then(function(){return undoOne(u,results,remaining);});
+  });
+  return chain.then(function(){
+    state.inbox.assignResults=results;
+    state.inbox.undo=remaining.length
+      ?{items:remaining,label:"Undo incomplete: "+remaining.length+" item(s) still filed — retry undo."}
+      :null;
+    var finish=function(){state.inbox.busy=false;renderAll();};
+    if(results.filed.length){
+      return saveCatalogue().then(finish).catch(function(err){
+        results.notes.push("⚠ Files were moved back but the catalogue could not be saved: "+errText(err));
+        finish();});
+    }
+    finish();return null;
+  });
+}
+function toggleInboxSelection(id,shiftKey){
+  var list=sortedInboxAssets();
+  if(shiftKey&&state.inbox.lastClickedId&&state.inbox.lastClickedId!==id){
+    var ids=list.map(function(a){return a.id;});
+    var i1=ids.indexOf(state.inbox.lastClickedId),i2=ids.indexOf(id);
+    if(i1>=0&&i2>=0){
+      var lo=Math.min(i1,i2),hi=Math.max(i1,i2);
+      for(var i=lo;i<=hi;i++)state.inbox.selected[ids[i]]=true;
+      state.inbox.lastClickedId=id;renderAll();return;
+    }
+  }
+  if(state.inbox.selected[id])delete state.inbox.selected[id];
+  else state.inbox.selected[id]=true;
+  state.inbox.lastClickedId=id;
+  renderAll();
+}
+
 /* ================= asset file operations ================= */
 function trashAssetFile(a){
   var parts=pathParts(a.localRelativePath);
@@ -1075,6 +1630,7 @@ function restoreCatalogue(file){
           state.cat=parsed;state.loadedRevision=diskRevision;
           Object.keys(thumbUrls).forEach(function(k){URL.revokeObjectURL(thumbUrls[k]);});
           thumbUrls={};state.view="roster";state.characterId=null;state.importResults=null;
+          state.inbox.selected={};state.inbox.undo=null;state.inbox.results=null;state.inbox.assignResults=null;
           return saveCatalogue();
         }).then(function(){
           showBanner("ok","<p><strong>✓ Catalogue restored</strong> at revision "+cat().revision+".</p>");
@@ -1294,6 +1850,52 @@ var actions={
       r.loraStrength=strength;r.notes=$("rec-notes").value;
       if(!state.importPanel.recipeId)state.importPanel.recipeId=r.id;
     },function(){recipesDialog(null);renderAll();});},
+  "open-inbox":function(){state.view="inbox";ensureAssignDefaults();renderAll();window.scrollTo(0,0);},
+  "goto-inbox-asset":function(el){
+    var id=el.getAttribute("data-id");closeModal();state.view="inbox";state.inbox.mode="seq";
+    var list=sortedInboxAssets();
+    for(var i=0;i<list.length;i++)if(list[i].id===id)state.inbox.seqIndex=i;
+    ensureAssignDefaults();renderAll();window.scrollTo(0,0);},
+  "inbox-mode":function(el){syncAssignBar();state.inbox.mode=el.getAttribute("data-id");renderAll();},
+  "stage-pick":function(){$("file-inbox").click();},
+  "stage-folder":function(){stageFolder();},
+  "dismiss-inbox-results":function(){state.inbox.results=null;renderAll();},
+  "dismiss-assign-results":function(){state.inbox.assignResults=null;renderAll();},
+  "inbox-toggle":function(el,ev){syncAssignBar();toggleInboxSelection(el.getAttribute("data-id"),!!(ev&&ev.shiftKey));},
+  "inbox-open":function(el,ev){
+    var id=el.getAttribute("data-id");
+    if(ev&&(ev.shiftKey||ev.ctrlKey||ev.metaKey)){syncAssignBar();toggleInboxSelection(id,!!ev.shiftKey);return;}
+    openAsset(id);},
+  "inbox-select-all":function(){syncAssignBar();
+    sortedInboxAssets().forEach(function(a){state.inbox.selected[a.id]=true;});renderAll();},
+  "inbox-clear-selection":function(){syncAssignBar();state.inbox.selected={};renderAll();},
+  "seq-prev":function(){syncAssignBar();state.inbox.seqIndex=Math.max(0,state.inbox.seqIndex-1);renderAll();},
+  "seq-next":function(){syncAssignBar();
+    state.inbox.seqIndex=Math.min(sortedInboxAssets().length-1,state.inbox.seqIndex+1);renderAll();},
+  "assign-category":function(el){syncAssignBar();
+    state.inbox.assign.categoryId=el.getAttribute("data-id");renderAll();},
+  "toggle-inline-create":function(){syncAssignBar();
+    state.inbox.showCreate=!state.inbox.showCreate;renderAll();
+    var n=$("inline-char-name");if(n)n.focus();},
+  "create-inline-character":function(){
+    syncAssignBar();
+    var name=$("inline-char-name").value.trim();
+    if(!name){$("inline-char-name").focus();
+      showBanner("bad","<p><strong>✕ Name is required</strong> to create a character.</p>");return;}
+    var universeId=$("inline-char-universe").value||null;
+    var ch={id:uid(),universeId:universeId,name:name,alias:"",
+      baseDescription:"",knownGenerationIssues:false,generationIssueNotes:"",
+      priority:"Normal",coverAssetId:null,sortOrder:cat().characters.length};
+    mutate(function(){
+      cat().characters.push(ch);
+      defaultCategoryDefsSorted().forEach(function(c,i){
+        cat().characterCategories.push({characterId:ch.id,categoryId:c.id,sortOrder:i});});
+    },function(){
+      state.inbox.assign.characterId=ch.id;state.inbox.assign.search="";
+      state.inbox.showCreate=false;renderAll();
+      showBanner("ok","<p><strong>✓ "+esc(name)+" created and selected.</strong> Still in triage — assign away.</p>");});},
+  "do-assign":function(){doAssign();},
+  "undo-assign":function(){undoAssign();},
   "export-catalogue":function(){exportCatalogue();},
   "restore-catalogue":function(){$("file-restore").click();}
 };
@@ -1313,13 +1915,29 @@ document.addEventListener("input",function(ev){
     var s=$("roster-search");if(s){s.focus();try{s.setSelectionRange(pos,pos);}catch(e){}}
   }
   if(["imp-recipe","imp-url","imp-prompt","imp-rename"].indexOf(ev.target.id)>=0)syncImportPanel();
+  if(ev.target.id==="assign-char-search"){
+    state.inbox.assign.search=ev.target.value;
+    var sel=$("assign-character");
+    if(sel)sel.innerHTML=assignCharacterOptionsHtml();}
+  if(["assign-recipe","assign-prompt"].indexOf(ev.target.id)>=0)syncAssignBar();
 });
 document.addEventListener("change",function(ev){
   if(ev.target.id==="roster-sort"){state.sort=ev.target.value;renderAll();}
   if(["imp-recipe","imp-url","imp-prompt","imp-rename"].indexOf(ev.target.id)>=0)syncImportPanel();
+  if(ev.target.id==="inbox-sort"){syncAssignBar();state.inbox.sort=ev.target.value;renderAll();}
+  if(ev.target.id==="assign-character"){syncAssignBar();renderAll();}
+  if(["assign-recipe","assign-prompt"].indexOf(ev.target.id)>=0)syncAssignBar();
 });
 document.addEventListener("keydown",function(ev){
   if(ev.key==="Escape"&&$("modal-back").classList.contains("open"))closeModal();
+  if(state.view==="inbox"&&state.cat&&!$("modal-back").classList.contains("open")&&
+     !ev.ctrlKey&&!ev.metaKey&&!ev.altKey&&/^[1-5]$/.test(ev.key)&&
+     !/^(INPUT|TEXTAREA|SELECT)$/.test(ev.target.tagName||"")&&!ev.target.isContentEditable){
+    var def=defaultCategoryDefsSorted()[parseInt(ev.key,10)-1];
+    if(def){syncAssignBar();state.inbox.assign.categoryId=def.id;renderAll();}
+    return;}
+  if(ev.key==="Enter"&&ev.target.id==="inline-char-name"){
+    var bc=document.querySelector("[data-action='create-inline-character']");if(bc)bc.click();}
   if(ev.key==="Enter"&&ev.target.id==="uni-name"){
     var btn=document.querySelector("[data-action='save-universe'],[data-action='save-rename-universe']");
     if(btn)btn.click();}
@@ -1330,6 +1948,8 @@ $("modal-back").addEventListener("click",function(ev){
   if(ev.target===$("modal-back"))closeModal();});
 $("file-import").addEventListener("change",function(ev){
   importFiles(ev.target.files);ev.target.value="";});
+$("file-inbox").addEventListener("change",function(ev){
+  stageFiles(ev.target.files);ev.target.value="";});
 $("file-restore").addEventListener("change",function(ev){
   if(ev.target.files&&ev.target.files[0])restoreCatalogue(ev.target.files[0]);
   ev.target.value="";});
@@ -1346,21 +1966,26 @@ $("file-relink").addEventListener("change",function(ev){
 });
 /* drag & drop into the open category (delegated; dropzone re-renders) */
 document.addEventListener("dragover",function(ev){
-  var dz=ev.target.closest?ev.target.closest("#dropzone"):null;
+  var dz=ev.target.closest?ev.target.closest("#dropzone,#inbox-dropzone"):null;
   if(dz){ev.preventDefault();dz.classList.add("drag");}
 });
 document.addEventListener("dragleave",function(ev){
-  var dz=ev.target.closest?ev.target.closest("#dropzone"):null;
+  var dz=ev.target.closest?ev.target.closest("#dropzone,#inbox-dropzone"):null;
   if(dz)dz.classList.remove("drag");
 });
 document.addEventListener("drop",function(ev){
-  var dz=ev.target.closest?ev.target.closest("#dropzone"):null;
+  var dz=ev.target.closest?ev.target.closest("#dropzone,#inbox-dropzone"):null;
   if(dz){ev.preventDefault();dz.classList.remove("drag");
-    if(ev.dataTransfer&&ev.dataTransfer.files.length)importFiles(ev.dataTransfer.files);}
+    if(ev.dataTransfer&&ev.dataTransfer.files.length){
+      if(dz.id==="inbox-dropzone")stageFiles(ev.dataTransfer.files);
+      else importFiles(ev.dataTransfer.files);}}
 });
 
 /* debug/testing handle (state inspection only) */
-window.AnansiGallery={state:state,renderAll:renderAll,newCatalogue:newCatalogue};
+window.AnansiGallery={state:state,renderAll:renderAll,newCatalogue:newCatalogue,
+  loadCatalogueFromRoot:loadCatalogueFromRoot,saveCatalogue:saveCatalogue,
+  importFiles:importFiles,stageFiles:stageFiles,doAssign:doAssign,undoAssign:undoAssign,
+  inboxAssets:inboxAssets,sortedInboxAssets:sortedInboxAssets};
 
 renderAll();
 tryAutoReconnect();

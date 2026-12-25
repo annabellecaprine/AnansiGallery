@@ -15,8 +15,9 @@ write/read, thumbnail, trash/restore, rotating backup, and reconnect after
 reload with permission persisting. The current `index.html` is the vertical
 slice test build: universes, characters with the five default categories,
 character-by-character audit import with rename-on-import and recipe presets,
-browse/preview, and catalogue backups. Bulk import/assignment is slice 2.5;
-ensembles, projects and search are later slices.
+browse/preview, and catalogue backups. Slice 2.5 bulk import/assignment is in: staging Inbox,
+triage, and assignment alongside the audit flow. Ensembles, projects and
+search are later slices.
 
 - Specification: [docs/AnansiGallery-V1.2-Project-Specification.md](docs/AnansiGallery-V1.2-Project-Specification.md)
 - App: `index.html` (serve from HTTPS or `http://localhost` in Chrome/Edge;
