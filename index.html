@@ -233,6 +233,50 @@ main.main-inbox{padding-bottom:240px}
 .dest-toggle{display:flex;gap:6px;flex-wrap:wrap}
 .section-head{display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin:26px 0 4px}
 .section-head h2{margin:0;flex:1 1 200px}
+
+/* retrieval: search / filters / coverage / issues (slice 4) */
+.kbd{font-family:var(--mono);font-size:.78rem;border:1px solid var(--line2);border-bottom-width:2px;
+  border-radius:5px;padding:0 6px;color:var(--muted);background:var(--panel2)}
+.search-row{display:flex;flex-wrap:wrap;gap:9px;align-items:stretch;margin-bottom:8px}
+.search-row input{flex:1 1 260px;font-size:1.06rem;min-height:48px}
+.filter-bar{display:flex;flex-wrap:wrap;gap:9px;align-items:center;background:var(--panel);
+  border:1px solid var(--line);border-radius:12px;padding:12px 14px;margin:0 0 16px}
+.filter-bar select{width:auto}
+.filter-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:0 14px}
+.filter-grid .field{margin-bottom:12px}
+.chip-btn{display:inline-flex;align-items:center;gap:7px;min-height:36px;padding:4px 8px 4px 12px;
+  border-radius:999px;border:1.5px solid var(--gold);background:transparent;color:var(--gold);
+  font-size:.86rem;font-weight:600}
+.chip-btn .x{font-weight:700}
+.active-chips{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-top:4px}
+.toggle-on{background:var(--gold) !important;color:var(--gold-ink) !important;border-color:var(--gold) !important}
+.thumb .cap .sub{display:block;margin-top:2px;overflow-wrap:anywhere}
+.copy-row{margin:12px 0 4px}
+.copy-feedback{color:var(--ok);font-weight:700}
+.coverage-wrap{overflow:auto;max-width:100%;max-height:calc(100vh - var(--toolbar-h,64px) - 32px);
+  border:1px solid var(--line);border-radius:12px;background:var(--panel)}
+table.coverage{border-collapse:separate;border-spacing:0;min-width:780px;width:100%}
+.coverage th,.coverage td{border-bottom:1px solid var(--line);border-right:1px solid var(--line);
+  padding:8px;text-align:center;vertical-align:middle;background:var(--panel)}
+.coverage thead th{position:sticky;top:0;z-index:3;background:var(--panel3)}
+.coverage th:first-child,.coverage td:first-child{position:sticky;left:0;z-index:2;text-align:left;
+  min-width:196px;max-width:250px;background:var(--panel2)}
+.coverage thead th:first-child{z-index:4;background:var(--panel3)}
+.coverage .char-name{background:transparent;border:none;color:var(--ink);font-weight:700;
+  min-height:36px;padding:2px 0;text-align:left}
+.coverage .char-meta{font-size:.84rem;color:var(--muted);line-height:1.4}
+.cell-btn{min-width:76px;min-height:40px;padding:6px 10px;font-size:.9rem}
+.cell-ok{background:var(--panel3);border:1.5px solid var(--line2);color:var(--ink)}
+.cell-missing{background:transparent;border:1.5px dashed var(--warn);color:var(--warn)}
+.cell-na{background:transparent;border:1.5px dotted var(--line2);color:var(--faint)}
+.issue-row{display:grid;grid-template-columns:118px minmax(0,1fr);gap:16px;background:var(--panel);
+  border:1px solid var(--line);border-radius:14px;padding:16px;margin:0 0 14px}
+.issue-row .cover{aspect-ratio:3/4;background:#100c1a;border-radius:10px;overflow:hidden;
+  display:flex;align-items:center;justify-content:center;color:var(--faint);text-align:center;padding:8px}
+.issue-row .cover img{width:100%;height:100%;object-fit:cover;object-position:center top;display:block}
+.issue-notes{white-space:pre-wrap;overflow-wrap:anywhere;background:var(--warn-bg);
+  border:1.5px solid var(--warn);border-radius:10px;padding:11px 14px;margin:10px 0}
+@media(max-width:560px){.issue-row{grid-template-columns:1fr}.issue-row .cover{aspect-ratio:16/9}}
 </style>
 </head>
 <body>
@@ -285,6 +329,11 @@ var state={
   universeFilter:"all", view:"roster", characterId:null, categoryId:null,
   ensembleId:null, projectId:null, collSearch:"", memberSearch:"", castSearch:"",
   search:"", sort:"name", importResults:null, banner:null,
+  roster:{priority:"all",issuesOnly:false,missingCategoryId:""},
+  retrieval:{query:"",universe:"all",placementType:"all",categoryId:"",
+    reviewState:"all",favoriteOnly:false,hosted:"all",recipeId:"",
+    castCharacterId:"",castSearch:"",sort:"newest",limit:120},
+  coverage:{universe:"all",priority:"all",issuesOnly:false,sort:"missing"},
   importPanel:{recipeId:"",prompt:"",hostedUrl:"",rename:true},
   assetId:null, relinkAssetId:null, assetDraft:null,
   inbox:{selected:{},lastClickedId:null,sort:"date",mode:"grid",seqIndex:0,
@@ -491,6 +540,142 @@ function isImageFile(file){
   var imageExts=["png","jpg","jpeg","webp","gif","avif","bmp"];
   return imageExts.indexOf(ext)>=0||(file.type&&file.type.indexOf("image/")===0);}
 
+/* ================= retrieval index (slice 4) =================
+   In-memory lowercase haystacks, built on catalogue load and rebuilt after
+   every successful save. The signature guard also catches in-memory edits
+   whose save failed, so search never silently serves a stale index. */
+var searchIndex=null;
+function indexSignature(){
+  if(!state.cat)return "";
+  return [cat().revision,cat().updatedAt,cat().assets.length,cat().characters.length,
+    cat().ensembles.length,cat().projects.length,cat().placements.length,
+    cat().assetCharacters.length,cat().recipes.length,cat().universes.length].join("|");}
+function recipeSearchText(r){
+  return r?[r.name,r.platform,r.baseModel,r.lora,r.notes].filter(Boolean).join(" "):"";}
+function universeNameOf(rec){
+  var u=rec&&rec.universeId?universeById(rec.universeId):null;return u?u.name:"";}
+function primaryUniverseId(a){
+  var p=primaryPlacement(a.id);
+  if(!p||p.collectionType==="inbox")return null;
+  var rec=p.collectionType==="character"?characterById(p.collectionId)
+    :collectionById(p.collectionType,p.collectionId);
+  return rec?(rec.universeId||null):null;}
+function assetBreadcrumb(a){
+  var p=primaryPlacement(a.id);
+  if(!p)return "⚠ No placement";
+  if(p.collectionType==="inbox")return "📥 Inbox (unassigned)";
+  if(p.collectionType==="character"){
+    var ch=characterById(p.collectionId),cd=p.categoryId?categoryById(p.categoryId):null;
+    return (ch?(universeNameOf(ch)||"Unassigned")+" › "+ch.name:"(deleted character)")+
+      (cd?" › "+cd.label:"");}
+  var rec=collectionById(p.collectionType,p.collectionId);
+  return ((rec&&universeNameOf(rec))||"Unassigned")+" › "+
+    (p.collectionType==="ensemble"?"👥 ":"🗂 ")+(rec?rec.name:"(deleted "+p.collectionType+")");}
+function buildSearchIndex(){
+  if(!state.cat){searchIndex=null;return;}
+  var idx={signature:indexSignature(),assets:{},characters:{},ensembles:{},projects:{}};
+  var castText={};
+  cat().assetCharacters.forEach(function(x){
+    var c=characterById(x.characterId);if(!c)return;
+    castText[x.assetId]=(castText[x.assetId]||"")+" "+c.name+" "+(c.alias||"");});
+  cat().characters.forEach(function(c){
+    idx.characters[c.id]=[c.name,c.alias,c.baseDescription,c.generationIssueNotes,
+      universeNameOf(c)].filter(Boolean).join("\n").toLowerCase();});
+  cat().ensembles.forEach(function(e){
+    idx.ensembles[e.id]=[e.name,e.description,universeNameOf(e),
+      membersOf(e.id).map(function(c){return c.name+" "+(c.alias||"");}).join(" ")]
+      .filter(Boolean).join("\n").toLowerCase();});
+  cat().projects.forEach(function(p){
+    idx.projects[p.id]=[p.name,p.description,universeNameOf(p)]
+      .filter(Boolean).join("\n").toLowerCase();});
+  cat().assets.forEach(function(a){
+    idx.assets[a.id]=[a.title,a.originalFilename,a.prompt,a.notes,(a.tags||[]).join(" "),
+      a.hostedUrl,a.localRelativePath,recipeSearchText(a.recipeId?recipeById(a.recipeId):null),
+      castText[a.id]||"",assetBreadcrumb(a)].filter(Boolean).join("\n").toLowerCase();});
+  searchIndex=idx;
+}
+function ensureSearchIndex(){
+  if(!searchIndex||searchIndex.signature!==indexSignature())buildSearchIndex();}
+function queryTerms(q){
+  return String(q||"").trim().toLowerCase().split(/\s+/).filter(Boolean);}
+function matchesTerms(haystack,terms){
+  if(!terms.length)return true;
+  var h=haystack||"";
+  for(var i=0;i<terms.length;i++)if(h.indexOf(terms[i])<0)return false;
+  return true;}
+function retrievalFiltersActive(){
+  var r=state.retrieval;
+  return r.universe!=="all"||r.placementType!=="all"||!!r.categoryId||
+    r.reviewState!=="all"||r.favoriteOnly||r.hosted!=="all"||!!r.recipeId||!!r.castCharacterId;}
+/* Placement type and universe describe the primary home (where the file
+   lives); category matches any character placement, primary or reference,
+   so "Beach/Pool" finds shared art filed under an ensemble too. */
+function assetMatchesFilters(a){
+  var r=state.retrieval;
+  var p=primaryPlacement(a.id);
+  if(r.placementType!=="all"&&(!p||p.collectionType!==r.placementType))return false;
+  if(r.universe!=="all"){
+    var uid2=primaryUniverseId(a);
+    if(r.universe==="__none__"){if(uid2)return false;}
+    else if(uid2!==r.universe)return false;}
+  if(r.categoryId&&!cat().placements.some(function(x){
+      return x.assetId===a.id&&x.collectionType==="character"&&x.categoryId===r.categoryId;}))
+    return false;
+  if(r.reviewState!=="all"&&(a.reviewState||"unreviewed")!==r.reviewState)return false;
+  if(r.favoriteOnly&&!a.favorite)return false;
+  if(r.hosted==="has"&&!(a.hostedUrl||"").trim())return false;
+  if(r.hosted==="missing"&&(a.hostedUrl||"").trim())return false;
+  if(r.recipeId==="__none__"){if(a.recipeId)return false;}
+  else if(r.recipeId&&a.recipeId!==r.recipeId)return false;
+  if(r.castCharacterId&&!cat().assetCharacters.some(function(x){
+      return x.assetId===a.id&&x.characterId===r.castCharacterId;}))return false;
+  return true;}
+function sortAssets(list,sort){
+  return list.sort(function(a,b){
+    if(sort==="oldest")return String(a.importedAt).localeCompare(String(b.importedAt))||
+      String(a.title).localeCompare(String(b.title));
+    if(sort==="title")return String(a.title).localeCompare(String(b.title));
+    if(sort==="size")return (b.fileSize||0)-(a.fileSize||0)||
+      String(a.title).localeCompare(String(b.title));
+    return String(b.importedAt).localeCompare(String(a.importedAt))||
+      String(a.title).localeCompare(String(b.title));});}
+function searchLibrary(){
+  ensureSearchIndex();
+  var terms=queryTerms(state.retrieval.query);
+  function byName(a,b){return a.name.localeCompare(b.name);}
+  var characters=terms.length?cat().characters.filter(function(c){
+    return matchesTerms(searchIndex.characters[c.id],terms);}).sort(byName):[];
+  var ensembles=terms.length?cat().ensembles.filter(function(e){
+    return matchesTerms(searchIndex.ensembles[e.id],terms);}).sort(byName):[];
+  var projects=terms.length?cat().projects.filter(function(p){
+    return matchesTerms(searchIndex.projects[p.id],terms);}).sort(byName):[];
+  var assets=sortAssets(cat().assets.filter(function(a){
+    return matchesTerms(searchIndex.assets[a.id],terms)&&assetMatchesFilters(a);}),
+    state.retrieval.sort);
+  return {terms:terms,characters:characters,ensembles:ensembles,projects:projects,
+    assets:assets,filtersActive:retrievalFiltersActive()};}
+function characterAssetCount(charId){
+  var seen={};
+  cat().placements.forEach(function(p){
+    if(p.collectionType==="character"&&p.collectionId===charId)seen[p.assetId]=true;});
+  return Object.keys(seen).length;}
+function characterRecencyMap(){
+  var map={};
+  function bump(id,iso){if(id&&iso&&(!map[id]||iso>map[id]))map[id]=iso;}
+  cat().characters.forEach(function(c){bump(c.id,c.updatedAt);});
+  cat().placements.forEach(function(p){
+    if(p.collectionType!=="character")return;
+    var a=assetById(p.assetId);if(a)bump(p.collectionId,a.updatedAt||a.importedAt);});
+  cat().assetCharacters.forEach(function(x){
+    var a=assetById(x.assetId);if(a)bump(x.characterId,a.updatedAt||a.importedAt);});
+  return map;}
+function flaggedCharacters(){
+  var pr={High:0,Normal:1,Low:2};
+  return cat().characters.filter(function(c){return c.knownGenerationIssues;})
+    .sort(function(a,b){
+      var d=(pr[a.priority]==null?1:pr[a.priority])-(pr[b.priority]==null?1:pr[b.priority]);
+      return d||a.name.localeCompare(b.name);});}
+
 /* ================= save / load ================= */
 function setSaveStatus(){
   var el=$("save-status");
@@ -545,6 +730,7 @@ function saveCatalogue(){
   }).then(function(){
     state.loadedRevision=state.cat.revision;
     state.lastSaveAt=state.cat.updatedAt;state.saveError=null;state.stale=false;
+    buildSearchIndex();
     setSaveStatus();renderBanners();
   }).catch(function(err){
     state.saveError=errText(err);setSaveStatus();throw err;
@@ -575,6 +761,7 @@ function loadCatalogueFromRoot(){
       if(problem)throw new Error("catalogue.json failed validation: "+problem+" Nothing was overwritten.");
       state.cat=normalizeCatalogue(parsed);state.loadedRevision=parsed.revision;state.spikeWarning=false;
       state.lastSaveAt=parsed.updatedAt||null;
+      buildSearchIndex();
       return getDir(state.root,[META_DIR,"thumbs"],true).then(function(){
         return getDir(state.root,[META_DIR,"trash"],true);});
     });
@@ -648,6 +835,9 @@ function renderAll(){renderToolbar();renderBanners();setSaveStatus();syncToolbar
   app.innerHTML='<div class="layout"><aside class="sidebar">'+sidebarHtml()+'</aside><main'+
     (state.view==="inbox"?' class="main-inbox"':"")+'>'+
     (state.view==="inbox"?inboxHtml():
+     state.view==="search"?searchHtml():
+     state.view==="coverage"?coverageHtml():
+     state.view==="issues"?issuesHtml():
      state.view==="character"&&characterById(state.characterId)?characterHtml():
      state.view==="ensembles"?collectionListHtml("ensemble"):
      state.view==="ensemble"&&ensembleById(state.ensembleId)?collectionDetailHtml("ensemble",ensembleById(state.ensembleId)):
@@ -691,7 +881,20 @@ function sidebarHtml(){
     if(filter==="unassigned")return !c.universeId;
     return c.universeId===filter;}).length;}
   var nInbox=inboxCount();
-  var h='<h2>Inbox</h2><div style="display:flex;align-items:center;gap:2px">'+
+  var nIssues=flaggedCharacters().length;
+  var h='<h2>Retrieval</h2>'+
+    '<div style="display:flex;align-items:center;gap:2px">'+
+    '<button type="button" class="uni-item'+(state.view==="search"?" active":"")+'" data-action="nav-search">'+
+    '<span class="grow">🔎 Search</span><span class="kbd" aria-hidden="true">/</span></button></div>'+
+    '<div style="display:flex;align-items:center;gap:2px">'+
+    '<button type="button" class="uni-item'+(state.view==="coverage"?" active":"")+'" data-action="nav-coverage">'+
+    '<span class="grow">▦ Coverage</span><span class="count">'+chars.length+' char.</span></button></div>'+
+    '<div style="display:flex;align-items:center;gap:2px">'+
+    '<button type="button" class="uni-item'+(state.view==="issues"?" active":"")+'" data-action="nav-issues">'+
+    '<span class="grow">⚠ Known issues</span>'+
+    (nIssues?'<span class="badge issue">⚠ '+nIssues+'</span>':'<span class="count">none</span>')+
+    '</button></div>'+
+    '<h2 style="margin-top:18px">Inbox</h2><div style="display:flex;align-items:center;gap:2px">'+
     '<button type="button" class="uni-item'+(state.view==="inbox"?" active":"")+'" data-action="open-inbox">'+
     '<span class="grow">📥 Bulk import</span>'+
     (nInbox?'<span class="inbox-badge">📥 '+nInbox+' unassigned</span>':'<span class="count">empty</span>')+
@@ -724,17 +927,31 @@ function uniItemHtml(id,name,count,editable){
     '" data-action="rename-universe" data-id="'+esc(id)+'">✎</button>';
   return h+'</div>';
 }
+function rosterFiltersActive(){
+  var r=state.roster;
+  return r.priority!=="all"||r.issuesOnly||!!r.missingCategoryId;}
 function visibleCharacters(){
+  var r=state.roster;
   var list=cat().characters.filter(function(c){
-    if(state.universeFilter==="all")return true;
-    if(state.universeFilter==="unassigned")return !c.universeId;
-    return c.universeId===state.universeFilter;});
+    if(state.universeFilter==="unassigned"&&c.universeId)return false;
+    if(state.universeFilter!=="all"&&state.universeFilter!=="unassigned"&&
+       c.universeId!==state.universeFilter)return false;
+    if(r.priority!=="all"&&(c.priority||"Normal")!==r.priority)return false;
+    if(r.issuesOnly&&!c.knownGenerationIssues)return false;
+    if(r.missingCategoryId&&countIn(c.id,r.missingCategoryId)>0)return false;
+    return true;});
   var q=state.search.trim().toLowerCase();
   if(q)list=list.filter(function(c){return (c.name+" "+(c.alias||"")).toLowerCase().indexOf(q)>=0;});
   var pr={High:0,Normal:1,Low:2};
+  var recency=state.sort==="recent"?characterRecencyMap():null;
+  var totals={};
+  if(state.sort==="assets")list.forEach(function(c){totals[c.id]=characterAssetCount(c.id);});
   list.sort(function(a,b){
     if(state.sort==="priority"){var d=(pr[a.priority]==null?1:pr[a.priority])-(pr[b.priority]==null?1:pr[b.priority]);
       if(d)return d;}
+    if(state.sort==="recent"){var rd=String(recency[b.id]||"").localeCompare(String(recency[a.id]||""));
+      if(rd)return rd;}
+    if(state.sort==="assets"&&totals[b.id]!==totals[a.id])return totals[b.id]-totals[a.id];
     return a.name.localeCompare(b.name);});
   return list;
 }
@@ -745,19 +962,44 @@ function rosterTitle(){
 }
 function rosterHtml(){
   var list=visibleCharacters();
+  var r=state.roster;
   var h='<div class="roster-head"><h1>'+esc(rosterTitle())+'</h1><div class="roster-tools">'+
     '<input type="search" id="roster-search" placeholder="Search name or alias…" value="'+esc(state.search)+'" aria-label="Search characters">'+
     '<select id="roster-sort" aria-label="Sort characters">'+
       '<option value="name"'+(state.sort==="name"?" selected":"")+'>Sort: Name</option>'+
-      '<option value="priority"'+(state.sort==="priority"?" selected":"")+'>Sort: Priority</option></select>'+
+      '<option value="priority"'+(state.sort==="priority"?" selected":"")+'>Sort: Priority</option>'+
+      '<option value="recent"'+(state.sort==="recent"?" selected":"")+'>Sort: Recently updated</option>'+
+      '<option value="assets"'+(state.sort==="assets"?" selected":"")+'>Sort: Total assets</option></select>'+
     '<button type="button" data-action="add-character">+ Add Character</button></div></div>';
+  var catOpts='<option value="">Missing category: any</option>'+cat().categoryDefs.slice()
+    .sort(function(a,b){return (a.sortOrder||0)-(b.sortOrder||0)||a.label.localeCompare(b.label);})
+    .map(function(c){return '<option value="'+esc(c.id)+'"'+
+      (r.missingCategoryId===c.id?" selected":"")+'>Missing: '+esc(c.label)+' (0)</option>';}).join("");
+  h+='<div class="filter-bar" aria-label="Character filters">'+
+    '<select id="roster-priority" aria-label="Filter by priority">'+
+      '<option value="all"'+(r.priority==="all"?" selected":"")+'>Priority: all</option>'+
+      ["High","Normal","Low"].map(function(p){
+        return '<option value="'+p+'"'+(r.priority===p?" selected":"")+'>'+
+          (p==="High"?"▲":p==="Low"?"▼":"●")+" "+p+" priority</option>";}).join("")+'</select>'+
+    '<select id="roster-missing" aria-label="Show characters missing a category">'+catOpts+'</select>'+
+    '<button type="button" class="ghost small'+(r.issuesOnly?" toggle-on":"")+
+      '" data-action="roster-issues-toggle" aria-pressed="'+r.issuesOnly+'">'+
+      (r.issuesOnly?"☑":"☐")+' ⚠ Known Generation Issues only</button>'+
+    (rosterFiltersActive()
+      ?'<button type="button" class="secondary small" data-action="roster-clear-filters">Clear character filters</button>':"")+
+    '<span class="muted small-text" role="status">Showing '+list.length+' of '+
+      cat().characters.length+' character(s)</span></div>';
   if(!cat().characters.length){
     h+='<div class="empty-state"><p>No characters yet. '+(cat().universes.length?"":"Create a universe in the sidebar, then ")+
       'add characters one by one, audit-style — name and universe are enough to start; artwork can come later.</p>'+
       '<button type="button" data-action="add-character">+ Add your first character</button></div>';
     return h;
   }
-  if(!list.length){h+='<div class="empty-state"><p>No characters match this view/search.</p></div>';return h;}
+  if(!list.length){
+    h+='<div class="empty-state"><p>No characters match this view, search, and filters.</p>'+
+      (rosterFiltersActive()
+        ?'<button type="button" class="secondary" data-action="roster-clear-filters">Clear character filters</button>':"")+
+      '</div>';return h;}
   h+='<div class="cards">'+list.map(characterCardHtml).join("")+'</div>';
   return h;
 }
@@ -771,8 +1013,10 @@ function characterCardHtml(ch){
   if(ch.alias)h+='<span class="alias" style="display:block">'+esc(ch.alias)+'</span>';
   h+='<span class="small-text muted" style="display:block;margin-top:3px">'+esc(u?u.name:"Unassigned")+'</span>';
   h+='<span class="chips">';
-  if(ch.priority&&ch.priority!=="Normal")h+='<span class="badge'+(ch.priority==="High"?" high":"")+'">'+
-    (ch.priority==="High"?"▲":"▼")+" "+esc(ch.priority)+" priority</span>";
+  var pri=ch.priority||"Normal";
+  h+='<span class="badge'+(pri==="High"?" high":"")+'">'+
+    (pri==="High"?"▲":pri==="Low"?"▼":"●")+" "+esc(pri)+" priority</span>";
+  h+='<span class="chip">🖼 '+characterAssetCount(ch.id)+' total</span>';
   if(ch.knownGenerationIssues)h+='<span class="badge issue">⚠ Known generation issues</span>';
   assignedCategories(ch.id).forEach(function(c){
     var n=countIn(ch.id,c.id);
@@ -945,8 +1189,8 @@ function thumbHtml(a,coverAssetId,sublabel){
   if(a.fileTrashed)marks.push("🗑 In trash");
   if(a.reviewState==="approved")marks.push("✓ Approved");
   if(a.reviewState==="needs-revision")marks.push("⚠ Needs revision");
-  if(sublabel)marks.push(sublabel);
-  if(marks.length)h+='<span class="muted">'+esc(marks.join(" · "))+'</span>';
+  if(marks.length)h+='<span class="muted sub">'+esc(marks.join(" · "))+'</span>';
+  if(sublabel)h+='<span class="muted sub">'+esc(sublabel)+'</span>';
   return h+'</span></button>';
 }
 function importPanelHtml(dest){
@@ -1139,6 +1383,326 @@ function collectionDialog(kind,rec){
     '<div class="btn-row"><button type="button" data-action="save-collection">'+
     (rec?"Save "+kindNoun(kind).toLowerCase():"Create "+kindNoun(kind).toLowerCase())+'</button></div>');
 }
+
+/* ================= search / coverage / issues (slice 4) ================= */
+function retrievalChips(){
+  var r=state.retrieval,chips=[];
+  if(r.universe!=="all"){
+    var u=r.universe==="__none__"?null:universeById(r.universe);
+    chips.push({key:"universe",label:"Universe: "+(r.universe==="__none__"?"Inbox / unassigned":(u?u.name:"?"))});}
+  if(r.placementType!=="all")chips.push({key:"placementType",
+    label:"Primary home: "+({character:"👤 Character",ensemble:"👥 Ensemble",
+      project:"🗂 Project",inbox:"📥 Inbox"}[r.placementType]||r.placementType)});
+  if(r.categoryId){var c=categoryById(r.categoryId);
+    chips.push({key:"categoryId",label:"Category: "+(c?c.label:"?")});}
+  if(r.reviewState!=="all")chips.push({key:"reviewState",
+    label:"Review: "+({unreviewed:"○ Unreviewed",approved:"✓ Approved",
+      "needs-revision":"⚠ Needs revision"}[r.reviewState]||r.reviewState)});
+  if(r.favoriteOnly)chips.push({key:"favoriteOnly",label:"★ Favorites only"});
+  if(r.hosted!=="all")chips.push({key:"hosted",
+    label:r.hosted==="has"?"🔗 Has hosted URL":"○ Missing hosted URL"});
+  if(r.recipeId){var rec=r.recipeId==="__none__"?null:recipeById(r.recipeId);
+    chips.push({key:"recipeId",label:"Recipe: "+(r.recipeId==="__none__"?"None":(rec?rec.name:"?"))});}
+  if(r.castCharacterId){var ch=characterById(r.castCharacterId);
+    chips.push({key:"castCharacterId",label:"🎭 Depicts: "+(ch?ch.name:"?")});}
+  return chips;}
+function retrievalChipsHtml(){
+  var chips=retrievalChips();
+  if(!chips.length)return '<p class="muted small-text" style="margin:4px 0 0">No asset filters active — '+
+    'filters combine with the search text (all must match).</p>';
+  return '<div class="active-chips"><span class="muted small-text"><strong>Active filters:</strong></span>'+
+    chips.map(function(ch){
+      return '<button type="button" class="chip-btn" data-action="clear-retrieval-filter" data-id="'+
+        esc(ch.key)+'" aria-label="Clear filter '+esc(ch.label)+'">'+esc(ch.label)+
+        ' <span class="x" aria-hidden="true">✕</span></button>';}).join("")+
+    '<button type="button" class="ghost small" data-action="clear-retrieval-filters">Clear all filters</button></div>';}
+function castFilterOptionsHtml(){
+  var r=state.retrieval;
+  var q=r.castSearch.trim().toLowerCase();
+  var h='<option value="">🎭 Depicts: anyone</option>';
+  cat().characters.slice().sort(function(a,b){return a.name.localeCompare(b.name);})
+    .forEach(function(c){
+      var u=c.universeId?universeById(c.universeId):null;
+      if(q&&(c.name+" "+(c.alias||"")+" "+(u?u.name:"")).toLowerCase().indexOf(q)<0&&
+         c.id!==r.castCharacterId)return;
+      h+='<option value="'+esc(c.id)+'"'+(c.id===r.castCharacterId?" selected":"")+'>'+
+        esc(c.name+(c.alias?" / "+c.alias:"")+(u?" — "+u.name:" — Unassigned"))+'</option>';});
+  return h;}
+function searchHtml(){
+  var r=state.retrieval;
+  var uniOpts='<option value="all"'+(r.universe==="all"?" selected":"")+'>All universes</option>'+
+    cat().universes.slice().sort(function(a,b){return a.name.localeCompare(b.name);}).map(function(u){
+      return '<option value="'+esc(u.id)+'"'+(r.universe===u.id?" selected":"")+'>'+esc(u.name)+'</option>';}).join("")+
+    '<option value="__none__"'+(r.universe==="__none__"?" selected":"")+'>📥 Inbox / unassigned universe</option>';
+  var catOpts='<option value="">Any category</option>'+cat().categoryDefs.slice()
+    .sort(function(a,b){return (a.sortOrder||0)-(b.sortOrder||0)||a.label.localeCompare(b.label);})
+    .map(function(c){return '<option value="'+esc(c.id)+'"'+(r.categoryId===c.id?" selected":"")+'>'+
+      esc(c.label)+'</option>';}).join("");
+  var recipeOpts='<option value="">Any recipe</option>'+cat().recipes.map(function(x){
+      return '<option value="'+esc(x.id)+'"'+(r.recipeId===x.id?" selected":"")+'>'+esc(x.name)+'</option>';}).join("")+
+    '<option value="__none__"'+(r.recipeId==="__none__"?" selected":"")+'>No recipe recorded</option>';
+  function sel(id,label,opts){
+    return '<div class="field"><label for="'+id+'">'+label+'</label>'+
+      '<select id="'+id+'">'+opts+'</select></div>';}
+  var h='<div class="roster-head"><h1>🔎 Search</h1>'+
+    '<span class="badge">🖼 '+cat().assets.length+' asset(s) · '+cat().characters.length+' character(s)</span></div>';
+  h+='<div class="search-row">'+
+    '<input type="search" id="global-search" placeholder="Search titles, prompts, tags, notes, recipes, characters…" '+
+    'value="'+esc(r.query)+'" aria-label="Global search">'+
+    '<button type="button" class="secondary" id="search-clear-btn" data-action="clear-search"'+
+    (r.query?"":" disabled")+'>Clear search</button></div>';
+  h+='<p class="muted small-text" style="margin-top:0">Every word must match (multi-term AND, case-insensitive). '+
+    'Assets match on title, original filename, prompt, notes, tags, hosted URL, recipe (name/model/LoRA), '+
+    'depicted cast, and filing breadcrumb. Characters match on name, alias, Base Description, and issue notes; '+
+    'ensembles/projects on name and description. Press <span class="kbd">/</span> anywhere to jump here.</p>';
+  h+='<section class="panel" aria-label="Asset filters"><h2>Asset filters</h2>'+
+    '<p class="muted small-text" style="margin-top:0">Universe and primary home describe where the file lives; '+
+    'category matches any character placement, including references — so ensemble-filed Beach/Pool art still counts.</p>'+
+    '<div class="filter-grid">'+
+    sel("sf-universe","Universe (primary home)",uniOpts)+
+    sel("sf-type","Primary home",
+      '<option value="all"'+(r.placementType==="all"?" selected":"")+'>Anywhere</option>'+
+      [["character","👤 Character"],["ensemble","👥 Ensemble"],["project","🗂 Project"],["inbox","📥 Inbox"]]
+        .map(function(t){return '<option value="'+t[0]+'"'+(r.placementType===t[0]?" selected":"")+'>'+t[1]+'</option>';}).join(""))+
+    sel("sf-category","Category (any placement)",catOpts)+
+    sel("sf-review","Review state",
+      '<option value="all"'+(r.reviewState==="all"?" selected":"")+'>Any review state</option>'+
+      [["unreviewed","○ Unreviewed"],["approved","✓ Approved"],["needs-revision","⚠ Needs revision"]]
+        .map(function(t){return '<option value="'+t[0]+'"'+(r.reviewState===t[0]?" selected":"")+'>'+t[1]+'</option>';}).join(""))+
+    sel("sf-hosted","Hosted URL",
+      '<option value="all"'+(r.hosted==="all"?" selected":"")+'>With or without URL</option>'+
+      '<option value="has"'+(r.hosted==="has"?" selected":"")+'>🔗 Has hosted URL</option>'+
+      '<option value="missing"'+(r.hosted==="missing"?" selected":"")+'>○ Missing hosted URL</option>')+
+    sel("sf-recipe","Recipe",recipeOpts)+
+    '<div class="field"><label for="sf-cast-search">Depicted cast — search</label>'+
+    '<input type="search" id="sf-cast-search" placeholder="Search characters…" value="'+esc(r.castSearch)+'"></div>'+
+    sel("sf-cast","🎭 Depicts character",castFilterOptionsHtml())+
+    sel("sf-sort","Sort assets",
+      [["newest","Newest first"],["oldest","Oldest first"],["title","Title A–Z"],["size","File size (largest)"]]
+        .map(function(t){return '<option value="'+t[0]+'"'+(r.sort===t[0]?" selected":"")+'>'+t[1]+'</option>';}).join(""))+
+    '<div class="field"><label>Favorite</label>'+
+    '<button type="button" class="ghost'+(r.favoriteOnly?" toggle-on":"")+'" id="sf-favorite" '+
+    'data-action="toggle-favorite-filter" aria-pressed="'+r.favoriteOnly+'" style="width:100%">'+
+    (r.favoriteOnly?"☑ ★ Favorites only":"☐ ★ Favorites only")+'</button></div>'+
+    '</div><div id="search-chips">'+retrievalChipsHtml()+'</div></section>';
+  h+='<div id="search-results">'+searchResultsHtml()+'</div>';
+  return h;}
+function searchResultsHtml(){
+  var res=searchLibrary();
+  var r=state.retrieval;
+  if(!res.terms.length&&!res.filtersActive){
+    return '<div class="empty-state"><p><strong>Search the whole library</strong> — try a prompt word, '+
+      'a tag, a LoRA name, or a character. Or set asset filters above to browse '+
+      '(★ favorites, ○ missing hosted URL, a category across every character…).</p></div>';}
+  var h='<p class="muted" role="status" style="margin:14px 0 4px">'+
+    (res.terms.length
+      ?res.characters.length+' character(s) · '+res.ensembles.length+' ensemble(s) · '+
+       res.projects.length+' project(s) · '
+      :"")+
+    '<strong>'+res.assets.length+' asset(s)</strong>'+
+    (res.filtersActive?" match the active filters":"")+
+    (res.terms.length?' for “'+esc(r.query.trim())+'”':"")+'.</p>';
+  function group(title,items,cardFn){
+    if(!items.length)return "";
+    var shown=items.slice(0,24);
+    return '<div class="section-head"><h2>'+title+' ('+items.length+')</h2></div>'+
+      '<div class="cards">'+shown.map(cardFn).join("")+'</div>'+
+      (items.length>shown.length
+        ?'<p class="muted small-text">Showing first '+shown.length+' of '+items.length+' — add a word to narrow it.</p>':"");}
+  h+=group("👤 Characters",res.characters,characterCardHtml);
+  h+=group("👥 Ensembles",res.ensembles,function(e){return collectionCardHtml("ensemble",e);});
+  h+=group("🗂 Projects",res.projects,function(p){return collectionCardHtml("project",p);});
+  h+='<div class="section-head"><h2>🖼 Assets ('+res.assets.length+')</h2></div>';
+  if(!res.assets.length){
+    h+='<div class="empty-state"><p>No assets match. '+
+      (res.terms.length?"Try fewer words — every word must match somewhere on the asset. ":"")+
+      (res.filtersActive?"Or clear a filter chip above.":"")+'</p></div>';
+    return h;}
+  var shownAssets=res.assets.slice(0,r.limit);
+  h+='<div class="thumb-grid">'+shownAssets.map(function(a){
+    return thumbHtml(a,null,assetBreadcrumb(a));}).join("")+'</div>';
+  if(res.assets.length>shownAssets.length)
+    h+='<div class="btn-row" style="margin-top:16px;justify-content:center">'+
+      '<button type="button" class="secondary" id="search-more" data-action="search-more">'+
+      'Show more assets (showing '+shownAssets.length+' of '+res.assets.length+')</button></div>';
+  else if(res.assets.length>r.limit||shownAssets.length>24)
+    h+='<p class="muted small-text">Showing all '+res.assets.length+' matching asset(s).</p>';
+  return h;}
+/* Surgical refresh: only results + chips re-render, so the query box, cast
+   search, and scroll position survive typing and filter changes. */
+function updateSearchResults(){
+  var box=$("search-results"),chips=$("search-chips");
+  if(state.view!=="search"||!box){renderAll();return;}
+  box.innerHTML=searchResultsHtml();
+  if(chips)chips.innerHTML=retrievalChipsHtml();
+  loadThumbs();}
+
+function coverageColumns(){
+  var defaults=defaultCategoryDefsSorted();
+  var assigned={};
+  cat().characterCategories.forEach(function(x){assigned[x.categoryId]=true;});
+  var custom=cat().categoryDefs.filter(function(c){return !c.isDefault&&assigned[c.id];})
+    .sort(function(a,b){return (a.sortOrder||0)-(b.sortOrder||0)||a.label.localeCompare(b.label);});
+  return defaults.concat(custom);}
+/* Coverage counts every character-category placement, primary and
+   secondary/reference alike — art counts where it is usable, not only
+   where its file lives. Distinct assets per cell. */
+function coverageCounts(){
+  var map={};
+  cat().placements.forEach(function(p){
+    if(p.collectionType!=="character"||!p.categoryId)return;
+    var key=p.collectionId+"|"+p.categoryId;
+    if(!map[key])map[key]={};
+    map[key][p.assetId]=true;});
+  var out={};
+  Object.keys(map).forEach(function(k){out[k]=Object.keys(map[k]).length;});
+  return out;}
+function coverageRows(){
+  var cov=state.coverage;
+  var columns=coverageColumns();
+  var defaults=defaultCategoryDefsSorted();
+  var counts=coverageCounts();
+  var assigned={};
+  cat().characterCategories.forEach(function(x){
+    assigned[x.characterId+"|"+x.categoryId]=true;});
+  var pr={High:0,Normal:1,Low:2};
+  var rows=cat().characters.filter(function(c){
+    if(cov.universe==="unassigned"&&c.universeId)return false;
+    if(cov.universe!=="all"&&cov.universe!=="unassigned"&&c.universeId!==cov.universe)return false;
+    if(cov.priority!=="all"&&(c.priority||"Normal")!==cov.priority)return false;
+    if(cov.issuesOnly&&!c.knownGenerationIssues)return false;
+    return true;}).map(function(c){
+      var cells=columns.map(function(col){
+        return {category:col,count:counts[c.id+"|"+col.id]||0,
+          assigned:!!assigned[c.id+"|"+col.id]};});
+      var missingDefaults=defaults.filter(function(d){
+        return !(counts[c.id+"|"+d.id]>0);}).length;
+      return {character:c,cells:cells,missingDefaults:missingDefaults,
+        complete:missingDefaults===0};});
+  rows.sort(function(a,b){
+    if(cov.sort==="missing"&&b.missingDefaults!==a.missingDefaults)
+      return b.missingDefaults-a.missingDefaults;
+    if(cov.sort==="priority"||cov.sort==="missing"){
+      var d=(pr[a.character.priority]==null?1:pr[a.character.priority])-
+            (pr[b.character.priority]==null?1:pr[b.character.priority]);
+      if(d)return d;}
+    return a.character.name.localeCompare(b.character.name);});
+  return {columns:columns,rows:rows,defaults:defaults};}
+function coverageHtml(){
+  var cov=state.coverage;
+  var data=coverageRows();
+  var complete=data.rows.filter(function(r){return r.complete;}).length;
+  var missingSlots=data.rows.reduce(function(n,r){return n+r.missingDefaults;},0);
+  var uniOpts='<option value="all"'+(cov.universe==="all"?" selected":"")+'>All universes</option>'+
+    cat().universes.slice().sort(function(a,b){return a.name.localeCompare(b.name);}).map(function(u){
+      return '<option value="'+esc(u.id)+'"'+(cov.universe===u.id?" selected":"")+'>'+esc(u.name)+'</option>';}).join("")+
+    '<option value="unassigned"'+(cov.universe==="unassigned"?" selected":"")+'>Unassigned</option>';
+  var h='<div class="roster-head"><h1>▦ Coverage</h1>'+
+    '<span class="badge">✓ '+complete+' complete</span>'+
+    '<span class="badge issue">○ '+missingSlots+' missing slot(s)</span></div>';
+  h+='<p class="muted small-text" style="margin-top:0">Characters × categories, for planning the next '+
+    'generation session. Counts include primary <em>and</em> secondary/reference placements — art counts where '+
+    'it is usable, not only where its file lives. A character is <strong>✓ complete</strong> when all five '+
+    'default categories hold at least one asset; empty categories are a to-do list, not a failure. '+
+    'Click any cell to open that character at that category (assigning the category first if needed).</p>';
+  h+='<div class="filter-bar" aria-label="Coverage filters">'+
+    '<select id="cov-universe" aria-label="Filter coverage by universe">'+uniOpts+'</select>'+
+    '<select id="cov-priority" aria-label="Filter coverage by priority">'+
+      '<option value="all"'+(cov.priority==="all"?" selected":"")+'>Priority: all</option>'+
+      ["High","Normal","Low"].map(function(p){
+        return '<option value="'+p+'"'+(cov.priority===p?" selected":"")+'>'+
+          (p==="High"?"▲":p==="Low"?"▼":"●")+" "+p+" priority</option>";}).join("")+'</select>'+
+    '<button type="button" class="ghost small'+(cov.issuesOnly?" toggle-on":"")+
+      '" data-action="coverage-issues-toggle" aria-pressed="'+cov.issuesOnly+'">'+
+      (cov.issuesOnly?"☑":"☐")+' ⚠ Known Generation Issues only</button>'+
+    '<select id="cov-sort" aria-label="Sort coverage rows">'+
+      [["missing","Sort: Most missing"],["priority","Sort: Priority"],["name","Sort: Name"]]
+        .map(function(t){return '<option value="'+t[0]+'"'+(cov.sort===t[0]?" selected":"")+'>'+t[1]+'</option>';}).join("")+
+    '</select>'+
+    '<span class="muted small-text" role="status">'+data.rows.length+' character(s) · '+
+      complete+' complete (all '+data.defaults.length+' defaults ≥ 1) · '+
+      missingSlots+' missing default slot(s)</span></div>';
+  if(!cat().characters.length){
+    h+='<div class="empty-state"><p>No characters yet — add some from the roster and coverage appears here.</p></div>';
+    return h;}
+  if(!data.rows.length){
+    h+='<div class="empty-state"><p>No characters match these coverage filters.</p></div>';
+    return h;}
+  h+='<div class="coverage-wrap"><table class="coverage"><thead><tr>'+
+    '<th scope="col">Character</th>'+
+    data.columns.map(function(c){
+      return '<th scope="col">'+esc(c.label)+(c.isDefault?"":' <span class="faint">(custom)</span>')+'</th>';}).join("")+
+    '</tr></thead><tbody>';
+  data.rows.forEach(function(row){
+    var c=row.character;
+    var u=c.universeId?universeById(c.universeId):null;
+    var pri=c.priority||"Normal";
+    h+='<tr><td><button type="button" class="char-name" data-action="open-character" data-id="'+
+      esc(c.id)+'">'+esc(c.name)+'</button>'+
+      '<div class="char-meta">'+esc(u?u.name:"Unassigned")+' · '+
+      (pri==="High"?"▲":pri==="Low"?"▼":"●")+" "+esc(pri)+' priority'+
+      (c.knownGenerationIssues?' · <strong>⚠ Known issues</strong>':"")+'<br>'+
+      (row.complete?'<strong>✓ Complete</strong>'
+        :'○ '+row.missingDefaults+' of '+data.defaults.length+' default(s) missing')+
+      '</div></td>';
+    row.cells.forEach(function(cell){
+      var label=c.name+" — "+cell.category.label+": "+
+        (cell.count>0?cell.count+" asset(s)":cell.assigned?"0, missing":"not assigned");
+      h+='<td><button type="button" class="cell-btn '+
+        (cell.count>0?"cell-ok":cell.assigned?"cell-missing":"cell-na")+
+        '" data-action="coverage-cell" data-char="'+esc(c.id)+'" data-cat="'+esc(cell.category.id)+
+        '" aria-label="'+esc(label)+' — open category" title="'+esc(label)+'">'+
+        (cell.count>0?"✓ "+cell.count:cell.assigned?"0 — missing":"— not assigned")+
+        '</button></td>';});
+    h+='</tr>';});
+  h+='</tbody></table></div>';
+  return h;}
+function issuesHtml(){
+  var all=flaggedCharacters();
+  var list=all.filter(function(c){
+    if(state.universeFilter==="unassigned")return !c.universeId;
+    if(state.universeFilter!=="all")return c.universeId===state.universeFilter;
+    return true;});
+  var defaults=defaultCategoryDefsSorted();
+  var h='<div class="roster-head"><h1>⚠ Known Generation Issues</h1>'+
+    '<span class="badge issue">⚠ '+all.length+' flagged character(s)</span></div>';
+  h+='<p class="muted small-text" style="margin-top:0">Characters whose generation is known to fight back — '+
+    'check the notes before the next session. Clearing a flag on the character page keeps its notes. '+
+    'The universe filter in the sidebar applies here.</p>';
+  if(!all.length){
+    h+='<div class="empty-state"><p><strong>✓ No flagged characters.</strong> Flag one from its character '+
+      'record (⚠ Known Generation Issues) and it will be listed here with its notes.</p></div>';
+    return h;}
+  if(!list.length){
+    h+='<div class="empty-state"><p>No flagged characters in '+esc(rosterTitle().toLowerCase())+
+      ' — '+all.length+' flagged elsewhere. Pick “All characters” in the sidebar to see them.</p></div>';
+    return h;}
+  list.forEach(function(c){
+    var cover=coverAsset(c);
+    var u=c.universeId?universeById(c.universeId):null;
+    var pri=c.priority||"Normal";
+    var missing=defaults.filter(function(d){return countIn(c.id,d.id)===0;});
+    h+='<article class="issue-row"><div class="cover">'+
+      (cover?thumbImgHtml(cover,c.name+" cover"):"No cover art yet")+'</div><div>'+
+      '<h2 style="margin-bottom:4px">'+esc(c.name)+
+      (c.alias?' <span class="muted" style="font-size:1rem">/ '+esc(c.alias)+'</span>':"")+'</h2>'+
+      '<div class="chips" style="margin-top:0">'+
+      '<span class="badge issue">⚠ Known generation issues</span>'+
+      '<span class="badge'+(pri==="High"?" high":"")+'">'+
+        (pri==="High"?"▲":pri==="Low"?"▼":"●")+" "+esc(pri)+' priority</span>'+
+      '<span class="chip">'+esc(u?u.name:"Unassigned universe")+'</span>'+
+      '<span class="chip">🖼 '+characterAssetCount(c.id)+' total</span>'+
+      (missing.length
+        ?'<span class="chip empty">○ Missing: '+missing.map(function(d){return esc(d.label);}).join(", ")+'</span>'
+        :'<span class="chip">✓ All defaults covered</span>')+
+      '</div>'+
+      (c.generationIssueNotes
+        ?'<div class="issue-notes">'+esc(c.generationIssueNotes)+'</div>'
+        :'<p class="muted">No issue notes recorded yet — add what fails and what worked on the character page.</p>')+
+      '<div class="btn-row"><button type="button" class="secondary small" data-action="open-character" '+
+      'data-id="'+esc(c.id)+'">Open character</button></div>'+
+      '</div></article>';});
+  return h;}
 
 /* ================= inbox triage view (slice 2.5) ================= */
 function sortedInboxAssets(){
@@ -1656,16 +2220,28 @@ function placementsHtml(a){
   return h;}
 function castHtml(a){
   var cast=castOf(a.id);
+  var primary=primaryPlacement(a.id);
+  var primaryChar=(primary&&primary.collectionType==="character")
+    ?characterById(primary.collectionId):null;
   var h='<h3 style="margin-top:18px">🎭 Depicted cast</h3>'+
     '<p class="muted small-text" style="margin-top:0">Who actually appears in this image — separate from '+
-    'ensemble membership. Cast members see it under Ensemble Appearances on their character page.</p>';
+    'ensemble membership. Cast members see it under Ensemble Appearances on their character page. '+
+    'Copy Base Description grabs that character’s durable prompting traits.</p>';
   if(cast.length){
     h+='<div class="member-chips">'+cast.map(function(c){
       return '<span class="member-chip"><button type="button" class="chip-open" data-action="cast-open-character" '+
         'data-id="'+esc(c.id)+'">'+esc(c.name)+'</button>'+
+        '<button type="button" class="ghost small" data-action="copy-cast-base" data-id="'+esc(c.id)+
+        '" aria-label="Copy Base Description for '+esc(c.name)+'">Copy base</button>'+
         '<button type="button" class="chip-x" data-action="cast-remove" data-id="'+esc(c.id)+
         '" aria-label="Remove '+esc(c.name)+' from depicted cast">✕</button></span>';}).join("")+'</div>';
   }else h+='<p class="muted">No cast recorded.</p>';
+  if(primaryChar&&!cast.some(function(c){return c.id===primaryChar.id;}))
+    h+='<div class="btn-row" style="margin:8px 0">'+
+      '<button type="button" class="secondary small" data-action="copy-cast-base" data-id="'+
+      esc(primaryChar.id)+'">Copy Base Description — '+esc(primaryChar.name)+
+      ' (primary character)</button></div>';
+  h+='<p class="small-text" style="margin:6px 0"><span class="copy-feedback" id="cast-copy-feedback" role="status"></span></p>';
   h+='<div class="picker-row">'+
     '<input type="search" id="cast-search" placeholder="Search characters…" value="'+esc(state.castSearch)+
     '" aria-label="Search characters to add to cast">'+
@@ -1699,6 +2275,11 @@ function openAsset(assetId){
   else if(primary)h+='<p><span class="badge primary">★ Primary: '+esc(placementLabel(primary))+'</span></p>';
   h+='<div class="asset-layout"><div>'+
     '<div class="asset-img" id="asset-img-box">Loading original…</div>'+
+    '<div class="btn-row copy-row" aria-label="Copy actions">'+
+    '<button type="button" class="secondary small" data-action="copy-prompt">Copy Prompt</button>'+
+    '<button type="button" class="secondary small" data-action="copy-url">Copy Hosted URL</button>'+
+    '<button type="button" class="secondary small" data-action="copy-path">Copy Local Path</button>'+
+    '<span class="small-text copy-feedback" id="copy-feedback" role="status"></span></div>'+
     '<table class="meta-table">'+
     '<tr><th>Original filename</th><td>'+esc(a.originalFilename||"—")+'</td></tr>'+
     '<tr><th>Library path</th><td><code>'+esc(a.localRelativePath||"—")+'</code></td></tr>'+
@@ -1715,13 +2296,10 @@ function openAsset(assetId){
     '</div><div>'+
     '<div class="field"><label for="as-title">Title</label><input id="as-title" value="'+esc(v("title",a.title))+'"></div>'+
     '<div class="field"><label for="as-prompt">Generation prompt</label><textarea id="as-prompt" rows="4">'+esc(v("prompt",a.prompt||""))+'</textarea></div>'+
-    '<div class="btn-row" style="margin-bottom:14px"><button type="button" class="secondary small" data-action="copy-prompt">Copy Prompt</button>'+
-    '<span class="muted small-text" id="asset-feedback" role="status"></span></div>'+
+    '<p class="small-text" style="margin:-6px 0 12px"><span class="muted" id="asset-feedback" role="status"></span></p>'+
     '<div class="field"><label for="as-url">Hosted URL</label><input id="as-url" placeholder="https://…" value="'+esc(v("hostedUrl",a.hostedUrl||""))+'"></div>'+
-    '<div class="btn-row" style="margin-bottom:14px">'+
-    '<button type="button" class="secondary small" data-action="copy-url">Copy URL</button>'+
-    (a.hostedUrl?'<button type="button" class="ghost small" data-action="open-url">Open hosted ↗</button>':"")+
-    '</div>'+
+    (a.hostedUrl?'<div class="btn-row" style="margin-bottom:14px">'+
+    '<button type="button" class="ghost small" data-action="open-url">Open hosted ↗</button></div>':"")+
     '<div class="field"><label for="as-recipe">Recipe</label><select id="as-recipe">'+recipeOptions(v("recipeId",a.recipeId||""),true)+'</select></div>'+
     (recipe?'<p class="muted small-text" style="margin-top:-6px">'+esc([recipe.platform,recipe.baseModel,
       recipe.lora?(recipe.lora+(recipe.loraStrength!=null?" @ "+recipe.loraStrength:"")):""].filter(Boolean).join(" · "))+'</p>':"")+
@@ -1766,13 +2344,30 @@ function loadAssetImage(a){
       '<button type="button" class="secondary" data-action="relink">Relink by picking the file…</button></div>';
   });
 }
-function copyText(text,feedbackEl){
+/* Durable confirmation: the feedback text and the button's ✓ state stay
+   put until the panel re-renders — no vanishing toast to miss. */
+function copyText(text,feedbackEl,btnEl){
   function done(msg){if(feedbackEl)feedbackEl.textContent=msg;}
+  function copied(){
+    done("✓ Copied.");
+    if(btnEl){
+      if(!btnEl.getAttribute("data-copy-label"))
+        btnEl.setAttribute("data-copy-label",btnEl.textContent);
+      btnEl.textContent="✓ Copied";}}
   if(!text){done("Nothing to copy yet.");return;}
   if(navigator.clipboard&&navigator.clipboard.writeText){
-    navigator.clipboard.writeText(text).then(function(){done("✓ Copied.");})
+    navigator.clipboard.writeText(text).then(copied)
       .catch(function(){done("✕ Clipboard unavailable — select and copy manually.");});
-  }else done("✕ Clipboard unavailable — select and copy manually.");
+    return;}
+  try{
+    var ta=document.createElement("textarea");
+    ta.value=text;ta.setAttribute("readonly","");
+    ta.style.position="fixed";ta.style.opacity="0";
+    document.body.appendChild(ta);ta.select();
+    var ok=document.execCommand&&document.execCommand("copy");
+    ta.remove();
+    if(ok)copied();else done("✕ Clipboard unavailable — select and copy manually.");
+  }catch(e){done("✕ Clipboard unavailable — select and copy manually.");}
 }
 
 /* ================= import ================= */
@@ -2457,7 +3052,7 @@ function createCharacterFromDialog(again){
   var universeId=$("new-universe").value||null;
   var ch={id:uid(),universeId:universeId,name:name,alias:$("new-alias").value.trim(),
     baseDescription:"",knownGenerationIssues:false,generationIssueNotes:"",
-    priority:$("new-priority").value,coverAssetId:null,sortOrder:cat().characters.length};
+    priority:$("new-priority").value,coverAssetId:null,sortOrder:cat().characters.length,updatedAt:nowIso()};
   mutate(function(){
     cat().characters.push(ch);
     cat().categoryDefs.filter(function(c){return c.isDefault;})
@@ -2496,7 +3091,59 @@ var actions={
         .catch(function(err){showBanner("bad","<p><strong>✕ Could not start fresh:</strong> "+esc(errText(err))+"</p>");renderAll();});
     });},
   "filter-universe":function(el){state.universeFilter=el.getAttribute("data-id");
-    if(state.view!=="ensembles"&&state.view!=="projects")state.view="roster";renderAll();},
+    if(state.view==="search"){
+      state.retrieval.universe=state.universeFilter==="unassigned"?"__none__":state.universeFilter;
+      state.retrieval.limit=120;}
+    if(state.view==="coverage")state.coverage.universe=state.universeFilter;
+    if(["ensembles","projects","search","coverage","issues"].indexOf(state.view)<0)
+      state.view="roster";
+    renderAll();},
+  "nav-search":function(){state.view="search";state.importResults=null;renderAll();window.scrollTo(0,0);
+    var s=$("global-search");if(s){s.focus();s.select();}},
+  "nav-coverage":function(){state.coverage.universe=state.universeFilter;
+    state.view="coverage";state.importResults=null;renderAll();window.scrollTo(0,0);},
+  "nav-issues":function(){state.view="issues";state.importResults=null;renderAll();window.scrollTo(0,0);},
+  "clear-search":function(){state.retrieval.query="";state.retrieval.limit=120;renderAll();
+    var s=$("global-search");if(s)s.focus();},
+  "search-more":function(){state.retrieval.limit+=120;updateSearchResults();
+    var b=$("search-more");if(b)b.focus();},
+  "toggle-favorite-filter":function(el){
+    state.retrieval.favoriteOnly=!state.retrieval.favoriteOnly;
+    state.retrieval.limit=120;
+    el.setAttribute("aria-pressed",String(state.retrieval.favoriteOnly));
+    el.className="ghost"+(state.retrieval.favoriteOnly?" toggle-on":"");
+    el.textContent=(state.retrieval.favoriteOnly?"☑":"☐")+" ★ Favorites only";
+    updateSearchResults();},
+  "clear-retrieval-filter":function(el){
+    var key=el.getAttribute("data-id"),r=state.retrieval;
+    if(key==="universe")r.universe="all";
+    else if(key==="placementType")r.placementType="all";
+    else if(key==="categoryId")r.categoryId="";
+    else if(key==="reviewState")r.reviewState="all";
+    else if(key==="favoriteOnly")r.favoriteOnly=false;
+    else if(key==="hosted")r.hosted="all";
+    else if(key==="recipeId")r.recipeId="";
+    else if(key==="castCharacterId"){r.castCharacterId="";r.castSearch="";}
+    r.limit=120;renderAll();},
+  "clear-retrieval-filters":function(){
+    var r=state.retrieval;
+    r.universe="all";r.placementType="all";r.categoryId="";r.reviewState="all";
+    r.favoriteOnly=false;r.hosted="all";r.recipeId="";r.castCharacterId="";
+    r.castSearch="";r.limit=120;renderAll();},
+  "roster-issues-toggle":function(){state.roster.issuesOnly=!state.roster.issuesOnly;renderAll();},
+  "roster-clear-filters":function(){
+    state.roster={priority:"all",issuesOnly:false,missingCategoryId:""};renderAll();},
+  "coverage-issues-toggle":function(){
+    state.coverage.issuesOnly=!state.coverage.issuesOnly;renderAll();},
+  "coverage-cell":function(el){
+    var charId=el.getAttribute("data-char"),catId=el.getAttribute("data-cat");
+    function go(){state.characterId=charId;state.categoryId=catId;state.view="character";
+      state.importResults=null;renderAll();window.scrollTo(0,0);}
+    if(cat().characterCategories.some(function(x){
+        return x.characterId===charId&&x.categoryId===catId;})){go();return;}
+    mutate(function(){
+      cat().characterCategories.push({characterId:charId,categoryId:catId,
+        sortOrder:assignedCategories(charId).length});},go);},
   "nav-ensembles":function(){state.view="ensembles";state.collSearch="";state.importResults=null;renderAll();window.scrollTo(0,0);},
   "nav-projects":function(){state.view="projects";state.collSearch="";state.importResults=null;renderAll();window.scrollTo(0,0);},
   "open-ensemble":function(el){state.ensembleId=el.getAttribute("data-id");state.view="ensemble";
@@ -2582,6 +3229,8 @@ var actions={
     el.disabled=true;
     createUniverse($("uni-name").value).then(function(u){
       closeModal();
+      if(["search","coverage","issues"].indexOf(state.view)>=0){
+        refreshSidebar();return;}
       if(state.view==="inbox"){
         /* Created mid-sort from the sidebar: stay in triage — selection,
            scroll, and assignment state are untouched. */
@@ -2620,8 +3269,9 @@ var actions={
       ch.baseDescription=$("ch-base").value;
       ch.knownGenerationIssues=$("ch-issues").checked;
       ch.generationIssueNotes=$("ch-issue-notes").value;
+      ch.updatedAt=nowIso();
     },function(){showBanner("ok","<p><strong>✓ "+esc(ch.name)+" saved</strong> (revision "+cat().revision+").</p>");});},
-  "copy-base":function(){copyText($("ch-base").value,$("copy-base-feedback"));},
+  "copy-base":function(el){copyText($("ch-base").value,$("copy-base-feedback"),el);},
   "select-category":function(el){syncImportPanel();state.categoryId=el.getAttribute("data-id");
     state.importResults=null;renderAll();},
   "add-category":function(){addCategoryDialog();},
@@ -2706,8 +3356,12 @@ var actions={
   "close-modal":function(){closeModal();},
   "confirm-yes":function(){var r=confirmResolver;confirmResolver=null;
     $("modal-back").classList.remove("open");$("modal-box").innerHTML="";if(r)r(true);},
-  "copy-prompt":function(){copyText($("as-prompt").value,$("asset-feedback"));},
-  "copy-url":function(){copyText($("as-url").value.trim(),$("asset-feedback"));},
+  "copy-prompt":function(el){copyText($("as-prompt").value,$("copy-feedback"),el);},
+  "copy-url":function(el){copyText($("as-url").value.trim(),$("copy-feedback"),el);},
+  "copy-path":function(el){var a=assetById(state.assetId);
+    copyText(a?(a.localRelativePath||""):"",$("copy-feedback"),el);},
+  "copy-cast-base":function(el){var c=characterById(el.getAttribute("data-id"));
+    copyText(c?(c.baseDescription||""):"",$("cast-copy-feedback"),el);},
   "open-url":function(){var u=$("as-url").value.trim();if(u)window.open(u,"_blank","noopener");},
   "save-asset":function(){
     var a=assetById(state.assetId);if(!a)return;
@@ -2888,7 +3542,7 @@ var actions={
         $("inline-char-name").focus();return;}
       var ch={id:uid(),universeId:universeId,name:name,alias:"",
         baseDescription:"",knownGenerationIssues:false,generationIssueNotes:"",
-        priority:"Normal",coverAssetId:null,sortOrder:cat().characters.length};
+        priority:"Normal",coverAssetId:null,sortOrder:cat().characters.length,updatedAt:nowIso()};
       mutate(function(){
         cat().characters.push(ch);
         defaultCategoryDefsSorted().forEach(function(c,i){
@@ -2917,18 +3571,43 @@ document.addEventListener("click",function(ev){
   var fn=actions[el.getAttribute("data-action")];
   if(fn){ev.preventDefault();fn(el,ev);}
 });
+var searchTimer=null,rosterTimer=null,collTimer=null;
 document.addEventListener("input",function(ev){
+  if(ev.target.id==="global-search"){
+    state.retrieval.query=ev.target.value;
+    state.retrieval.limit=120;
+    var clearBtn=$("search-clear-btn");
+    if(clearBtn)clearBtn.disabled=!ev.target.value;
+    clearTimeout(searchTimer);
+    searchTimer=setTimeout(updateSearchResults,180);
+  }
+  if(ev.target.id==="sf-cast-search"){
+    state.retrieval.castSearch=ev.target.value;
+    var selCast=$("sf-cast");
+    if(selCast)selCast.innerHTML=castFilterOptionsHtml();}
   if(ev.target.id==="roster-search"){
     state.search=ev.target.value;
-    var pos=ev.target.selectionStart;
-    renderAll();
-    var s=$("roster-search");if(s){s.focus();try{s.setSelectionRange(pos,pos);}catch(e){}}
+    clearTimeout(rosterTimer);
+    rosterTimer=setTimeout(function(){
+      var cur=$("roster-search");
+      var pos=cur?cur.selectionStart:null;
+      var hadFocus=document.activeElement===cur;
+      renderAll();
+      var s=$("roster-search");
+      if(s&&hadFocus){s.focus();try{s.setSelectionRange(pos,pos);}catch(e){}}
+    },150);
   }
   if(ev.target.id==="coll-search"){
     state.collSearch=ev.target.value;
-    var pos2=ev.target.selectionStart;
-    renderAll();
-    var s2=$("coll-search");if(s2){s2.focus();try{s2.setSelectionRange(pos2,pos2);}catch(e){}}
+    clearTimeout(collTimer);
+    collTimer=setTimeout(function(){
+      var cur=$("coll-search");
+      var pos2=cur?cur.selectionStart:null;
+      var hadFocus2=document.activeElement===cur;
+      renderAll();
+      var s2=$("coll-search");
+      if(s2&&hadFocus2){s2.focus();try{s2.setSelectionRange(pos2,pos2);}catch(e){}}
+    },150);
   }
   if(["imp-recipe","imp-url","imp-prompt","imp-rename"].indexOf(ev.target.id)>=0)syncImportPanel();
   if(ev.target.id==="assign-char-search"){
@@ -2962,6 +3641,18 @@ document.addEventListener("input",function(ev){
 });
 document.addEventListener("change",function(ev){
   if(ev.target.id==="roster-sort"){state.sort=ev.target.value;renderAll();}
+  if(ev.target.id==="roster-priority"){state.roster.priority=ev.target.value;renderAll();}
+  if(ev.target.id==="roster-missing"){state.roster.missingCategoryId=ev.target.value;renderAll();}
+  if(ev.target.id==="cov-universe"){state.coverage.universe=ev.target.value;renderAll();}
+  if(ev.target.id==="cov-priority"){state.coverage.priority=ev.target.value;renderAll();}
+  if(ev.target.id==="cov-sort"){state.coverage.sort=ev.target.value;renderAll();}
+  var sfMap={"sf-universe":"universe","sf-type":"placementType","sf-category":"categoryId",
+    "sf-review":"reviewState","sf-hosted":"hosted","sf-recipe":"recipeId",
+    "sf-cast":"castCharacterId","sf-sort":"sort"};
+  if(sfMap[ev.target.id]){
+    state.retrieval[sfMap[ev.target.id]]=ev.target.value;
+    state.retrieval.limit=120;
+    updateSearchResults();}
   if(["imp-recipe","imp-url","imp-prompt","imp-rename"].indexOf(ev.target.id)>=0)syncImportPanel();
   if(ev.target.id==="inbox-sort"){syncAssignBar();state.inbox.sort=ev.target.value;renderAll();}
   if(ev.target.id==="assign-character"){syncAssignBar();renderAll();}
@@ -2978,6 +3669,13 @@ document.addEventListener("change",function(ev){
     else dialogUniverse.returnTo=ev.target.value;}
 });
 document.addEventListener("keydown",function(ev){
+  if(ev.key==="/"&&state.cat&&!ev.ctrlKey&&!ev.metaKey&&!ev.altKey&&
+     !$("modal-back").classList.contains("open")&&
+     !/^(INPUT|TEXTAREA|SELECT)$/.test(ev.target.tagName||"")&&!ev.target.isContentEditable){
+    ev.preventDefault();
+    if(state.view!=="search"){state.view="search";state.importResults=null;renderAll();window.scrollTo(0,0);}
+    var gs=$("global-search");if(gs){gs.focus();gs.select();}
+    return;}
   if(ev.key==="Enter"&&ev.target.id==="inline-universe-name"){ev.preventDefault();
     var bu=document.querySelector("[data-action='create-inline-universe']");if(bu)bu.click();return;}
   if(ev.key==="Escape"&&ev.target.id==="inline-universe-name"){ev.preventDefault();
@@ -3052,7 +3750,14 @@ window.AnansiGallery={state:state,renderAll:renderAll,newCatalogue:newCatalogue,
   primaryPlacement:primaryPlacement,placementLabel:placementLabel,
   destDescriptor:destDescriptor,addPlacement:addPlacement,
   removePlacementById:removePlacementById,makePrimaryPlacement:makePrimaryPlacement,
-  addCast:addCast,removeCast:removeCast,openAsset:openAsset};
+  addCast:addCast,removeCast:removeCast,openAsset:openAsset,
+  buildSearchIndex:buildSearchIndex,searchLibrary:searchLibrary,
+  assetMatchesFilters:assetMatchesFilters,assetBreadcrumb:assetBreadcrumb,
+  coverageColumns:coverageColumns,coverageCounts:coverageCounts,coverageRows:coverageRows,
+  visibleCharacters:visibleCharacters,flaggedCharacters:flaggedCharacters,
+  characterAssetCount:characterAssetCount,searchHtml:searchHtml,
+  coverageHtml:coverageHtml,issuesHtml:issuesHtml,rosterHtml:rosterHtml,
+  copyText:copyText,actions:actions};
 
 window.addEventListener("resize",syncToolbarHeight);
 renderAll();

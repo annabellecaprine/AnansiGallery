@@ -17,7 +17,9 @@ slice test build: universes, characters with the five default categories,
 character-by-character audit import with rename-on-import and recipe presets,
 browse/preview, and catalogue backups. Slice 2.5 bulk import/assignment and slice 3 ensembles/projects are in:
 staging Inbox, triage with character/ensemble/project destinations,
-additional placements and depicted cast. Search and hardening are later slices.
+additional placements and depicted cast. Slice 4 retrieval is in: global
+search, combinable asset filters, roster filters, category-coverage matrix,
+and Known Generation Issues list. Hardening is the remaining slice.
 
 - Specification: [docs/AnansiGallery-V1.2-Project-Specification.md](docs/AnansiGallery-V1.2-Project-Specification.md)
 - App: `index.html` (serve from HTTPS or `http://localhost` in Chrome/Edge;
