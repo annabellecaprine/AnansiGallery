@@ -1042,7 +1042,9 @@ function rosterHtml(){
         '<button type="button" class="ghost small" data-action="rename-universe" data-id="'+esc(uRec.id)+'">✎ Rename universe…</button>'+
         '<button type="button" class="ghost small" data-action="merge-universe" data-id="'+esc(uRec.id)+'">⇥ Merge into…</button>'+
         '<button type="button" class="danger small" data-action="trash-scope" data-type="universe" data-id="'+esc(uRec.id)+
-        '"'+(uAssets.length?"":" disabled")+'>🗑 Trash all assets in this universe…</button></div>';
+        '"'+(uAssets.length?"":" disabled")+'>🗑 Trash all assets in this universe…</button>'+
+        '<button type="button" class="danger small" data-action="delete-universe" data-id="'+esc(uRec.id)+
+        '"'+(state.maintenance.busy?" disabled":"")+'>🗑 Delete universe…</button></div>';
     }
   }
   var catOpts='<option value="">Missing category: any</option>'+cat().categoryDefs.slice()
@@ -1216,7 +1218,9 @@ function characterHtml(){
     '<button type="button" class="secondary" data-action="copy-base">Copy Base Description</button>'+
     '<span class="muted small-text" id="copy-base-feedback" role="status"></span>'+
     '<button type="button" class="danger small" data-action="trash-scope" data-type="character" data-id="'+esc(ch.id)+
-    '">🗑 Trash all assets here…</button></div></section>';
+    '">🗑 Trash all assets here…</button>'+
+    '<button type="button" class="danger small" data-action="delete-character" data-id="'+esc(ch.id)+
+    '"'+(state.maintenance.busy?" disabled":"")+'>🗑 Delete character…</button></div></section>';
 
   /* category tabs */
   h+='<div class="tabs" role="tablist" aria-label="Artwork categories">';
@@ -1226,7 +1230,11 @@ function characterHtml(){
       esc(c.label)+' <span class="n">('+countIn(ch.id,c.id)+')</span></button>';});
   h+='<button type="button" class="tab" data-action="add-category">+ Category</button>'+
     (activeCat?'<button type="button" class="tab" data-action="rename-category" data-id="'+esc(activeCat.id)+
-      '">✎ Rename '+esc(activeCat.label)+'…</button>':"")+'</div>';
+      '">✎ Rename '+esc(activeCat.label)+'…</button>':"")+
+    (activeCat&&!activeCat.isDefault
+      ?'<button type="button" class="tab danger" data-action="delete-category" data-id="'+esc(activeCat.id)+
+        '" aria-label="Delete category '+esc(activeCat.label)+'"'+
+        (state.maintenance.busy?" disabled":"")+'>🗑 Delete category…</button>':"")+'</div>';
 
   if(activeCat){
     h+=importPanelHtml(destDescriptor("character",ch.id,activeCat.id));
@@ -2159,15 +2167,21 @@ function showUniError(msg){
 }
 function renameUniverseDialog(u){
   var affected=scopeAssets("universe",u.id).length;
+  var counts=universeDeletePreview(u.id);
   openModal(modalHead("Rename universe")+
     '<div class="field"><label for="uni-name">Universe name</label><input id="uni-name" value="'+esc(u.name)+'">'+
     '<p class="small-text inline-error" id="uni-error" role="alert" style="margin:6px 0 0" hidden></p></div>'+
-    '<p class="muted small-text">'+affected+' primary asset file(s) are filed under this universe.</p>'+
+    '<p class="muted small-text">'+affected+' primary asset file(s) are filed under this universe. '+
+    'It holds '+counts.characters+' character(s), '+counts.ensembles+' ensemble(s) and '+
+    counts.projects+' project(s)'+
+    (counts.empty?' — empty, so it can be deleted.':' — delete is available once it is empty; merge to empty it.')+'</p>'+
     '<div class="check-row"><input type="checkbox" id="uni-move-files" checked>'+
     '<label for="uni-move-files">Also move files into the new universe folder '+
     '<span class="faint">(failures are listed and left in place; the catalogue stays consistent either way)</span></label></div>'+
     '<div class="btn-row" style="margin-top:14px"><button type="button" data-action="save-rename-universe" data-id="'+esc(u.id)+'">Rename</button>'+
-    '<button type="button" class="secondary" data-action="merge-universe" data-id="'+esc(u.id)+'">⇥ Merge into another universe…</button></div>');
+    '<button type="button" class="secondary" data-action="merge-universe" data-id="'+esc(u.id)+'">⇥ Merge into another universe…</button>'+
+    '<button type="button" class="danger" data-action="delete-universe" data-id="'+esc(u.id)+
+    '" data-from="rename">🗑 Delete universe…</button></div>');
 }
 /* Add Character dialog's in-place universe creation (same swap as the dock). */
 var dialogUniverse={open:false,name:"",error:"",returnTo:""};
@@ -2228,15 +2242,20 @@ function addCategoryDialog(){
   h+='<div class="btn-row"><button type="button" data-action="save-category">Add category</button></div>';
   openModal(h);
 }
-function recipesDialog(editId){
+function recipesDialog(editId,notice){
   var r=editId?recipeById(editId):null;
   var h=modalHead("Generation recipes");
+  if(notice)h+='<p class="inline-ok" role="status">'+esc(notice)+'</p>';
   if(!cat().recipes.length)h+='<p class="muted">No recipes yet.</p>';
   cat().recipes.forEach(function(x){
+    var nAssets=cat().assets.filter(function(a){return a.recipeId===x.id;}).length;
     h+='<div class="recipe-row"><div class="grow"><strong>'+esc(x.name)+'</strong>'+
       '<div class="muted small-text">'+esc([x.platform,x.baseModel,x.lora?(x.lora+(x.loraStrength!=null?" @ "+x.loraStrength:"")):""]
-        .filter(Boolean).join(" · "))+'</div></div>'+
-      '<button type="button" class="ghost small" data-action="edit-recipe" data-id="'+esc(x.id)+'">Edit</button></div>';});
+        .filter(Boolean).join(" · "))+'</div>'+
+      '<div class="muted small-text">🖼 '+nAssets+' asset(s) use this recipe</div></div>'+
+      '<button type="button" class="ghost small" data-action="edit-recipe" data-id="'+esc(x.id)+'">Edit</button>'+
+      '<button type="button" class="danger small" data-action="delete-recipe" data-id="'+esc(x.id)+
+      '" aria-label="Delete recipe '+esc(x.name)+'">🗑 Delete…</button></div>';});
   h+='<h3 style="margin-top:20px">'+(r?"Edit recipe":"Add recipe")+'</h3>'+
     '<input type="hidden" id="rec-id" value="'+esc(r?r.id:"")+'">'+
     '<div class="field"><label for="rec-name">Name</label><input id="rec-name" value="'+esc(r?r.name:"")+'" placeholder="e.g. Tensor comic — Krea-2 + MK Brutal Dark Comics"></div>'+
@@ -3014,6 +3033,228 @@ function deleteCollection(kind,id){
     cat()[rkey]=(cat()[rkey]||[]).filter(function(x){return x!==id;});
     return saveCatalogue().then(function(){return results;});
   });}
+/* ================= character / universe / category / recipe delete =================
+   Deletion never cascades silently and never deletes asset records or
+   files. Primary-placed assets return to _Inbox/ as unassigned (collision-
+   safe names, like ensemble/project delete); secondary placements and links
+   are removed. Unlike deleteCollection, character/category delete ABORTS
+   as a whole if any file cannot move: files already moved are rolled back
+   and the catalogue snapshot restored, so a half-deleted character (record
+   gone, art stranded) cannot happen. One save records the result; a failed
+   save rolls the moves back too (saveWithRollback). Cover references on
+   other records pointing at returned assets are kept — the asset record
+   survives, so the cover still resolves; only the deleted record's own
+   cover goes with it. Bulk-trash restore records referencing the deleted
+   record are scrubbed so a later restore cannot resurrect dangling links. */
+function uniquePrimaryPlacements(placements){
+  var seen={},out=[];
+  placements.forEach(function(p){
+    if(!p.isPrimary||seen[p.assetId]||!assetById(p.assetId))return;
+    seen[p.assetId]=true;out.push(p);});
+  return out;}
+function movePrimaryPlacementsToInbox(primary,moved,returned){
+  var chain=Promise.resolve(),done=0;
+  primary.forEach(function(p){
+    chain=chain.then(function(){
+      var a=assetById(p.assetId);if(!a)return null;
+      done++;
+      setBulkProgress("Returning file "+done+" of "+primary.length+
+        " to _Inbox: "+a.title);
+      var wanted=a.originalFilename||pathParts(a.localRelativePath).pop()||
+        (a.title+".png");
+      return collisionFreeName(["_Inbox"],sanitizeFolder(wanted)).then(function(name){
+        var destParts=["_Inbox",name],destRel=destParts.join("/");
+        var finish=function(){
+          a.localRelativePath=destRel;a.updatedAt=nowIso();
+          returned.push({assetId:a.id,title:a.title,path:destRel});};
+        /* Trashed files stay in trash; only the restore target retargets.
+           A file already at its Inbox destination needs no move. */
+        if(a.fileTrashed||destRel===a.localRelativePath){finish();return null;}
+        var fromParts=pathParts(a.localRelativePath);
+        return moveLibraryFile(fromParts,destParts).then(function(warning){
+          moved.push({from:fromParts,to:destParts});
+          if(warning)throw new Error("“"+a.title+"”: "+warning);
+          finish();});});});});
+  return chain;}
+function deleteWithInboxReturn(primary,apply){
+  var before=deepClone(cat()),moved=[],returned=[];
+  function abort(err){
+    return rollbackMoves(moved).then(function(failures){
+      state.cat=before;buildSearchIndex();
+      var msg=errText(err);
+      if(failures.length)msg+=" Rollback could not restore "+failures.length+
+        " file(s): "+failures.join("; ");
+      throw new Error(msg);});}
+  return movePrimaryPlacementsToInbox(primary,moved,returned).then(function(){
+    try{apply(returned);}catch(err){return abort(err);}
+    return saveWithRollback(before,moved).then(function(){return returned;});
+  },abort);}
+function saveOrRestore(before){
+  return saveCatalogue().catch(function(err){
+    state.cat=before;buildSearchIndex();throw err;});}
+/* Convert the returned assets' primary placements to Inbox and drop every
+   other placement matching `matches` (secondary, duplicate-primary, and
+   dangling rows). */
+function convertReturnedPlacements(returned,matches){
+  var returnedIds={},converted={};
+  returned.forEach(function(r){returnedIds[r.assetId]=true;});
+  cat().placements=cat().placements.filter(function(p){
+    if(!matches(p))return true;
+    if(p.isPrimary&&returnedIds[p.assetId]&&!converted[p.assetId]){
+      converted[p.assetId]=true;
+      p.collectionType="inbox";p.collectionId="inbox";
+      p.categoryId=null;p.isPrimary=true;
+      return true;}
+    return false;});}
+function characterDeletePreview(id){
+  var ch=characterById(id);if(!ch)return null;
+  var placements=cat().placements.filter(function(p){
+    return p.collectionType==="character"&&p.collectionId===id;});
+  var primary=uniquePrimaryPlacements(placements);
+  var cover={character:0,ensemble:0,project:0};
+  primary.forEach(function(p){
+    coverRefsFor(p.assetId).forEach(function(ref){
+      if(ref.kind==="character"&&ref.id===id)return;
+      cover[ref.kind]++;});});
+  return {character:ch,
+    primaryAssets:primary.length,
+    secondaryPlacements:placements.length-primary.length,
+    memberships:cat().ensembleMembers.filter(function(m){
+      return m.characterId===id;}).length,
+    castLinks:cat().assetCharacters.filter(function(x){
+      return x.characterId===id;}).length,
+    categoryAssignments:cat().characterCategories.filter(function(x){
+      return x.characterId===id;}).length,
+    coverCharacters:cover.character,coverEnsembles:cover.ensemble,
+    coverProjects:cover.project,
+    coverRefs:cover.character+cover.ensemble+cover.project,
+    ownCover:!!ch.coverAssetId,
+    trashedRefs:(cat().trashedAssets||[]).filter(function(e){
+      return (e.placements||[]).some(function(p){
+          return p.collectionType==="character"&&p.collectionId===id;})||
+        (e.castCharacterIds||[]).indexOf(id)>=0||
+        (e.coverRefs||[]).some(function(ref){
+          return ref.kind==="character"&&ref.id===id;});}).length};}
+function deleteCharacter(id){
+  var preview=characterDeletePreview(id);
+  if(!preview)return Promise.reject(new Error("That character no longer exists."));
+  var placements=cat().placements.filter(function(p){
+    return p.collectionType==="character"&&p.collectionId===id;});
+  var primary=uniquePrimaryPlacements(placements);
+  return deleteWithInboxReturn(primary,function(returned){
+    convertReturnedPlacements(returned,function(p){
+      return p.collectionType==="character"&&p.collectionId===id;});
+    cat().characterCategories=cat().characterCategories.filter(function(x){
+      return x.characterId!==id;});
+    cat().ensembleMembers=cat().ensembleMembers.filter(function(m){
+      return m.characterId!==id;});
+    cat().assetCharacters=cat().assetCharacters.filter(function(x){
+      return x.characterId!==id;});
+    cat().characters=cat().characters.filter(function(c){return c.id!==id;});
+    cat().recentCharacterIds=(cat().recentCharacterIds||[]).filter(function(x){
+      return x!==id;});
+    (cat().trashedAssets||[]).forEach(function(e){
+      e.placements=(e.placements||[]).filter(function(p){
+        return !(p.collectionType==="character"&&p.collectionId===id);});
+      e.castCharacterIds=(e.castCharacterIds||[]).filter(function(x){
+        return x!==id;});
+      e.coverRefs=(e.coverRefs||[]).filter(function(ref){
+        return !(ref.kind==="character"&&ref.id===id);});});
+  }).then(function(returned){
+    if(state.inbox.assign.characterId===id)state.inbox.assign.characterId="";
+    if(state.retrieval.castCharacterId===id){
+      state.retrieval.castCharacterId="";state.retrieval.castSearch="";}
+    if(state.characterId===id){
+      state.characterId=null;state.categoryId=null;
+      if(state.view==="character")state.view="roster";}
+    preview.returned=returned;
+    return preview;});}
+function universeDeletePreview(id){
+  var u=universeById(id);if(!u)return null;
+  var characters=cat().characters.filter(function(c){
+    return c.universeId===id;}).length;
+  var ensembles=cat().ensembles.filter(function(c){
+    return c.universeId===id;}).length;
+  var projects=cat().projects.filter(function(c){
+    return c.universeId===id;}).length;
+  return {universe:u,characters:characters,ensembles:ensembles,
+    projects:projects,empty:!(characters+ensembles+projects)};}
+function deleteUniverse(id){
+  var preview=universeDeletePreview(id);
+  if(!preview)return Promise.reject(new Error("That universe no longer exists."));
+  if(!preview.empty)return Promise.reject(new Error(
+    "“"+preview.universe.name+"” still holds "+preview.characters+
+    " character(s), "+preview.ensembles+" ensemble(s) and "+preview.projects+
+    " project(s) — merge it into another universe, or move/delete its "+
+    "contents first. Nothing was deleted."));
+  var before=deepClone(cat());
+  cat().universes=cat().universes.filter(function(u){return u.id!==id;});
+  return saveOrRestore(before).then(function(){
+    if(state.universeFilter===id)state.universeFilter="all";
+    if(state.retrieval.universe===id)state.retrieval.universe="all";
+    if(state.coverage.universe===id)state.coverage.universe="all";
+    if(state.inbox.inlineCharUniverseId===id)state.inbox.inlineCharUniverseId="";
+    if(dialogUniverse.returnTo===id)dialogUniverse.returnTo="";
+    return preview;});}
+function categoryDeletePreview(id){
+  var def=categoryById(id);if(!def)return null;
+  var placements=cat().placements.filter(function(p){return p.categoryId===id;});
+  var primary=uniquePrimaryPlacements(placements);
+  var assignedChars={};
+  cat().characterCategories.forEach(function(x){
+    if(x.categoryId===id)assignedChars[x.characterId]=true;});
+  return {category:def,isDefault:!!def.isDefault,
+    primaryAssets:primary.length,
+    secondaryPlacements:placements.length-primary.length,
+    assignments:cat().characterCategories.filter(function(x){
+      return x.categoryId===id;}).length,
+    characters:Object.keys(assignedChars).length,
+    trashedRefs:(cat().trashedAssets||[]).filter(function(e){
+      return (e.placements||[]).some(function(p){
+        return p.categoryId===id;});}).length};}
+function deleteCategoryDef(id){
+  var preview=categoryDeletePreview(id);
+  if(!preview)return Promise.reject(new Error("That category no longer exists."));
+  if(preview.isDefault)return Promise.reject(new Error(
+    "“"+preview.category.label+"” is a default category and cannot be deleted."));
+  var placements=cat().placements.filter(function(p){return p.categoryId===id;});
+  var primary=uniquePrimaryPlacements(placements);
+  return deleteWithInboxReturn(primary,function(returned){
+    convertReturnedPlacements(returned,function(p){return p.categoryId===id;});
+    cat().characterCategories=cat().characterCategories.filter(function(x){
+      return x.categoryId!==id;});
+    cat().categoryDefs=cat().categoryDefs.filter(function(c){return c.id!==id;});
+    (cat().trashedAssets||[]).forEach(function(e){
+      e.placements=(e.placements||[]).filter(function(p){
+        return p.categoryId!==id;});});
+  }).then(function(returned){
+    if(state.categoryId===id)state.categoryId=null;
+    if(state.roster.missingCategoryId===id)state.roster.missingCategoryId="";
+    if(state.retrieval.categoryId===id)state.retrieval.categoryId="";
+    if(state.inbox.assign.categoryId===id)state.inbox.assign.categoryId="";
+    preview.returned=returned;
+    return preview;});}
+function recipeDeletePreview(id){
+  var r=recipeById(id);if(!r)return null;
+  return {recipe:r,
+    assets:cat().assets.filter(function(a){return a.recipeId===id;}).length,
+    trashedRefs:(cat().trashedAssets||[]).filter(function(e){
+      return e.asset&&e.asset.recipeId===id;}).length};}
+function deleteRecipe(id){
+  var preview=recipeDeletePreview(id);
+  if(!preview)return Promise.reject(new Error("That recipe no longer exists."));
+  var before=deepClone(cat());
+  cat().assets.forEach(function(a){if(a.recipeId===id)a.recipeId=null;});
+  (cat().trashedAssets||[]).forEach(function(e){
+    if(e.asset&&e.asset.recipeId===id)e.asset.recipeId=null;});
+  cat().recipes=cat().recipes.filter(function(r){return r.id!==id;});
+  return saveOrRestore(before).then(function(){
+    if(state.importPanel.recipeId===id)state.importPanel.recipeId="";
+    if(state.inbox.assign.recipeId===id)state.inbox.assign.recipeId="none";
+    if(state.retrieval.recipeId===id)state.retrieval.recipeId="";
+    if(state.assetDraft&&state.assetDraft.recipeId===id)
+      state.assetDraft.recipeId="";
+    return preview;});}
 /* Secondary placement: a reference only — the file is never copied.
    Character placements also link the depicted cast and ensure the category
    is assigned to that character. Ensemble/project placements leave the cast
@@ -3152,17 +3393,24 @@ function clearCoversFor(assetId){
   cat().characters.concat(cat().ensembles,cat().projects).forEach(function(c){
     if(c.coverAssetId===assetId)c.coverAssetId=null;});
 }
+/* Returns a list of rollback failures (empty when every file is back where
+   it started) so abort paths can report honestly instead of assuming. */
 function rollbackMoves(moved){
+  var failures=[];
   var chain=Promise.resolve();
   moved.slice().reverse().forEach(function(m){
     chain=chain.then(function(){
       return existsAt(state.root,m.from).then(function(ex){
-        if(ex)return deleteAt(state.root,m.to).catch(function(){});
-        return moveLibraryFile(m.to,m.from).then(function(){},function(){});
+        if(ex)return deleteAt(state.root,m.to).catch(function(err){
+          if(!err||err.name!=="NotFoundError")throw err;});
+        return moveLibraryFile(m.to,m.from).then(function(warning){
+          if(warning)throw new Error(warning);});
       });
+    }).catch(function(err){
+      failures.push(m.to.join("/")+" → "+m.from.join("/")+" ("+errText(err)+")");
     });
   });
-  return chain;
+  return chain.then(function(){return failures;});
 }
 function saveWithRollback(beforeCat,moved){
   return saveCatalogue().catch(function(err){
@@ -4162,6 +4410,25 @@ function maintenanceHtml(){
   }
   h+='</section>';
 
+  /* Custom categories (defaults are protected; orphans stay deletable here) */
+  var customCats=cat().categoryDefs.filter(function(c){return !c.isDefault;})
+    .sort(function(a,b){return (a.sortOrder||0)-(b.sortOrder||0)||a.label.localeCompare(b.label);});
+  h+='<section class="panel"><h2>🏷 Custom categories</h2>'+
+    '<p class="muted small-text" style="margin-top:0">The five default categories cannot be deleted. '+
+    'Deleting a custom category removes its assignments and reference placements; art filed primarily '+
+    'under it returns to the Inbox as unassigned. No asset records or files are deleted.</p>';
+  if(!customCats.length)h+='<p class="muted">No custom categories.</p>';
+  else h+=customCats.map(function(c){
+    var p=categoryDeletePreview(c.id);
+    return '<div class="maint-row"><span class="grow"><strong>'+esc(c.label)+'</strong><br>'+
+      '<span class="muted small-text">Assigned to '+p.characters+' character(s) · '+
+      p.primaryAssets+' primary asset(s) · '+p.secondaryPlacements+
+      ' reference placement(s)</span></span>'+
+      '<button type="button" class="danger small" data-action="delete-category" data-id="'+
+      esc(c.id)+'" aria-label="Delete category '+esc(c.label)+'"'+maintBusyAttr()+
+      '>🗑 Delete…</button></div>';}).join("");
+  h+='</section>';
+
   /* Backup */
   h+='<section class="panel"><h2>💾 Catalogue backup</h2>'+
     '<p class="muted small-text" style="margin-top:0">Verify parses an exported backup and diffs its '+
@@ -4271,14 +4538,174 @@ function renameCategoryDialog(def){
     '<input id="cat-rename-label" value="'+esc(def.label)+'">'+
     '<p class="small-text inline-error" id="cat-rename-error" role="alert" style="margin:6px 0 0" hidden></p></div>'+
     '<p class="muted small-text">Categories are global: this renames “'+esc(def.label)+
-    '” for every character who has it. '+affected+' primary asset file(s) live in its folders.</p>'+
+    '” for every character who has it. '+affected+' primary asset file(s) live in its folders.'+
+    (def.isDefault?' It is a default category, so it cannot be deleted.':'')+'</p>'+
     '<div class="check-row"><input type="checkbox" id="cat-rename-move" checked>'+
     '<label for="cat-rename-move">Also move files to the new category folder and rename '+
     'name-derived files <span class="faint">(failures are listed and left in place)</span></label></div>'+
     '<div class="btn-row" style="margin-top:14px">'+
     '<button type="button" data-action="save-rename-category" data-id="'+esc(def.id)+'">Rename category</button>'+
+    (def.isDefault?"":'<button type="button" class="danger" data-action="delete-category" data-id="'+
+      esc(def.id)+'" data-from="rename">🗑 Delete category…</button>')+
     '<button type="button" class="ghost" data-action="close-modal">Cancel</button></div>');
 }
+/* ---- delete confirmations (exact counts, durable results) ---- */
+function deleteBusyNotice(){
+  showBanner("","<p><strong>⏳ Another library operation is running.</strong> "+
+    "Nothing was deleted — try again when it finishes.</p>");renderAll();}
+function countListHtml(rows){
+  return '<ul style="margin:8px 0;padding-left:20px">'+rows.map(function(r){
+    return '<li><strong>'+r[0]+'</strong> '+r[1]+'</li>';}).join("")+'</ul>';}
+function confirmCharacterDelete(id){
+  var p=characterDeletePreview(id);if(!p)return;
+  var ch=p.character;
+  var coverParts=[];
+  if(p.coverEnsembles)coverParts.push(p.coverEnsembles+" ensemble(s)");
+  if(p.coverProjects)coverParts.push(p.coverProjects+" project(s)");
+  if(p.coverCharacters)coverParts.push(p.coverCharacters+" other character(s)");
+  confirmDialog("Delete character “"+ch.name+"”?",
+    "<p>This permanently removes the character record — name, alias, Base "+
+    "Description, priority and generation-issue notes. <strong>No asset "+
+    "records or files are deleted.</strong> The rotating manifest backup "+
+    "still holds the prior revision.</p>"+
+    countListHtml([
+      [p.primaryAssets,"asset(s) filed primarily here move back to "+
+        "<code>_Inbox/</code> as unassigned (files moved, collision-safe names)"],
+      [p.secondaryPlacements,"reference placement(s) here are removed — "+
+        "files untouched, primary homes unchanged"],
+      [p.memberships,"ensemble membership(s) removed"],
+      [p.castLinks,"depicted-cast link(s) removed"],
+      [p.categoryAssignments,"category assignment(s) removed"],
+      [p.coverRefs,"cover reference(s) on other records pointing at the "+
+        "returned assets"+(coverParts.length?" ("+coverParts.join(", ")+")":"")+
+        " are kept — the asset records survive, so those covers still resolve"]])+
+    (p.ownCover?"<p>Its own cover choice goes with the record.</p>":"")+
+    (p.trashedRefs?"<p>"+p.trashedRefs+" bulk-trash restore record(s) "+
+      "referencing this character are cleaned so a restore cannot "+
+      "resurrect dangling links.</p>":"")+
+    "<p>If any file cannot move, the <strong>whole delete aborts</strong> — "+
+    "files already moved are rolled back and nothing is deleted.</p>",
+    "Delete character",true).then(function(ok){
+    if(!ok)return;
+    if(state.maintenance.busy){deleteBusyNotice();return;}
+    state.maintenance.busy="delete-character";renderAll();
+    deleteCharacter(id).then(function(results){
+      state.maintenance.busy="";state.maintenance.progress="";
+      state.view="roster";state.importResults=null;renderAll();window.scrollTo(0,0);
+      showBanner("ok","<p><strong>✓ 👤 "+esc(ch.name)+" deleted.</strong> "+
+        results.returned.length+" asset(s) returned to the Inbox, "+
+        results.secondaryPlacements+" reference placement(s), "+
+        results.memberships+" ensemble membership(s), "+
+        results.castLinks+" cast link(s) and "+
+        results.categoryAssignments+" category assignment(s) removed. "+
+        "No asset records or files were deleted.</p>");
+    }).catch(function(err){
+      state.maintenance.busy="";state.maintenance.progress="";
+      showBanner("bad","<p><strong>✕ Delete aborted — nothing was deleted:</strong> "+
+        esc(errText(err))+"</p>");
+      renderAll();});
+  });}
+function confirmUniverseDelete(id,fromRename){
+  var p=universeDeletePreview(id);if(!p)return;
+  var u=p.universe;
+  if(!p.empty){
+    var hasTarget=cat().universes.some(function(x){return x.id!==id;});
+    openModal(modalHead("Delete universe “"+u.name+"”?")+
+      "<p><strong>✕ Not empty — delete refused.</strong> “"+esc(u.name)+
+      "” still holds:</p>"+
+      countListHtml([
+        [p.characters,"character(s)"],
+        [p.ensembles,"ensemble(s)"],
+        [p.projects,"project(s)"]])+
+      "<p>Merge it into another universe to move everything over and "+
+      "remove it, or move/delete its contents first. Nothing was deleted.</p>"+
+      '<div class="btn-row" style="margin-top:14px">'+
+      (hasTarget?'<button type="button" data-action="merge-universe" data-id="'+
+        esc(id)+'">⇥ Merge into another universe…</button>':"")+
+      (fromRename?'<button type="button" class="ghost" data-action="rename-universe" data-id="'+
+        esc(id)+'">← Back to rename</button>':"")+
+      '<button type="button" class="ghost" data-action="close-modal">Close</button></div>');
+    return;}
+  confirmDialog("Delete universe “"+u.name+"”?",
+    "<p>“"+esc(u.name)+"” is empty — <strong>0 characters, 0 ensembles, "+
+    "0 projects</strong> — so only the universe record is removed. "+
+    "No assets or files are touched; a folder left on disk, if any, "+
+    "stays where it is.</p>",
+    "Delete universe",true).then(function(ok){
+    if(!ok){if(fromRename)renameUniverseDialog(u);return;}
+    if(state.maintenance.busy){deleteBusyNotice();return;}
+    deleteUniverse(id).then(function(){
+      state.view="roster";state.importResults=null;renderAll();window.scrollTo(0,0);
+      showBanner("ok","<p><strong>✓ Universe “"+esc(u.name)+"” deleted.</strong> "+
+        "It held no characters, ensembles or projects; no files were touched.</p>");
+    }).catch(function(err){
+      showBanner("bad","<p><strong>✕ Delete failed — nothing was deleted:</strong> "+
+        esc(errText(err))+"</p>");renderAll();});
+  });}
+function confirmCategoryDelete(id,fromRename){
+  var p=categoryDeletePreview(id);if(!p)return;
+  var def=p.category;
+  if(p.isDefault){
+    showBanner("","<p><strong>✕ “"+esc(def.label)+"” is a default category</strong> "+
+      "and cannot be deleted. Rename it if the label no longer fits.</p>");
+    return;}
+  confirmDialog("Delete category “"+def.label+"”?",
+    "<p>This permanently removes the custom category definition. "+
+    "<strong>No asset records or files are deleted.</strong></p>"+
+    countListHtml([
+      [p.primaryAssets,"asset(s) filed primarily under it move back to "+
+        "<code>_Inbox/</code> as unassigned (files moved, collision-safe names)"],
+      [p.secondaryPlacements,"reference placement(s) under it are removed — "+
+        "files untouched, primary homes unchanged"],
+      [p.assignments,"category assignment(s) across "+p.characters+
+        " character(s) removed"]])+
+    (p.trashedRefs?"<p>"+p.trashedRefs+" bulk-trash restore record(s) "+
+      "referencing this category are cleaned.</p>":"")+
+    "<p>If any file cannot move, the <strong>whole delete aborts</strong> — "+
+    "files already moved are rolled back and nothing is deleted.</p>",
+    "Delete category",true).then(function(ok){
+    if(!ok){if(fromRename)renameCategoryDialog(def);return;}
+    if(state.maintenance.busy){deleteBusyNotice();return;}
+    state.maintenance.busy="delete-category";renderAll();
+    deleteCategoryDef(id).then(function(results){
+      state.maintenance.busy="";state.maintenance.progress="";
+      state.importResults=null;renderAll();
+      showBanner("ok","<p><strong>✓ 🏷 Category “"+esc(def.label)+"” deleted.</strong> "+
+        results.returned.length+" asset(s) returned to the Inbox, "+
+        results.secondaryPlacements+" reference placement(s) and "+
+        results.assignments+" assignment(s) removed. "+
+        "No asset records or files were deleted.</p>");
+    }).catch(function(err){
+      state.maintenance.busy="";state.maintenance.progress="";
+      showBanner("bad","<p><strong>✕ Delete aborted — nothing was deleted:</strong> "+
+        esc(errText(err))+"</p>");
+      renderAll();});
+  });}
+function confirmRecipeDelete(id){
+  var p=recipeDeletePreview(id);if(!p)return;
+  var r=p.recipe;
+  confirmDialog("Delete recipe “"+r.name+"”?",
+    "<p>This permanently removes the recipe definition.</p>"+
+    countListHtml([
+      [p.assets,"asset(s) use it — their records are kept and their "+
+        "recipe is set to None"]])+
+    (p.trashedRefs?"<p>"+p.trashedRefs+" bulk-trash restore record(s) "+
+      "using it are likewise set to None.</p>":"")+
+    "<p>Prompts, hosted URLs and files are untouched.</p>",
+    "Delete recipe",true).then(function(ok){
+    if(!ok){recipesDialog(null);return;}
+    if(state.maintenance.busy){
+      recipesDialog(null,"⏳ Another library operation is running — "+
+        "nothing was deleted. Try again when it finishes.");return;}
+    deleteRecipe(id).then(function(results){
+      renderAll();
+      recipesDialog(null,"✓ Recipe “"+r.name+"” deleted. "+
+        results.assets+" asset(s) kept, recipe set to None.");
+    }).catch(function(err){
+      recipesDialog(null);
+      showBanner("bad","<p><strong>✕ Delete failed — nothing was deleted:</strong> "+
+        esc(errText(err))+"</p>");});
+  });}
 function emptyTrashDialog(){
   refreshTrashInfo().then(function(files){
     var bytes=files.reduce(function(n,f){return n+(f.size||0);},0);
@@ -5172,6 +5599,14 @@ var actions={
       }).catch(function(err){
         showBanner("bad","<p><strong>✕ Delete failed:</strong> "+esc(errText(err))+"</p>");renderAll();});
     });},
+  "delete-character":function(el){confirmCharacterDelete(el.getAttribute("data-id"));},
+  "delete-universe":function(el){
+    confirmUniverseDelete(el.getAttribute("data-id"),
+      el.getAttribute("data-from")==="rename");},
+  "delete-category":function(el){
+    confirmCategoryDelete(el.getAttribute("data-id"),
+      el.getAttribute("data-from")==="rename");},
+  "delete-recipe":function(el){confirmRecipeDelete(el.getAttribute("data-id"));},
   "member-add":function(){
     var sel=$("member-character");if(!sel||!sel.value)return;
     var ensembleId=state.ensembleId,charId=sel.value;
@@ -6089,7 +6524,16 @@ window.AnansiGallery={state:state,renderAll:renderAll,newCatalogue:newCatalogue,
   integrityFix:integrityFix,catalogueSummary:catalogueSummary,
   verifyBackupFile:verifyBackupFile,restoreCatalogue:restoreCatalogue,
   maintenanceHtml:maintenanceHtml,trashScopeDialog:trashScopeDialog,
-  mergeUniverseDialog:mergeUniverseDialog,emptyTrashDialog:emptyTrashDialog};
+  mergeUniverseDialog:mergeUniverseDialog,emptyTrashDialog:emptyTrashDialog,
+  characterDeletePreview:characterDeletePreview,deleteCharacter:deleteCharacter,
+  universeDeletePreview:universeDeletePreview,deleteUniverse:deleteUniverse,
+  categoryDeletePreview:categoryDeletePreview,deleteCategoryDef:deleteCategoryDef,
+  recipeDeletePreview:recipeDeletePreview,deleteRecipe:deleteRecipe,
+  confirmCharacterDelete:confirmCharacterDelete,
+  confirmUniverseDelete:confirmUniverseDelete,
+  confirmCategoryDelete:confirmCategoryDelete,
+  confirmRecipeDelete:confirmRecipeDelete,recipesDialog:recipesDialog,
+  characterHtml:characterHtml};
 
 window.addEventListener("resize",syncToolbarHeight);
 renderAll();
