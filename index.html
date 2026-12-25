@@ -61,7 +61,7 @@ h3{font-size:1.02rem;margin:0 0 8px}
 
 /* layout */
 .layout{display:grid;grid-template-columns:250px 1fr;gap:0;align-items:start;max-width:1440px;margin:0 auto}
-.sidebar{padding:18px 14px;border-right:1px solid var(--line);position:sticky;top:64px;max-height:calc(100vh - 64px);overflow:auto}
+.sidebar{padding:18px 14px;border-right:1px solid var(--line);position:sticky;top:var(--toolbar-h,64px);max-height:calc(100vh - var(--toolbar-h,64px));overflow:auto}
 .sidebar h2{font-size:.92rem;letter-spacing:.04em;text-transform:uppercase;color:var(--faint)}
 .uni-item{display:flex;align-items:center;gap:6px;width:100%;text-align:left;background:transparent;border:1px solid transparent;
   color:var(--ink);font-weight:500;padding:8px 10px;border-radius:9px;min-height:40px}
@@ -174,9 +174,38 @@ main{padding:20px 22px 64px;min-width:0}
   background:rgba(16,12,26,.92);color:var(--ink);border:1.5px solid var(--line2)}
 .inbox-card.selected .inbox-select{background:var(--gold);color:var(--gold-ink);border-color:var(--gold)}
 .inbox-thumb .imgbox img{object-position:center top}
-.assign-grid{display:grid;grid-template-columns:1fr 1fr;gap:0 18px}
-@media(max-width:760px){.assign-grid{grid-template-columns:1fr}}
-.cat-btns{display:flex;flex-wrap:wrap;gap:8px;margin:4px 0 12px}
+/* Locked assignment dock: sticks under the toolbar so Assign/Undo stay
+   reachable however deep into the triage grid the user has scrolled.
+   Compact rows keep the stuck bar from swallowing the viewport. */
+.assign-bar{position:sticky;top:var(--toolbar-h,64px);z-index:25;background:var(--panel);
+  border:1.5px solid var(--line2);box-shadow:0 14px 30px rgba(0,0,0,.5);
+  padding:12px 14px;margin:16px 0;overflow:visible}
+.assign-head{display:flex;flex-wrap:wrap;gap:8px 12px;align-items:center;margin-bottom:10px}
+.assign-head h2{margin:0}
+.assign-target{flex:1 1 220px;min-width:0;margin:0}
+.assign-actions{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-left:auto}
+.assign-undo-label{max-width:220px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.assign-controls{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+.assign-field{margin:0;min-width:0}
+.assign-search{flex:1 1 170px}
+.assign-character{flex:1.4 1 210px}
+.assign-recipe{flex:1 1 200px}
+.assign-prompt{flex:1.6 1 240px}
+.assign-prompt textarea{min-height:40px;height:40px;padding:8px 11px}
+.assign-cat-label{font-size:.86rem;font-weight:600;color:var(--muted);white-space:nowrap}
+.cat-btns{display:flex;flex-wrap:wrap;gap:6px;margin:0}
+.assign-create{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-top:10px}
+.assign-create .assign-field{flex:1 1 200px}
+.visually-hidden{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
+.inbox-card{scroll-margin-top:calc(var(--toolbar-h,64px) + 200px)}
+main.main-inbox{padding-bottom:240px}
+@media(max-width:760px){
+  .assign-actions{margin-left:0;width:100%}
+  .assign-actions [data-action="do-assign"]{flex:1 1 auto}
+  .assign-search,.assign-character,.assign-recipe{flex:1 1 calc(50% - 4px)}
+  .assign-prompt{flex:1 1 100%}
+  .inbox-card{scroll-margin-top:calc(var(--toolbar-h,64px) + 360px)}
+}
 .seq-img{background:#100c1a;border:1px solid var(--line);border-radius:12px;min-height:340px;display:flex;
   align-items:center;justify-content:center;color:var(--muted);text-align:center;padding:14px;overflow:hidden}
 .seq-img img{max-width:100%;max-height:62vh;display:block;border-radius:6px}
@@ -478,10 +507,17 @@ function renderToolbar(){
     '<button type="button" class="ghost small" data-action="restore-catalogue">Restore…</button>'+
     '<button type="button" class="ghost small" data-action="pick-root">Change folder…</button>';
 }
-function renderAll(){renderToolbar();renderBanners();setSaveStatus();
+/* Sticky offsets (sidebar, assignment dock) sit flush under the toolbar,
+   whose height varies with wrapping — measure it instead of assuming. */
+function syncToolbarHeight(){
+  var t=document.querySelector(".toolbar");
+  if(t)document.documentElement.style.setProperty("--toolbar-h",t.offsetHeight+"px");
+}
+function renderAll(){renderToolbar();renderBanners();setSaveStatus();syncToolbarHeight();
   var app=$("app");
   if(!state.cat){app.innerHTML=connectHtml();return;}
-  app.innerHTML='<div class="layout"><aside class="sidebar">'+sidebarHtml()+'</aside><main>'+
+  app.innerHTML='<div class="layout"><aside class="sidebar">'+sidebarHtml()+'</aside><main'+
+    (state.view==="inbox"?' class="main-inbox"':"")+'>'+
     (state.view==="inbox"?inboxHtml():
      state.view==="character"&&characterById(state.characterId)?characterHtml():rosterHtml())+'</main></div>';
   loadThumbs();loadSeqImage();
@@ -845,44 +881,54 @@ function assignmentBarHtml(list){
   var canAssign=!state.inbox.busy&&targets.length&&ch&&catDef;
   var targetText=state.inbox.mode==="seq"
     ?(targets.length?"Assigning current item: <strong>"+esc(targets[0].originalFilename||targets[0].title)+"</strong>":"No current item.")
-    :(targets.length?targets.length+" item(s) selected.":"Nothing selected — tick items below (or use Select all).");
+    :(targets.length?targets.length+" item(s) selected.":"Nothing selected — tick items below.");
   var dest=ch&&catDef?universeFolderName(ch)+"/"+sanitizeFolder(ch.name)+"/"+catDef.folderName+"/":"";
-  var h='<section class="panel" aria-label="Assignment bar"><h2>Assign</h2>'+
-    '<p class="muted small-text" style="margin-top:0">'+targetText+
-    (dest?' Destination: <code>'+esc(dest)+'</code> with rename template <code>'+
-      esc(nameSlug(ch.name))+"_"+esc(nameSlug(catDef.folderName))+'_NNN</code>.':"")+'</p>'+
-    '<div class="assign-grid"><div>'+
-    '<div class="field"><label for="assign-char-search">Character <span class="faint">(search name/alias; ↺ = recent)</span></label>'+
+  var renameHint=ch&&catDef?' title="Files are renamed to '+esc(nameSlug(ch.name))+"_"+
+    esc(nameSlug(catDef.folderName))+'_NNN on assignment"':"";
+  /* Sticky dock (see .assign-bar): head row carries count + Assign/Undo/Clear,
+     controls wrap compactly beneath. Same ids/actions as the old panel, so
+     syncAssignBar, hotkeys, and assignment logic are untouched. */
+  var h='<section class="panel assign-bar" aria-label="Assignment bar"'+renameHint+'>'+
+    '<div class="assign-head"><h2>Assign</h2>'+
+    '<p class="assign-target muted small-text" role="status">'+targetText+
+    (dest?' Destination: <code>'+esc(dest)+'</code>':"")+'</p>'+
+    '<div class="assign-actions">'+
+    (state.inbox.mode==="grid"
+      ?'<button type="button" class="ghost small" data-action="inbox-clear-selection"'+
+        (targets.length?"":" disabled")+'>Clear selection</button>':"")+
+    '<button type="button" class="secondary small" data-action="undo-assign"'+
+    (state.inbox.undo&&!state.inbox.busy?"":" disabled")+'>↩ Undo last assignment</button>'+
+    (state.inbox.undo?'<span class="assign-undo-label muted small-text" title="'+esc(state.inbox.undo.label)+'">'+
+      esc(state.inbox.undo.label)+'</span>':"")+
+    '<button type="button" data-action="do-assign"'+(canAssign?"":" disabled")+'>'+
+    (state.inbox.mode==="seq"?"Assign &amp; next":"Assign selected ("+targets.length+")")+'</button>'+
+    '</div></div>'+
+    '<div class="assign-controls">'+
+    '<div class="assign-field assign-search"><label class="visually-hidden" for="assign-char-search">Search characters by name or alias (↺ = recent)</label>'+
     '<input id="assign-char-search" type="search" placeholder="Search characters…" value="'+esc(a.search)+'"></div>'+
-    '<div class="field"><label for="assign-character">Assign to</label>'+
+    '<div class="assign-field assign-character"><label class="visually-hidden" for="assign-character">Assign to character</label>'+
     '<select id="assign-character">'+assignCharacterOptionsHtml()+'</select></div>'+
-    '<div class="btn-row" style="margin-bottom:12px"><button type="button" class="secondary small" data-action="toggle-inline-create">'+
-    (state.inbox.showCreate?"Cancel new character":"+ New character")+'</button></div>';
+    '<button type="button" class="secondary small" data-action="toggle-inline-create">'+
+    (state.inbox.showCreate?"Cancel new character":"+ New character")+'</button>'+
+    '<span class="assign-cat-label" id="assign-cat-label">Category <span class="faint">(1–5)</span></span>'+
+    '<div class="cat-btns" role="group" aria-labelledby="assign-cat-label">'+assignCategoryButtonsHtml()+'</div>'+
+    '<div class="assign-field assign-recipe"><label class="visually-hidden" for="assign-recipe">Generation recipe</label>'+
+    '<select id="assign-recipe" aria-label="Generation recipe"><option value="none"'+(a.recipeId==="none"?" selected":"")+'>Recipe: None</option>'+
+    recipeOptions(a.recipeId==="none"?"":a.recipeId,false)+'</select></div>'+
+    '<div class="assign-field assign-prompt"><label class="visually-hidden" for="assign-prompt">Shared prompt — optional; blank keeps existing</label>'+
+    '<textarea id="assign-prompt" rows="1" placeholder="Shared prompt — optional; blank keeps existing…">'+esc(a.prompt)+'</textarea></div>'+
+    '</div>';
   if(state.inbox.showCreate){
-    h+='<div class="field"><label for="inline-char-name">New character name</label>'+
-      '<input id="inline-char-name" placeholder="e.g. Dinah Laurel Lance"></div>'+
-      '<div class="field"><label for="inline-char-universe">Universe</label>'+
-      '<select id="inline-char-universe">'+universeOptions(
+    h+='<div class="assign-create">'+
+      '<div class="assign-field"><label class="visually-hidden" for="inline-char-name">New character name</label>'+
+      '<input id="inline-char-name" placeholder="New character name, e.g. Dinah Laurel Lance"></div>'+
+      '<div class="assign-field"><label class="visually-hidden" for="inline-char-universe">Universe</label>'+
+      '<select id="inline-char-universe" aria-label="Universe for new character">'+universeOptions(
         (state.universeFilter!=="all"&&state.universeFilter!=="unassigned")?state.universeFilter:"",true)+'</select></div>'+
-      '<div class="btn-row" style="margin-bottom:12px"><button type="button" class="small" data-action="create-inline-character">Create &amp; select</button>'+
+      '<button type="button" class="small" data-action="create-inline-character">Create &amp; select</button>'+
       '<span class="muted small-text">Gets the five default categories; details can come later.</span></div>';
   }
-  h+='</div><div>'+
-    '<label>Category <span class="faint">(hotkeys 1–5 for the defaults)</span></label>'+
-    '<div class="cat-btns">'+assignCategoryButtonsHtml()+'</div>'+
-    '<div class="field"><label for="assign-recipe">Generation recipe</label>'+
-    '<select id="assign-recipe"><option value="none"'+(a.recipeId==="none"?" selected":"")+'>None</option>'+
-    recipeOptions(a.recipeId==="none"?"":a.recipeId,false)+'</select></div>'+
-    '<div class="field"><label for="assign-prompt">Shared prompt <span class="faint">(optional; blank keeps existing)</span></label>'+
-    '<textarea id="assign-prompt" rows="2" placeholder="Prompt that made this batch…">'+esc(a.prompt)+'</textarea></div>'+
-    '</div></div>'+
-    '<div class="btn-row"><button type="button" data-action="do-assign"'+(canAssign?"":" disabled")+'>'+
-    (state.inbox.mode==="seq"?"Assign &amp; next":"Assign selected ("+targets.length+")")+'</button>'+
-    '<button type="button" class="secondary" data-action="undo-assign"'+
-    (state.inbox.undo&&!state.inbox.busy?"":" disabled")+'>↩ Undo last assignment</button>'+
-    (state.inbox.undo?'<span class="muted small-text">'+esc(state.inbox.undo.label)+'</span>':
-      '<span class="muted small-text">Nothing to undo.</span>')+
-    '</div></section>';
+  h+='</section>';
   return h;
 }
 function inboxCardHtml(a){
@@ -1990,6 +2036,7 @@ window.AnansiGallery={state:state,renderAll:renderAll,newCatalogue:newCatalogue,
   importFiles:importFiles,stageFiles:stageFiles,doAssign:doAssign,undoAssign:undoAssign,
   inboxAssets:inboxAssets,sortedInboxAssets:sortedInboxAssets};
 
+window.addEventListener("resize",syncToolbarHeight);
 renderAll();
 tryAutoReconnect();
 </script>
