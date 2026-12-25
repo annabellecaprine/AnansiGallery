@@ -209,6 +209,11 @@ main{padding:20px 22px 64px;min-width:0}
 .visually-hidden{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
 .inbox-card{scroll-margin-top:calc(var(--toolbar-h,64px) + 200px)}
 main.main-inbox{padding-bottom:240px}
+/* bulk reassign dock on collection / character-category / search grids */
+.bulk-card{scroll-margin-top:calc(var(--toolbar-h,64px) + 220px)}
+.reassign-options{display:flex;flex-wrap:wrap;gap:8px 22px;align-items:center;margin-top:10px}
+.reassign-options .check-row{padding:2px 0}
+.reassign-progress{margin:8px 0 0}
 @media(max-width:760px){
   .assign-actions{margin-left:0;width:100%}
   .assign-actions [data-action="do-assign"]{flex:1 1 auto}
@@ -400,6 +405,19 @@ var state={
       ensembleId:"",projectId:"",ensSearch:"",projSearch:""},
     showCreate:false,results:null,assignResults:null,undo:null,busy:false,
     inlineCharName:"",inlineCharUniverseId:null,statusMessage:"",
+    newUniverseOpen:false,newUniverseName:"",newUniverseError:"",
+    newUniverseStatus:"",newUniverseReturnTo:""},
+  /* Bulk reassign from project/ensemble/character-category/search grids.
+     Selection is scoped to one grid (contextKey); destination choices,
+     results, and the one-level undo survive navigation and preview. */
+  reassign:{contextKey:"",sourceLabel:"",sourceType:null,sourceId:null,
+    sourceCategoryId:null,sourceUniverseId:null,
+    selected:{},lastClickedId:null,visibleIds:[],
+    assign:{destType:"character",characterId:"",categoryId:"",search:"",
+      ensembleId:"",projectId:"",ensSearch:"",projSearch:""},
+    keepReference:false,addCast:true,
+    showCreate:false,results:null,undo:null,busy:false,progress:"",
+    inlineName:"",inlineUniverseId:null,statusMessage:"",
     newUniverseOpen:false,newUniverseName:"",newUniverseError:"",
     newUniverseStatus:"",newUniverseReturnTo:""},
   forge:null, /* Forge roster importer session (parsed entries + preview choices) */
@@ -1257,11 +1275,24 @@ function characterHtml(){
     h+=importPanelHtml(destDescriptor("character",ch.id,activeCat.id));
     h+=importResultsHtml();
     var assets=assetsIn(ch.id,activeCat.id);
+    var bulkCtx={key:"character:"+ch.id+":"+activeCat.id,
+      label:ch.name+" / "+activeCat.label,sourceType:"character",
+      sourceId:ch.id,sourceCategoryId:activeCat.id,
+      universeId:ch.universeId||null};
+    h+=reassignResultsHtml();
+    h+=reassignBarHtml(bulkCtx,assets);
     if(!assets.length){
       h+='<div class="empty-state"><p>No '+esc(activeCat.label)+' art yet for '+esc(ch.name)+
         '. Empty categories are fine — import when you have a batch.</p></div>';
     }else{
-      h+='<div class="thumb-grid">'+assets.map(function(a){return thumbHtml(a,ch.coverAssetId);}).join("")+'</div>';
+      h+='<p class="muted small-text">☐ Select ticks an item for bulk reassign '+
+        '(Shift-click for a range, Ctrl/⌘-click to toggle). Clicking the image opens its preview.</p>'+
+        '<div class="thumb-grid">'+assets.map(function(a){
+          var p=primaryPlacement(a.id);
+          var sub=(p&&p.collectionType==="character"&&p.collectionId===ch.id&&
+              p.categoryId===activeCat.id)
+            ?"★ Primary here":"↗ Reference — primary: "+(p?placementLabel(p):"none");
+          return bulkCardHtml(a,ch.coverAssetId,sub);}).join("")+'</div>';
     }
   }
 
@@ -1287,8 +1318,9 @@ function characterHtml(){
   }
   return h;
 }
-function thumbHtml(a,coverAssetId,sublabel){
-  var h='<button type="button" class="thumb" data-action="open-asset" data-id="'+esc(a.id)+'">'+
+function thumbHtml(a,coverAssetId,sublabel,action){
+  var h='<button type="button" class="thumb" data-action="'+(action||"open-asset")+
+    '" data-id="'+esc(a.id)+'">'+
     '<span class="imgbox" style="display:flex">'+thumbImgHtml(a,a.title)+'</span>'+
     '<span class="cap" style="display:block"><span class="t">'+esc(a.title)+'</span>';
   var marks=[];
@@ -1457,15 +1489,22 @@ function collectionDetailHtml(kind,rec){
 
   h+=importPanelHtml(dest);
   h+=importResultsHtml();
+  var bulkCtx={key:kind+":"+rec.id,label:kindNoun(kind)+": "+rec.name,
+    sourceType:kind,sourceId:rec.id,sourceCategoryId:null,
+    universeId:rec.universeId||null};
+  h+=reassignResultsHtml();
+  h+=reassignBarHtml(bulkCtx,assets);
   if(!assets.length){
     h+='<div class="empty-state"><p>No artwork yet in '+esc(rec.name)+
       '. Import above, or assign covers/cards/backgrounds from the Inbox triage dock.</p></div>';
   }else{
-    h+='<div class="thumb-grid">'+assets.map(function(a){
+    h+='<p class="muted small-text">☐ Select ticks an item for bulk reassign '+
+      '(Shift-click for a range, Ctrl/⌘-click to toggle). Clicking the image opens its preview.</p>'+
+      '<div class="thumb-grid">'+assets.map(function(a){
       var p=primaryPlacement(a.id);
       var sub=(p&&p.collectionType===kind&&p.collectionId===rec.id)
         ?"★ Primary here":"↗ Reference — primary: "+(p?placementLabel(p):"none");
-      return thumbHtml(a,rec.coverAssetId,sub);}).join("")+'</div>';
+      return bulkCardHtml(a,rec.coverAssetId,sub);}).join("")+'</div>';
   }
   return h;}
 function collectionDialog(kind,rec){
@@ -1624,14 +1663,21 @@ function searchResultsHtml(){
   h+=group("👥 Ensembles",res.ensembles,function(e){return collectionCardHtml("ensemble",e);});
   h+=group("🗂 Projects",res.projects,function(p){return collectionCardHtml("project",p);});
   h+='<div class="section-head"><h2>🖼 Assets ('+res.assets.length+')</h2></div>';
+  var shownAssets=res.assets.slice(0,r.limit);
+  var bulkCtx={key:"search",label:"Search results",sourceType:null,
+    sourceId:null,sourceCategoryId:null,
+    universeId:(r.universe!=="all"&&r.universe!=="__none__")?r.universe:null};
+  h+=reassignResultsHtml();
+  h+=reassignBarHtml(bulkCtx,shownAssets);
   if(!res.assets.length){
     h+='<div class="empty-state"><p>No assets match. '+
       (res.terms.length?"Try fewer words — every word must match somewhere on the asset. ":"")+
       (res.filtersActive?"Or clear a filter chip above.":"")+'</p></div>';
     return h;}
-  var shownAssets=res.assets.slice(0,r.limit);
-  h+='<div class="thumb-grid">'+shownAssets.map(function(a){
-    return thumbHtml(a,null,assetBreadcrumb(a));}).join("")+'</div>';
+  h+='<p class="muted small-text">☐ Select ticks an item for bulk reassign '+
+    '(Shift-click for a range, Ctrl/⌘-click to toggle). Clicking the image opens its preview.</p>'+
+    '<div class="thumb-grid">'+shownAssets.map(function(a){
+    return bulkCardHtml(a,null,assetBreadcrumb(a));}).join("")+'</div>';
   if(res.assets.length>shownAssets.length)
     h+='<div class="btn-row" style="margin-top:16px;justify-content:center">'+
       '<button type="button" class="secondary" id="search-more" data-action="search-more">'+
@@ -1644,6 +1690,7 @@ function searchResultsHtml(){
 function updateSearchResults(){
   var box=$("search-results"),chips=$("search-chips");
   if(state.view!=="search"||!box){renderAll();return;}
+  syncReassignBar();
   box.innerHTML=searchResultsHtml();
   if(chips)chips.innerHTML=retrievalChipsHtml();
   loadThumbs();}
@@ -1854,8 +1901,8 @@ function assignCharacterList(){
     return recents.indexOf(c)<0;}).sort(function(a,b){return a.name.localeCompare(b.name);});
   return recents.concat(rest);
 }
-function assignCharacterOptionsHtml(){
-  var a=state.inbox.assign;
+function assignCharacterOptionsHtml(bar){
+  var a=bar||state.inbox.assign;
   var q=a.search.trim().toLowerCase();
   var h='<option value="">— Choose character —</option>';
   assignCharacterList().forEach(function(c){
@@ -1873,8 +1920,8 @@ function assignCollectionList(kind){
   var rest=collectionsOf(kind).filter(function(r){return recents.indexOf(r)<0;})
     .sort(function(a,b){return a.name.localeCompare(b.name);});
   return recents.concat(rest);}
-function assignCollectionOptionsHtml(kind){
-  var a=state.inbox.assign;
+function assignCollectionOptionsHtml(kind,bar){
+  var a=bar||state.inbox.assign;
   var q=(kind==="ensemble"?a.ensSearch:a.projSearch).trim().toLowerCase();
   var selectedId=kind==="ensemble"?a.ensembleId:a.projectId;
   var rkey=kind==="ensemble"?"recentEnsembleIds":"recentProjectIds";
@@ -1887,19 +1934,22 @@ function assignCollectionOptionsHtml(kind){
     h+='<option value="'+esc(r.id)+'"'+(r.id===selectedId?" selected":"")+'>'+
       esc((recent?"↺ ":"")+label)+'</option>';});
   return h;}
-function inlineCreateHint(){
-  if(state.inbox.assign.destType==="ensemble")
-    return "Members can be added on its page; assigning defaults the cast to them.";
-  if(state.inbox.assign.destType==="project")
+function inlineCreateHint(destType,fromReassign){
+  destType=destType||state.inbox.assign.destType;
+  if(destType==="ensemble")
+    return fromReassign
+      ?"Members can be added on its page; the depicted cast stays per-image."
+      :"Members can be added on its page; assigning defaults the cast to them.";
+  if(destType==="project")
     return "Freeform collection — no categories, no cast required.";
   return "Gets the five default categories; details can come later.";}
-function currentAssignDest(){
-  var a=state.inbox.assign;
+function currentAssignDest(bar){
+  var a=bar||state.inbox.assign;
   if(a.destType==="ensemble")return a.ensembleId?destDescriptor("ensemble",a.ensembleId,null):null;
   if(a.destType==="project")return a.projectId?destDescriptor("project",a.projectId,null):null;
   return (a.characterId&&a.categoryId)?destDescriptor("character",a.characterId,a.categoryId):null;}
-function assignCategoryButtonsHtml(){
-  var a=state.inbox.assign;
+function assignCategoryButtonsHtml(bar,action){
+  var a=bar||state.inbox.assign;
   var ch=a.characterId?characterById(a.characterId):null;
   var defaults=defaultCategoryDefsSorted();
   var seen={},cats=[];
@@ -1910,7 +1960,7 @@ function assignCategoryButtonsHtml(){
     var idx=defaults.indexOf(c);
     var hot=idx>=0?' <span class="n">('+(idx+1)+')</span>':"";
     return '<button type="button" class="tab'+(c.id===a.categoryId?" active":"")+
-      '" data-action="assign-category" data-id="'+esc(c.id)+'" aria-pressed="'+(c.id===a.categoryId)+'">'+
+      '" data-action="'+(action||"assign-category")+'" data-id="'+esc(c.id)+'" aria-pressed="'+(c.id===a.categoryId)+'">'+
       esc(c.label)+hot+'</button>';}).join("");
 }
 function intakeResultsHtml(){
@@ -3055,6 +3105,516 @@ function toggleInboxSelection(id,shiftKey){
   else state.inbox.selected[id]=true;
   state.inbox.lastClickedId=id;
   renderAll();
+}
+
+/* ================= bulk reassign (collection grids) =================
+   Multi-select + sticky dock on project/ensemble grids, character
+   category grids, and search results — the catchall-draining path.
+   "Move here (primary)" moves the file (rename template + sequence),
+   swaps the primary placement, and removes the old primary (and the
+   source reference, when distinct) unless "keep reference" is ticked.
+   "Add reference" adds secondary placements only; no file is copied.
+   Files move first, then ONE catalogue save records the batch; a failed
+   save rolls the files back and restores the catalogue snapshot.
+   Per-asset failures are listed and that asset is left unchanged.
+   Covers keep pointing at the same asset ids, so they stay valid. */
+function ensureReassignContext(ctx,list){
+  var r=state.reassign;
+  if(r.contextKey!==ctx.key){
+    r.contextKey=ctx.key;r.selected={};r.lastClickedId=null;
+    r.showCreate=false;r.inlineName="";r.newUniverseOpen=false;
+    r.statusMessage="";}
+  r.sourceLabel=ctx.label;r.sourceType=ctx.sourceType;
+  r.sourceId=ctx.sourceId;r.sourceCategoryId=ctx.sourceCategoryId;
+  r.sourceUniverseId=ctx.universeId||null;
+  r.visibleIds=list.map(function(a){return a.id;});
+  var ids={};r.visibleIds.forEach(function(id){ids[id]=true;});
+  Object.keys(r.selected).forEach(function(id){
+    if(!ids[id])delete r.selected[id];});
+  var a=r.assign;
+  if(!a.categoryId||!categoryById(a.categoryId)){
+    var d=defaultCategoryDefsSorted();a.categoryId=d.length?d[0].id:"";}
+  if(a.characterId&&!characterById(a.characterId))a.characterId="";
+  if(a.ensembleId&&!ensembleById(a.ensembleId))a.ensembleId="";
+  if(a.projectId&&!projectById(a.projectId))a.projectId="";
+}
+function selectedReassignAssets(){
+  var r=state.reassign;
+  return r.visibleIds.filter(function(id){return r.selected[id];})
+    .map(assetById).filter(Boolean);}
+function bulkCardHtml(a,coverAssetId,sublabel){
+  var sel=!!state.reassign.selected[a.id];
+  return '<div class="inbox-card bulk-card'+(sel?" selected":"")+'">'+
+    '<button type="button" class="inbox-select" data-action="bulk-toggle" data-id="'+esc(a.id)+
+    '" aria-pressed="'+sel+'" aria-label="'+(sel?"Deselect ":"Select ")+esc(a.title)+
+    ' for bulk reassign"'+(state.reassign.busy?" disabled":"")+'>'+
+    (sel?"☑ Selected":"☐ Select")+'</button>'+
+    thumbHtml(a,coverAssetId,sublabel,"bulk-open")+'</div>';
+}
+function reassignResultsHtml(){
+  var r=state.reassign.results;if(!r)return "";
+  var h='<div class="import-results" role="status"><strong>'+esc(r.title)+':</strong> '+
+    r.filed.length+' done · '+(r.skipped?r.skipped.length:0)+' skipped · '+
+    r.failed.length+' failed';
+  if(r.filed.length)h+='<ul>'+r.filed.map(function(f){
+    return '<li>“'+esc(f.title)+'” → '+(f.detail?esc(f.detail):
+      '<code>'+esc(f.path)+'</code>')+'</li>';}).join("")+'</ul>';
+  if(r.skipped&&r.skipped.length)h+='<p style="margin:10px 0 4px"><strong>Skipped</strong> (already there):</p><ul>'+
+    r.skipped.map(function(f){return '<li>“'+esc(f.title)+'” — '+esc(f.reason)+'</li>';}).join("")+'</ul>';
+  if(r.failed.length)h+='<p style="margin:10px 0 4px"><strong>Failed</strong> (left unchanged):</p><ul>'+
+    r.failed.map(function(f){return '<li><code>'+esc(f.fileName)+'</code> — '+esc(f.reason)+'</li>';}).join("")+'</ul>';
+  if(r.notes&&r.notes.length)h+='<ul>'+r.notes.map(function(n){return '<li>'+esc(n)+'</li>';}).join("")+'</ul>';
+  h+='<div class="btn-row" style="margin-top:10px"><button type="button" class="ghost small" '+
+    'data-action="dismiss-reassign-results">Dismiss results</button></div></div>';
+  return h;
+}
+function reassignBarHtml(ctx,list){
+  ensureReassignContext(ctx,list);
+  var r=state.reassign,a=r.assign;
+  var targets=selectedReassignAssets();
+  var dest=currentAssignDest(a);
+  var canAct=!r.busy&&targets.length&&dest;
+  var destPath=dest?dest.dirParts.join("/")+"/":"";
+  var keepLabel=ctx.sourceType
+    ?"Keep reference in "+ctx.label
+    :"Keep old primary home as a reference";
+  var h='<section class="panel assign-bar" aria-label="Bulk reassign bar"'+
+    (dest?' title="Moved files are renamed to '+esc(dest.prefix)+'_NNN"':"")+'>'+
+    '<div class="assign-head"><h2>Bulk reassign</h2>'+
+    '<p class="assign-target muted small-text" role="status">'+
+    (targets.length?targets.length+" item(s) selected from "+esc(ctx.label)+"."
+      :"Nothing selected — tick items below to move them out of "+esc(ctx.label)+".")+
+    (r.statusMessage?' <span class="inline-ok">'+esc(r.statusMessage)+'</span>':"")+
+    (destPath?' Destination: <code>'+esc(destPath)+'</code>':"")+'</p>'+
+    '<div class="assign-actions">'+
+    '<button type="button" class="ghost small" data-action="reassign-select-all"'+
+      (list.length&&!r.busy?"":" disabled")+'>Select all visible</button>'+
+    '<button type="button" class="ghost small" data-action="reassign-clear-selection"'+
+      (targets.length&&!r.busy?"":" disabled")+'>Clear selection</button>'+
+    '<button type="button" class="secondary small" data-action="undo-reassign"'+
+      (r.undo&&!r.busy?"":" disabled")+'>↩ Undo last reassign</button>'+
+    (r.undo?'<span class="assign-undo-label muted small-text" title="'+esc(r.undo.label)+'">'+
+      esc(r.undo.label)+'</span>':"")+
+    '<button type="button" class="secondary" data-action="do-reassign-reference"'+
+      (canAct?"":" disabled")+'>Add reference ('+targets.length+')</button>'+
+    '<button type="button" data-action="do-reassign-move"'+(canAct?"":" disabled")+'>'+
+      'Move here (primary) ('+targets.length+')</button>'+
+    '</div></div>'+
+    '<div class="assign-controls">'+
+    '<span class="assign-cat-label" id="reassign-dest-type-label">Collection type</span>'+
+    '<div class="dest-toggle" role="group" aria-labelledby="reassign-dest-type-label">'+
+    [["character","👤 Character"],["ensemble","👥 Ensemble"],["project","🗂 Project"]].map(function(t){
+      return '<button type="button" class="tab small'+(a.destType===t[0]?" active":"")+
+        '" data-action="reassign-dest-type" data-id="'+t[0]+'" aria-pressed="'+(a.destType===t[0])+'">'+
+        t[1]+'</button>';}).join("")+
+    '</div>';
+  if(a.destType==="character"){
+    h+='<div class="assign-field assign-search"><label class="visually-hidden" for="reassign-char-search">Search characters by name or alias (↺ = recent)</label>'+
+    '<input id="reassign-char-search" type="search" placeholder="Search characters…" value="'+esc(a.search)+'"></div>'+
+    '<div class="assign-field assign-character"><label class="visually-hidden" for="reassign-character">Reassign to character</label>'+
+    '<select id="reassign-character">'+assignCharacterOptionsHtml(a)+'</select></div>'+
+    '<button type="button" class="secondary small" data-action="toggle-reassign-create">'+
+    (r.showCreate?"Cancel new character":"+ New character")+'</button>'+
+    '<span class="assign-cat-label" id="reassign-cat-label">Category <span class="faint">(1–5)</span></span>'+
+    '<div class="cat-btns" role="group" aria-labelledby="reassign-cat-label">'+
+    assignCategoryButtonsHtml(a,"reassign-category")+'</div>';
+  }else{
+    var kind=a.destType;
+    h+='<div class="assign-field assign-search"><label class="visually-hidden" for="reassign-'+kind+'-search">Search '+
+    kind+'s by name (↺ = recent)</label>'+
+    '<input id="reassign-'+kind+'-search" type="search" placeholder="Search '+kind+'s…" value="'+
+    esc(kind==="ensemble"?a.ensSearch:a.projSearch)+'"></div>'+
+    '<div class="assign-field assign-character"><label class="visually-hidden" for="reassign-'+kind+'">Reassign to '+kind+'</label>'+
+    '<select id="reassign-'+kind+'">'+assignCollectionOptionsHtml(kind,a)+'</select></div>'+
+    '<button type="button" class="secondary small" data-action="toggle-reassign-create">'+
+    (r.showCreate?"Cancel new "+kind:"+ New "+kind)+'</button>'+
+    (kind==="ensemble"
+      ?'<span class="muted small-text">Depicted cast stays per-image — edit it in preview.</span>'
+      :'<span class="muted small-text">No category — files land directly in the project folder.</span>');
+  }
+  h+='</div><div class="reassign-options">'+
+    '<div class="check-row"><input type="checkbox" id="reassign-keep-reference"'+
+      (r.keepReference?" checked":"")+'><label for="reassign-keep-reference">'+
+      esc(keepLabel)+' <span class="faint">(off: the old placement is removed)</span></label></div>';
+  if(a.destType==="character")
+    h+='<div class="check-row"><input type="checkbox" id="reassign-add-cast"'+
+      (r.addCast?" checked":"")+'><label for="reassign-add-cast">'+
+      'Add destination character to depicted cast</label></div>';
+  h+='<span class="muted small-text">Move renames to <code>'+
+    esc(dest?dest.prefix+"_NNN":"Destination_NNN")+
+    '</code> and swaps the primary placement; Add reference never copies the file.</span></div>';
+  if(r.progress)
+    h+='<p class="muted small-text reassign-progress" id="reassign-progress" role="status">'+
+      esc(r.progress)+'</p>';
+  if(r.showCreate){
+    var noun=a.destType;
+    var uniSel=r.newUniverseOpen?"__new__":
+      (r.inlineUniverseId!=null?r.inlineUniverseId:
+        (r.sourceUniverseId||((state.universeFilter!=="all"&&
+          state.universeFilter!=="unassigned")?state.universeFilter:"")));
+    var feedback=r.newUniverseError
+      ?'<span class="small-text inline-error" id="reassign-create-feedback" role="alert">'+esc(r.newUniverseError)+'</span>'
+      :(r.newUniverseStatus
+        ?'<span class="small-text inline-ok" id="reassign-create-feedback" role="status">'+esc(r.newUniverseStatus)+'</span>'
+        :'<span class="muted small-text" id="reassign-create-feedback">'+
+          esc(inlineCreateHint(noun,true))+'</span>');
+    h+='<div class="assign-create">'+
+      '<div class="assign-field"><label class="visually-hidden" for="reassign-inline-name">New '+noun+' name</label>'+
+      '<input id="reassign-inline-name" placeholder="New '+noun+' name'+
+      (noun==="character"?", e.g. Dinah Laurel Lance":noun==="ensemble"?", e.g. Titans":", e.g. Titans: Costa Rica")+
+      '" value="'+esc(r.inlineName)+'"></div>'+
+      '<div class="assign-field assign-universe-field">'+
+      '<label class="visually-hidden" for="reassign-inline-universe">Universe</label>'+
+      '<select id="reassign-inline-universe" aria-label="Universe for new '+noun+'"'+
+        (r.newUniverseOpen?" hidden":"")+'>'+universeOptions(uniSel,true,true)+'</select>'+
+      '<div class="inline-universe-row" id="reassign-universe-row"'+(r.newUniverseOpen?"":" hidden")+'>'+
+      '<input id="reassign-universe-name" placeholder="New universe name, e.g. Marvel" '+
+      'aria-label="New universe name" value="'+esc(r.newUniverseName)+'">'+
+      '<button type="button" class="small" data-action="create-reassign-universe" aria-label="Create universe">Create</button>'+
+      '<button type="button" class="ghost small" data-action="cancel-reassign-universe">Cancel</button></div></div>'+
+      '<button type="button" class="small" data-action="create-reassign-destination">Create &amp; select</button>'+
+      feedback+'</div>';
+  }
+  h+='</section>';
+  return h;
+}
+function syncReassignBar(){
+  var r=state.reassign,a=r.assign;
+  var c=$("reassign-character"),sr=$("reassign-char-search");
+  if(c)a.characterId=c.value;
+  if(sr)a.search=sr.value;
+  var e=$("reassign-ensemble"),es=$("reassign-ensemble-search");
+  if(e)a.ensembleId=e.value;
+  if(es)a.ensSearch=es.value;
+  var pj=$("reassign-project"),ps=$("reassign-project-search");
+  if(pj)a.projectId=pj.value;
+  if(ps)a.projSearch=ps.value;
+  var keep=$("reassign-keep-reference");if(keep)r.keepReference=keep.checked;
+  var cast=$("reassign-add-cast");if(cast)r.addCast=cast.checked;
+  var n=$("reassign-inline-name"),u=$("reassign-inline-universe"),
+      un=$("reassign-universe-name");
+  if(n)r.inlineName=n.value;
+  if(u&&u.value!=="__new__"&&!r.newUniverseOpen)r.inlineUniverseId=u.value;
+  if(un)r.newUniverseName=un.value;
+}
+function setReassignCreateFeedback(text,kind){
+  var el=$("reassign-create-feedback");if(!el)return;
+  el.textContent=text;
+  el.className="small-text"+(kind==="error"?" inline-error":kind==="ok"?" inline-ok":" muted");
+  el.setAttribute("role",kind==="error"?"alert":"status");
+}
+function toggleBulkSelection(id,shiftKey){
+  var r=state.reassign;
+  r.statusMessage="";
+  if(shiftKey&&r.lastClickedId&&r.lastClickedId!==id){
+    var i1=r.visibleIds.indexOf(r.lastClickedId),i2=r.visibleIds.indexOf(id);
+    if(i1>=0&&i2>=0){
+      var lo=Math.min(i1,i2),hi=Math.max(i1,i2);
+      for(var i=lo;i<=hi;i++)r.selected[r.visibleIds[i]]=true;
+      r.lastClickedId=id;renderAll();return;
+    }
+  }
+  if(r.selected[id])delete r.selected[id];
+  else r.selected[id]=true;
+  r.lastClickedId=id;
+  renderAll();
+}
+function placementMatches(p,type,id,categoryId){
+  return p.collectionType===type&&p.collectionId===id&&
+    (p.categoryId||null)===(categoryId||null);}
+function ensureDestCategory(dest){
+  if(dest.collectionType!=="character"||!dest.categoryId)return null;
+  if(cat().characterCategories.some(function(x){
+      return x.characterId===dest.collectionId&&x.categoryId===dest.categoryId;}))
+    return null;
+  cat().characterCategories.push({characterId:dest.collectionId,
+    categoryId:dest.categoryId,
+    sortOrder:assignedCategories(dest.collectionId).length});
+  return {characterId:dest.collectionId,categoryId:dest.categoryId};}
+function addDestCast(asset,dest,opts,undo){
+  if(dest.collectionType!=="character"||!opts.addCast)return;
+  if(cat().assetCharacters.some(function(x){
+      return x.assetId===asset.id&&x.characterId===dest.collectionId;}))return;
+  cat().assetCharacters.push({assetId:asset.id,characterId:dest.collectionId});
+  undo.addedCastIds.push(dest.collectionId);}
+function bulkReassignOne(asset,dest,mode,opts,ctx,results,undoItems,moved){
+  var beforePlacements=deepClone(placementsOf(asset.id));
+  var destPlacement=beforePlacements.filter(function(p){
+    return placementMatches(p,dest.collectionType,dest.collectionId,dest.categoryId);})[0]||null;
+  var sourcePlacement=ctx.sourceType?beforePlacements.filter(function(p){
+    return placementMatches(p,ctx.sourceType,ctx.sourceId,ctx.sourceCategoryId);})[0]||null:null;
+  var undo={mode:mode,assetId:asset.id,fromPath:asset.localRelativePath,
+    toPath:asset.localRelativePath,prevTitle:asset.title,
+    beforePlacements:beforePlacements,
+    destPlacementId:destPlacement?destPlacement.id:null,
+    createdPlacementId:null,addedCastIds:[],addedCategory:null,
+    fileWarning:false};
+  if(mode==="reference"){
+    if(destPlacement){
+      results.skipped.push({title:asset.title,
+        reason:"already placed in "+dest.label+
+          (destPlacement.isPrimary?" (primary)":"")+"."});
+      results.doneIds.push(asset.id);
+      return Promise.resolve();}
+    var placement={id:uid(),assetId:asset.id,
+      collectionType:dest.collectionType,collectionId:dest.collectionId,
+      categoryId:dest.categoryId,isPrimary:false};
+    cat().placements.push(placement);
+    undo.createdPlacementId=placement.id;undo.destPlacementId=placement.id;
+    undo.addedCategory=ensureDestCategory(dest);
+    addDestCast(asset,dest,opts,undo);
+    asset.updatedAt=nowIso();
+    undoItems.push(undo);results.doneIds.push(asset.id);
+    results.filed.push({title:asset.title,path:asset.localRelativePath,
+      detail:"reference in "+dest.label+" — file stays at "+asset.localRelativePath});
+    return Promise.resolve();
+  }
+  /* mode === "move" */
+  if(asset.fileTrashed)
+    return Promise.reject(new Error(
+      "File is in trash — restore it from asset details before moving."));
+  if(destPlacement&&destPlacement.isPrimary){
+    if(sourcePlacement&&sourcePlacement.id!==destPlacement.id&&!opts.keepReference){
+      cat().placements=cat().placements.filter(function(p){
+        return p.id!==sourcePlacement.id;});
+      undoItems.push(undo);results.doneIds.push(asset.id);
+      results.filed.push({title:asset.title,path:asset.localRelativePath,
+        detail:"already primary in "+dest.label+"; reference removed from "+ctx.label});
+    }else{
+      results.skipped.push({title:asset.title,
+        reason:"already primary in "+dest.label+"."});
+      results.doneIds.push(asset.id);
+    }
+    return Promise.resolve();
+  }
+  var fromParts=pathParts(asset.localRelativePath);
+  var ext=extOf(asset.localRelativePath)||asset.format||"png";
+  return nextSequence(null,null,dest.dirParts,dest.prefix,ext).then(function(named){
+    var destParts=dest.dirParts.concat([named.name]);
+    return moveLibraryFile(fromParts,destParts).then(function(warning){
+      moved.push({from:fromParts,to:destParts});
+      undo.toPath=destParts.join("/");undo.fileWarning=!!warning;
+      asset.localRelativePath=undo.toPath;
+      asset.title=dest.titleFor(named.n);
+      asset.updatedAt=nowIso();
+      var liveDest=cat().placements.filter(function(p){
+        return destPlacement&&p.id===destPlacement.id;})[0]||null;
+      if(!liveDest){
+        liveDest={id:uid(),assetId:asset.id,
+          collectionType:dest.collectionType,collectionId:dest.collectionId,
+          categoryId:dest.categoryId,isPrimary:true};
+        cat().placements.push(liveDest);
+        undo.createdPlacementId=liveDest.id;}
+      undo.destPlacementId=liveDest.id;
+      /* Which old rows survive as references: the source row when it is
+         distinct from the destination, or (search grids) the old
+         primary. Everything else that was primary or the source row is
+         removed; unrelated references are untouched. */
+      var keepIds={};
+      if(opts.keepReference){
+        if(sourcePlacement&&sourcePlacement.id!==liveDest.id)
+          keepIds[sourcePlacement.id]=true;
+        else if(!sourcePlacement)
+          beforePlacements.forEach(function(p){
+            if(p.isPrimary&&p.id!==liveDest.id)keepIds[p.id]=true;});
+      }
+      var removeIds={};
+      beforePlacements.forEach(function(p){
+        if(p.id===liveDest.id||keepIds[p.id])return;
+        if(p.isPrimary||(sourcePlacement&&p.id===sourcePlacement.id))
+          removeIds[p.id]=true;});
+      cat().placements=cat().placements.filter(function(p){
+        return !(p.assetId===asset.id&&removeIds[p.id]);});
+      placementsOf(asset.id).forEach(function(p){
+        p.isPrimary=(p.id===liveDest.id);});
+      undo.addedCategory=ensureDestCategory(dest);
+      addDestCast(asset,dest,opts,undo);
+      undoItems.push(undo);results.doneIds.push(asset.id);
+      results.filed.push({title:asset.title,path:asset.localRelativePath});
+      if(warning)results.notes.push("⚠ "+asset.title+": "+warning);
+    });
+  });
+}
+function doBulkReassign(mode){
+  var r=state.reassign;
+  if(r.busy)return Promise.resolve();
+  syncReassignBar();
+  var dest=currentAssignDest(r.assign);
+  var targets=selectedReassignAssets();
+  if(!dest||!targets.length)return Promise.resolve();
+  var ctx={label:r.sourceLabel,sourceType:r.sourceType,sourceId:r.sourceId,
+    sourceCategoryId:r.sourceCategoryId};
+  var opts={keepReference:r.keepReference,addCast:r.addCast};
+  var before=deepClone(cat()),moved=[],undoItems=[];
+  var results={title:mode==="move"
+      ?"Bulk move results → "+dest.label
+      :"Bulk reference results → "+dest.label,
+    filed:[],skipped:[],failed:[],notes:[],doneIds:[]};
+  r.statusMessage="";r.busy=true;
+  r.progress=(mode==="move"?"Moving ":"Referencing ")+targets.length+
+    " item(s) → "+dest.label+"…";
+  renderAll();
+  var chain=Promise.resolve(),done=0;
+  targets.forEach(function(asset){
+    chain=chain.then(function(){
+      done++;
+      r.progress=(mode==="move"?"Moving ":"Referencing ")+done+" of "+
+        targets.length+": "+asset.title;
+      var el=$("reassign-progress");if(el)el.textContent=r.progress;
+      return bulkReassignOne(asset,dest,mode,opts,ctx,results,undoItems,moved);
+    }).catch(function(err){
+      results.failed.push({fileName:asset.title+" ("+
+        (asset.localRelativePath||"no path")+")",reason:errText(err)});
+    });
+  });
+  return chain.then(function(){
+    r.results=results;
+    var finish=function(){r.busy=false;r.progress="";renderAll();};
+    results.doneIds.forEach(function(id){delete r.selected[id];});
+    if(!undoItems.length){finish();return null;}
+    if(dest.collectionType==="character")touchRecentCharacter(dest.collectionId);
+    else touchRecentCollection(dest.collectionType,dest.collectionId);
+    r.undo={items:undoItems,label:"Last: "+undoItems.length+" item(s) "+
+      (mode==="move"?"moved → ":"referenced in ")+dest.label};
+    return saveWithRollback(before,moved).then(finish).catch(function(err){
+      /* Disk and catalogue disagreed: files are rolled back and the
+         catalogue snapshot restored, so report every item as failed
+         and keep the selection for a retry. */
+      r.undo=null;
+      results.failed=results.failed.concat(results.filed.map(function(f){
+        return {fileName:f.title,reason:"catalogue could not be saved ("+
+          errText(err)+") — the whole batch was rolled back."};}));
+      results.filed=[];
+      results.doneIds.forEach(function(id){r.selected[id]=true;});
+      finish();});
+  });
+}
+function undoBulkReassignOne(item,results,remaining,moved){
+  var asset=assetById(item.assetId);
+  function fail(reason){
+    results.failed.push({fileName:item.toPath||item.prevTitle,reason:reason});
+    remaining.push(item);return Promise.resolve();}
+  if(!asset)return fail("Asset record no longer exists.");
+  var currentDest=item.destPlacementId?cat().placements.filter(function(p){
+    return p.id===item.destPlacementId;})[0]||null:null;
+  if(item.mode==="move"&&currentDest&&!currentDest.isPrimary)
+    return fail("“"+asset.title+"” has a different primary placement now — "+
+      "undo refused so nothing is clobbered.");
+  if(item.mode==="reference"&&currentDest&&currentDest.isPrimary)
+    return fail("“"+asset.title+"” was made primary at the reference since — "+
+      "undo refused so nothing is clobbered.");
+  var fileStep=Promise.resolve();
+  if(item.mode==="move"&&item.toPath!==item.fromPath){
+    if(asset.fileTrashed)
+      return fail("“"+asset.title+"” is in trash now — restore it before undoing.");
+    if(asset.localRelativePath!==item.toPath)
+      return fail("“"+asset.title+"” now lives at "+asset.localRelativePath+
+        ", not "+item.toPath+" — undo refused.");
+    var fromParts=pathParts(item.fromPath),toParts=pathParts(item.toPath);
+    fileStep=existsAt(state.root,fromParts).then(function(ex){
+      if(ex&&item.fileWarning){
+        /* The move left the old copy behind; it is the original again,
+           so undo just removes the destination copy. */
+        return deleteAt(state.root,toParts).then(function(){
+          moved.push({from:toParts,to:fromParts});
+          asset.localRelativePath=item.fromPath;});
+      }
+      var dirParts=fromParts.slice(0,-1),base=fromParts[fromParts.length-1];
+      return collisionFreeName(dirParts,base).then(function(name){
+        var destParts=dirParts.concat([name]);
+        return moveLibraryFile(toParts,destParts).then(function(warning){
+          moved.push({from:toParts,to:destParts});
+          asset.localRelativePath=destParts.join("/");
+          if(warning)results.notes.push("⚠ "+item.prevTitle+": "+warning);
+          if(asset.localRelativePath!==item.fromPath)
+            results.notes.push("“"+item.prevTitle+"” restored to "+
+              asset.localRelativePath+" (its original name was taken).");
+        });});
+    });
+  }
+  return fileStep.then(function(){
+    if(item.mode==="move")asset.title=item.prevTitle;
+    asset.updatedAt=nowIso();
+    /* Restore the pre-operation placement rows exactly; rows created by
+       the operation are removed, intervening rows are kept (demoted if
+       the restored state has its own primary). */
+    if(item.createdPlacementId)
+      cat().placements=cat().placements.filter(function(p){
+        return p.id!==item.createdPlacementId;});
+    var beforeIds={},beforeHasPrimary=false;
+    (item.beforePlacements||[]).forEach(function(bp){
+      beforeIds[bp.id]=true;
+      if(bp.isPrimary)beforeHasPrimary=true;
+      var live=cat().placements.filter(function(p){return p.id===bp.id;})[0];
+      if(live){
+        live.collectionType=bp.collectionType;live.collectionId=bp.collectionId;
+        live.categoryId=bp.categoryId;live.isPrimary=bp.isPrimary;
+      }else cat().placements.push(deepClone(bp));
+    });
+    if(beforeHasPrimary)
+      placementsOf(asset.id).forEach(function(p){
+        if(!beforeIds[p.id])p.isPrimary=false;});
+    (item.addedCastIds||[]).forEach(function(cid){
+      if(!cat().placements.some(function(p){
+          return p.assetId===asset.id&&p.collectionType==="character"&&
+            p.collectionId===cid;}))
+        cat().assetCharacters=cat().assetCharacters.filter(function(x){
+          return !(x.assetId===asset.id&&x.characterId===cid);});});
+    if(item.addedCategory&&!cat().placements.some(function(p){
+        return p.collectionType==="character"&&
+          p.collectionId===item.addedCategory.characterId&&
+          p.categoryId===item.addedCategory.categoryId;}))
+      cat().characterCategories=cat().characterCategories.filter(function(x){
+        return !(x.characterId===item.addedCategory.characterId&&
+          x.categoryId===item.addedCategory.categoryId);});
+    results.filed.push({title:asset.title,path:asset.localRelativePath,
+      detail:item.mode==="move"
+        ?"restored to "+asset.localRelativePath
+        :"reference removed — file stays at "+asset.localRelativePath});
+    results.doneIds.push(asset.id);
+  }).catch(function(err){
+    results.failed.push({fileName:item.toPath||item.prevTitle,
+      reason:errText(err)});
+    remaining.push(item);
+  });
+}
+function undoBulkReassign(){
+  var r=state.reassign;
+  if(r.busy||!r.undo)return Promise.resolve();
+  syncReassignBar();
+  var original=r.undo;
+  var items=original.items.slice().reverse();
+  var before=deepClone(cat()),moved=[],remaining=[];
+  var results={title:"Undo reassign results",filed:[],skipped:[],
+    failed:[],notes:[],doneIds:[]};
+  r.busy=true;r.progress="Undoing "+items.length+" item(s)…";renderAll();
+  var chain=Promise.resolve();
+  items.forEach(function(item){
+    chain=chain.then(function(){
+      return undoBulkReassignOne(item,results,remaining,moved);});
+  });
+  return chain.then(function(){
+    r.results=results;
+    var finish=function(){r.busy=false;r.progress="";renderAll();};
+    if(!results.filed.length){
+      r.undo=remaining.length
+        ?{items:remaining,label:"Undo incomplete: "+remaining.length+
+           " item(s) still reassigned — retry undo."}
+        :null;
+      finish();return null;}
+    r.undo=remaining.length
+      ?{items:remaining,label:"Undo incomplete: "+remaining.length+
+         " item(s) still reassigned — retry undo."}
+      :null;
+    results.doneIds.forEach(function(id){r.selected[id]=true;});
+    return saveWithRollback(before,moved).then(finish).catch(function(err){
+      r.undo=original;
+      results.failed=results.failed.concat(results.filed.map(function(f){
+        return {fileName:f.title,reason:"catalogue could not be saved ("+
+          errText(err)+") — the undo was rolled back."};}));
+      results.filed=[];
+      finish();});
+  });
 }
 
 /* ================= asset file operations ================= */
@@ -6216,6 +6776,112 @@ var actions={
     }},
   "do-assign":function(){doAssign();},
   "undo-assign":function(){undoAssign();},
+  "bulk-toggle":function(el,ev){syncReassignBar();
+    toggleBulkSelection(el.getAttribute("data-id"),!!(ev&&ev.shiftKey));},
+  "bulk-open":function(el,ev){
+    var id=el.getAttribute("data-id");
+    if(ev&&(ev.shiftKey||ev.ctrlKey||ev.metaKey)){
+      syncReassignBar();toggleBulkSelection(id,!!ev.shiftKey);return;}
+    openAsset(id);},
+  "reassign-select-all":function(){syncReassignBar();
+    state.reassign.visibleIds.forEach(function(id){
+      state.reassign.selected[id]=true;});renderAll();},
+  "reassign-clear-selection":function(){syncReassignBar();
+    state.reassign.selected={};renderAll();},
+  "reassign-dest-type":function(el){syncReassignBar();
+    state.reassign.assign.destType=el.getAttribute("data-id");
+    state.reassign.statusMessage="";renderAll();},
+  "reassign-category":function(el){syncReassignBar();
+    state.reassign.assign.categoryId=el.getAttribute("data-id");renderAll();},
+  "toggle-reassign-create":function(){syncReassignBar();
+    var r=state.reassign;
+    r.showCreate=!r.showCreate;
+    if(r.showCreate){
+      var first=selectedReassignAssets()[0];
+      r.inlineUniverseId=r.sourceUniverseId||
+        (first?primaryUniverseId(first):null)||
+        ((state.universeFilter!=="all"&&state.universeFilter!=="unassigned")
+          ?state.universeFilter:"");
+      r.newUniverseStatus="";
+    }
+    renderAll();
+    var n=r.newUniverseOpen?$("reassign-universe-name"):$("reassign-inline-name");
+    if(n)n.focus();},
+  "create-reassign-universe":function(el){
+    var input=$("reassign-universe-name");if(!input)return;
+    syncReassignBar();
+    state.reassign.newUniverseName=input.value;
+    el.disabled=true;
+    var scrollY=window.scrollY;
+    createUniverse(input.value).then(function(u){
+      var r=state.reassign;
+      r.newUniverseName="";r.newUniverseOpen=false;r.newUniverseError="";
+      r.inlineUniverseId=u.id;
+      r.newUniverseStatus="✓ Universe “"+u.name+"” created and selected.";
+      renderAll();window.scrollTo(0,scrollY);
+      var n=$("reassign-inline-name");if(n)n.focus();
+    }).catch(function(err){
+      el.disabled=false;
+      state.reassign.newUniverseError=err.message||errText(err);
+      setReassignCreateFeedback(state.reassign.newUniverseError,"error");
+      input.focus();input.select();
+    });},
+  "cancel-reassign-universe":function(){
+    syncReassignBar();
+    var r=state.reassign;
+    r.newUniverseOpen=false;r.newUniverseError="";r.newUniverseStatus="";
+    r.inlineUniverseId=r.newUniverseReturnTo||"";
+    renderAll();
+    var sel=$("reassign-inline-universe");if(sel)sel.focus();},
+  "create-reassign-destination":function(){
+    syncReassignBar();
+    var r=state.reassign,destType=r.assign.destType;
+    if(r.newUniverseOpen){
+      r.newUniverseError="✕ Create the new universe first, or Cancel/Esc to pick an existing one.";
+      setReassignCreateFeedback(r.newUniverseError,"error");
+      var un=$("reassign-universe-name");if(un)un.focus();return;}
+    var name=r.inlineName.trim();
+    if(!name){var n0=$("reassign-inline-name");if(n0)n0.focus();
+      setReassignCreateFeedback("✕ Name is required to create a "+destType+".","error");return;}
+    var universeId=r.inlineUniverseId||null;
+    var scrollY=window.scrollY;
+    function done(select){
+      select();
+      r.showCreate=false;r.inlineName="";r.newUniverseStatus="";
+      r.statusMessage="✓ "+name+" created and selected — reassign away.";
+      renderAll();window.scrollTo(0,scrollY);}
+    function fail(err){
+      setReassignCreateFeedback(err.message||errText(err),"error");
+      var n=$("reassign-inline-name");if(n){n.focus();n.select();}}
+    if(destType==="character"){
+      var nameProblem=characterNameError(name);
+      if(nameProblem){fail(new Error(nameProblem));return;}
+      var ch={id:uid(),universeId:universeId,name:name,alias:"",
+        baseDescription:"",knownGenerationIssues:false,generationIssueNotes:"",
+        priority:"Normal",coverAssetId:null,sortOrder:cat().characters.length,
+        updatedAt:nowIso()};
+      var nChars=cat().characters.length,nCats=cat().characterCategories.length;
+      cat().characters.push(ch);
+      defaultCategoryDefsSorted().forEach(function(c,i){
+        cat().characterCategories.push({characterId:ch.id,categoryId:c.id,sortOrder:i});});
+      saveCatalogue().then(function(){
+        done(function(){r.assign.characterId=ch.id;r.assign.search="";});
+      },function(err){
+        cat().characters.length=nChars;cat().characterCategories.length=nCats;
+        fail(new Error("✕ Character not created — catalogue could not be saved: "+
+          errText(err)));});
+    }else{
+      createCollection(destType,name,universeId,"").then(function(rec){
+        done(function(){
+          if(destType==="ensemble"){r.assign.ensembleId=rec.id;r.assign.ensSearch="";}
+          else{r.assign.projectId=rec.id;r.assign.projSearch="";}});
+      },fail);
+    }},
+  "do-reassign-move":function(){doBulkReassign("move");},
+  "do-reassign-reference":function(){doBulkReassign("reference");},
+  "undo-reassign":function(){undoBulkReassign();},
+  "dismiss-reassign-results":function(){syncReassignBar();
+    state.reassign.results=null;renderAll();},
   "nav-maintenance":function(){state.view="maintenance";state.importResults=null;
     renderAll();window.scrollTo(0,0);refreshTrashInfo();},
   "trash-scope":function(el){trashScopeDialog(el.getAttribute("data-type"),el.getAttribute("data-id"));},
@@ -6547,6 +7213,20 @@ document.addEventListener("input",function(ev){
     state.inbox.assign.projSearch=ev.target.value;
     var selp=$("assign-project");
     if(selp)selp.innerHTML=assignCollectionOptionsHtml("project");}
+  if(ev.target.id==="reassign-char-search"){
+    state.reassign.assign.search=ev.target.value;
+    var rsel=$("reassign-character");
+    if(rsel)rsel.innerHTML=assignCharacterOptionsHtml(state.reassign.assign);}
+  if(ev.target.id==="reassign-ensemble-search"){
+    state.reassign.assign.ensSearch=ev.target.value;
+    var rsele=$("reassign-ensemble");
+    if(rsele)rsele.innerHTML=assignCollectionOptionsHtml("ensemble",state.reassign.assign);}
+  if(ev.target.id==="reassign-project-search"){
+    state.reassign.assign.projSearch=ev.target.value;
+    var rselp=$("reassign-project");
+    if(rselp)rselp.innerHTML=assignCollectionOptionsHtml("project",state.reassign.assign);}
+  if(ev.target.id==="reassign-inline-name")state.reassign.inlineName=ev.target.value;
+  if(ev.target.id==="reassign-universe-name")state.reassign.newUniverseName=ev.target.value;
   if(ev.target.id==="member-search"){
     state.memberSearch=ev.target.value;
     var selm=$("member-character");
@@ -6585,6 +7265,19 @@ document.addEventListener("change",function(ev){
   if(ev.target.id==="inbox-sort"){syncAssignBar();state.inbox.sort=ev.target.value;renderAll();}
   if(ev.target.id==="assign-character"){syncAssignBar();renderAll();}
   if(ev.target.id==="assign-ensemble"||ev.target.id==="assign-project"){syncAssignBar();renderAll();}
+  if(ev.target.id==="reassign-character"||ev.target.id==="reassign-ensemble"||
+     ev.target.id==="reassign-project"){syncReassignBar();renderAll();}
+  if(ev.target.id==="reassign-keep-reference"||ev.target.id==="reassign-add-cast")
+    syncReassignBar();
+  if(ev.target.id==="reassign-inline-universe"){
+    if(ev.target.value==="__new__"){
+      syncReassignBar();
+      var rr=state.reassign;
+      rr.newUniverseReturnTo=rr.inlineUniverseId!=null?rr.inlineUniverseId:"";
+      rr.newUniverseOpen=true;rr.newUniverseError="";rr.newUniverseStatus="";
+      renderAll();
+      var run=$("reassign-universe-name");if(run){run.focus();run.select();}
+    }else state.reassign.inlineUniverseId=ev.target.value;}
   if(ev.target.id==="pl-type"){
     ["character","ensemble","project"].forEach(function(t){
       var sec=$("pl-"+t);if(sec)sec.hidden=(t!==ev.target.value);});}
@@ -6637,6 +7330,10 @@ document.addEventListener("keydown",function(ev){
     var bu=document.querySelector("[data-action='create-inline-universe']");if(bu)bu.click();return;}
   if(ev.key==="Escape"&&ev.target.id==="inline-universe-name"){ev.preventDefault();
     var bx=document.querySelector("[data-action='cancel-inline-universe']");if(bx)bx.click();return;}
+  if(ev.key==="Enter"&&ev.target.id==="reassign-universe-name"){ev.preventDefault();
+    var rbu=document.querySelector("[data-action='create-reassign-universe']");if(rbu)rbu.click();return;}
+  if(ev.key==="Escape"&&ev.target.id==="reassign-universe-name"){ev.preventDefault();
+    var rbx=document.querySelector("[data-action='cancel-reassign-universe']");if(rbx)rbx.click();return;}
   if(ev.key==="Enter"&&ev.target.id==="new-universe-name"){ev.preventDefault();
     var bd=document.querySelector("[data-action='create-dialog-universe']");if(bd)bd.click();return;}
   if(ev.key==="Escape"&&ev.target.id==="new-universe-name"){ev.preventDefault();
@@ -6653,15 +7350,21 @@ document.addEventListener("keydown",function(ev){
     if(pcBtn)pcBtn.click();
     return;}
   if(ev.key==="Escape"&&$("modal-back").classList.contains("open"))closeModal();
-  if(state.view==="inbox"&&state.cat&&state.inbox.assign.destType==="character"&&
-     !$("modal-back").classList.contains("open")&&
+  if(state.cat&&!$("modal-back").classList.contains("open")&&
      !ev.ctrlKey&&!ev.metaKey&&!ev.altKey&&/^[1-5]$/.test(ev.key)&&
      !/^(INPUT|TEXTAREA|SELECT)$/.test(ev.target.tagName||"")&&!ev.target.isContentEditable){
     var def=defaultCategoryDefsSorted()[parseInt(ev.key,10)-1];
-    if(def){syncAssignBar();state.inbox.assign.categoryId=def.id;renderAll();}
-    return;}
+    if(def&&state.view==="inbox"&&state.inbox.assign.destType==="character"){
+      syncAssignBar();state.inbox.assign.categoryId=def.id;renderAll();return;}
+    if(def&&state.reassign.assign.destType==="character"&&
+       document.querySelector("[data-action='do-reassign-move']")){
+      syncReassignBar();state.reassign.assign.categoryId=def.id;
+      if(state.view==="search")updateSearchResults();else renderAll();
+      return;}}
   if(ev.key==="Enter"&&ev.target.id==="inline-char-name"){
     var bc=document.querySelector("[data-action='create-inline-destination']");if(bc)bc.click();}
+  if(ev.key==="Enter"&&ev.target.id==="reassign-inline-name"){
+    var rbc=document.querySelector("[data-action='create-reassign-destination']");if(rbc)rbc.click();}
   if(ev.key==="Enter"&&ev.target.id==="uni-name"){
     var btn=document.querySelector("[data-action='save-universe'],[data-action='save-rename-universe']");
     if(btn)btn.click();}
@@ -6784,7 +7487,13 @@ window.AnansiGallery={state:state,renderAll:renderAll,newCatalogue:newCatalogue,
   confirmUniverseDelete:confirmUniverseDelete,
   confirmCategoryDelete:confirmCategoryDelete,
   confirmRecipeDelete:confirmRecipeDelete,recipesDialog:recipesDialog,
-  characterHtml:characterHtml};
+  characterHtml:characterHtml,
+  doBulkReassign:doBulkReassign,undoBulkReassign:undoBulkReassign,
+  bulkReassignOne:bulkReassignOne,reassignBarHtml:reassignBarHtml,
+  reassignResultsHtml:reassignResultsHtml,bulkCardHtml:bulkCardHtml,
+  selectedReassignAssets:selectedReassignAssets,
+  toggleBulkSelection:toggleBulkSelection,syncReassignBar:syncReassignBar,
+  collectionDetailHtml:collectionDetailHtml,searchResultsHtml:searchResultsHtml};
 
 window.addEventListener("resize",syncToolbarHeight);
 renderAll();
