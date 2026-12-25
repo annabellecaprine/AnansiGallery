@@ -937,7 +937,10 @@ function inboxHtml(){
     '<div class="btn-row" style="justify-content:center">'+
     '<button type="button" data-action="stage-pick"'+(state.inbox.busy?" disabled":"")+'>Stage images…</button>'+
     '<button type="button" class="secondary" data-action="stage-folder"'+(state.inbox.busy?" disabled":"")+'>Stage a folder…</button>'+
-    '</div><p class="small-text" style="margin:10px 0 0">Folder staging walks subfolders recursively; non-images are skipped and reported.</p></div>'+
+    '</div><p class="small-text" style="margin:10px 0 0">Folder staging walks subfolders recursively; non-images are skipped and reported.</p>'+
+    '<p class="muted small-text" style="margin:6px 0 0">💡 Chrome won\'t open Downloads itself (or Documents/Desktop) as a folder — '+
+    'it reports “contains system files”. Put the batch in a subfolder like <code>Downloads\\TensorDump</code> and pick that, '+
+    'drag the files in here, or use <strong>Stage images…</strong> and select them directly.</p></div>'+
     '<p class="muted small-text" id="inbox-progress" role="status">'+(state.inbox.busy?"Working…":"")+'</p></section>';
   h+=intakeResultsHtml();
   h+=assignResultsHtml();
