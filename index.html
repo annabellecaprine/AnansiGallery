@@ -1,0 +1,881 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="dark">
+<link rel="icon" href="data:,">
+<title>AnansiGallery Storage Spike</title>
+<style>
+  :root{
+    --bg:#14101d; --panel:#1e1830; --panel2:#261e3d; --line:#3d315f;
+    --ink:#f2ecdf; --muted:#c9bfe0; --faint:#9d8fc0;
+    --gold:#e3b341; --gold-ink:#241a05;
+    --pass:#7fd08c; --fail:#ff9d8a; --idle:#b7a8d8;
+    --warn-bg:#3a2a10; --warn-line:#e3b341;
+    --mono:ui-monospace,"Cascadia Mono",Consolas,"SF Mono",Menlo,monospace;
+    --sans:system-ui,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;
+  }
+  *{box-sizing:border-box}
+  body{
+    margin:0;background:var(--bg);color:var(--ink);font-family:var(--sans);
+    line-height:1.55;font-size:16px;
+    padding-bottom:max(env(safe-area-inset-bottom,0px),var(--bottom-padding,0px));
+  }
+  main{max-width:880px;margin:0 auto;padding:28px 20px 56px}
+  h1{font-size:1.9rem;line-height:1.15;margin:0 0 8px;letter-spacing:.01em}
+  h1 .accent{color:var(--gold)}
+  .lede{color:var(--muted);margin:0 0 20px;max-width:65ch}
+  code{font-family:var(--mono);font-size:.88em;background:var(--panel2);padding:.1em .35em;border-radius:4px;word-break:break-all}
+  .warning{
+    background:var(--warn-bg);border:2px solid var(--warn-line);border-radius:12px;
+    padding:16px 18px;margin:0 0 14px;
+  }
+  .warning strong{color:var(--gold)}
+  .warning p{margin:0 0 6px}
+  .warning p:last-child{margin-bottom:0}
+  .serve-note{
+    background:var(--panel);border:1px solid var(--line);border-radius:12px;
+    padding:14px 18px;margin:0 0 26px;color:var(--muted);
+  }
+  .serve-note p{margin:0}
+  h2{font-size:1.15rem;margin:30px 0 12px}
+  .steps{list-style:none;margin:0;padding:0;display:grid;gap:12px}
+  .step{
+    background:var(--panel);border:1px solid var(--line);border-radius:12px;
+    padding:16px 18px;display:grid;grid-template-columns:44px 1fr;gap:6px 14px;
+  }
+  .step-num{
+    grid-row:span 2;width:40px;height:40px;border-radius:50%;
+    border:2px solid var(--gold);color:var(--gold);
+    display:flex;align-items:center;justify-content:center;
+    font-weight:700;font-size:1.05rem;margin-top:2px;
+  }
+  .step-head{display:flex;flex-wrap:wrap;align-items:center;gap:10px}
+  .step-head h3{margin:0;font-size:1.05rem}
+  .step p{margin:4px 0 10px;color:var(--muted);max-width:62ch}
+  .badge{
+    display:inline-flex;align-items:center;gap:6px;
+    font-family:var(--mono);font-size:.78rem;font-weight:700;letter-spacing:.06em;
+    border:1.5px solid var(--idle);color:var(--idle);
+    border-radius:999px;padding:3px 10px;white-space:nowrap;
+  }
+  .badge.pass{border-color:var(--pass);color:var(--pass)}
+  .badge.fail{border-color:var(--fail);color:var(--fail)}
+  .badge.running{border-color:var(--gold);color:var(--gold)}
+  button{
+    font-family:var(--sans);font-size:.98rem;font-weight:600;
+    min-height:44px;padding:10px 18px;border-radius:9px;cursor:pointer;
+    border:1.5px solid var(--gold);background:var(--gold);color:var(--gold-ink);
+  }
+  button.secondary{background:transparent;color:var(--gold)}
+  button.danger{background:transparent;border-color:var(--fail);color:var(--fail)}
+  button:disabled{opacity:.38;cursor:not-allowed}
+  button:not(:disabled):hover{filter:brightness(1.1)}
+  button:focus-visible{outline:3px solid var(--ink);outline-offset:2px}
+  .btn-row{display:flex;flex-wrap:wrap;gap:10px;align-items:center}
+  .previews{display:grid;grid-template-columns:1fr 1fr;gap:16px;margin-top:14px}
+  @media (max-width:600px){.previews{grid-template-columns:1fr}}
+  figure{margin:0;background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:14px}
+  figcaption{color:var(--muted);font-size:.9rem;margin-top:10px}
+  .img-slot{
+    min-height:180px;display:flex;align-items:center;justify-content:center;
+    background:var(--bg);border:1px dashed var(--line);border-radius:8px;color:var(--faint);
+    text-align:center;padding:16px;font-size:.92rem;
+  }
+  .img-slot img{max-width:100%;height:auto;border-radius:6px;display:block}
+  .log-panel{background:#100c1a;border:1px solid var(--line);border-radius:12px;padding:14px 16px}
+  #log{
+    font-family:var(--mono);font-size:.83rem;line-height:1.6;
+    max-height:420px;overflow-y:auto;white-space:pre-wrap;word-break:break-word;
+  }
+  #log .t{color:var(--faint)}
+  #log .ok{color:var(--pass)}
+  #log .err{color:var(--fail)}
+  #log .info{color:var(--ink)}
+  .toolbar{display:flex;flex-wrap:wrap;gap:10px;margin:16px 0 0}
+  #confirm-box{
+    display:none;background:var(--warn-bg);border:2px solid var(--warn-line);
+    border-radius:12px;padding:16px 18px;margin-top:16px;
+  }
+  #confirm-box.show{display:block}
+  #confirm-box p{margin:0 0 12px}
+  #report-fallback{display:none;margin-top:14px}
+  #report-fallback.show{display:block}
+  #report-fallback textarea{
+    width:100%;min-height:180px;background:#100c1a;color:var(--ink);
+    border:1px solid var(--line);border-radius:8px;padding:10px;
+    font-family:var(--mono);font-size:.8rem;
+  }
+  .verdict{
+    margin-top:26px;background:var(--panel);border:1px solid var(--line);
+    border-radius:12px;padding:16px 18px;color:var(--muted);
+  }
+  .verdict p{margin:0}
+  .verdict strong{color:var(--ink)}
+</style>
+</head>
+<body>
+<main>
+  <h1>AnansiGallery <span class="accent">Storage Spike</span></h1>
+  <p class="lede">A throwaway go/no-go test for the storage architecture in spec v1.1 §10: pick a folder,
+  write a sample image and the catalogue manifest into it, read them back, thumbnail, trash-and-restore,
+  save with a rotating backup — then reload the page and reconnect. Nothing here is the real app.</p>
+
+  <div class="warning" role="alert">
+    <p><strong>⚠ Pick a brand-new, empty test folder</strong> — for example, create
+    <code>AnansiGallerySpikeTest</code> somewhere and select that.</p>
+    <p>Do <strong>not</strong> pick a real artwork archive, Downloads, or any folder with files you care about.
+    This test writes files, moves one to a trash folder, and its Cleanup button deletes what it created.</p>
+  </div>
+
+  <div class="serve-note">
+    <p><strong>Serve this page from <code>http://localhost</code> (or HTTPS) in Chrome or Edge.</strong>
+    The folder picker will not work from <code>file://</code>, and Firefox/Safari do not support it at all.
+    Step 1 checks this for you.</p>
+  </div>
+
+  <h2>The eight steps</h2>
+  <ol class="steps">
+    <li class="step">
+      <div class="step-num">1</div>
+      <div class="step-head"><h3>Environment check</h3><span class="badge" id="badge-1">○ NOT RUN</span></div>
+      <div><p>Runs automatically on load: secure context, <code>showDirectoryPicker</code>, IndexedDB,
+      <code>createImageBitmap</code>, and <code>crypto.subtle</code>.</p></div>
+    </li>
+    <li class="step">
+      <div class="step-num">2</div>
+      <div class="step-head"><h3>Pick the test root</h3><span class="badge" id="badge-2">○ NOT RUN</span></div>
+      <div>
+        <p>Choose your empty test folder with read/write access. The folder handle is saved in IndexedDB
+        so step 8 can find it again after a reload.</p>
+        <div class="btn-row"><button id="btn-pick" disabled>Pick test folder…</button></div>
+      </div>
+    </li>
+    <li class="step">
+      <div class="step-num">3</div>
+      <div class="step-head"><h3>Write sample + manifest</h3><span class="badge" id="badge-3">○ NOT RUN</span></div>
+      <div>
+        <p>Generates a 1024×1280 sample portrait and writes it to
+        <code>DC Comics/Characters/Dinah Laurel Lance/Costume/Dinah-Laurel-Lance_Costume_001.webp</code>,
+        plus <code>.anansigallery/catalogue.json</code> (with the sample's SHA-256 and recipe #1),
+        and creates <code>.anansigallery/thumbs/</code> and <code>.anansigallery/trash/</code>.</p>
+        <div class="btn-row"><button id="btn-write" disabled>Write sample + manifest</button></div>
+      </div>
+    </li>
+    <li class="step">
+      <div class="step-num">4</div>
+      <div class="step-head"><h3>Read back &amp; verify hash</h3><span class="badge" id="badge-4">○ NOT RUN</span></div>
+      <div>
+        <p>Reads the manifest and image back from disk, recomputes the SHA-256, and checks it matches
+        the manifest. The original is displayed below.</p>
+        <div class="btn-row"><button id="btn-read" disabled>Read back + verify</button></div>
+      </div>
+    </li>
+    <li class="step">
+      <div class="step-num">5</div>
+      <div class="step-head"><h3>Generate thumbnail</h3><span class="badge" id="badge-5">○ NOT RUN</span></div>
+      <div>
+        <p>Decodes the sample, scales it to 512px wide, encodes WebP, writes
+        <code>.anansigallery/thumbs/spike-asset-001.webp</code>, reads it back, and displays it.</p>
+        <div class="btn-row"><button id="btn-thumb" disabled>Make thumbnail</button></div>
+      </div>
+    </li>
+    <li class="step">
+      <div class="step-num">6</div>
+      <div class="step-head"><h3>Trash round-trip</h3><span class="badge" id="badge-6">○ NOT RUN</span></div>
+      <div>
+        <p>Copies the sample into <code>.anansigallery/trash/</code>, deletes the original, verifies it is
+        gone, restores it from trash, removes the trash copy, and verifies the hash is unchanged.</p>
+        <div class="btn-row"><button id="btn-trash" disabled>Trash + restore</button></div>
+      </div>
+    </li>
+    <li class="step">
+      <div class="step-num">7</div>
+      <div class="step-head"><h3>Save again: revision check + backup</h3><span class="badge" id="badge-7">○ NOT RUN</span></div>
+      <div>
+        <p>Re-reads the on-disk manifest and refuses to save if its revision has moved (the multi-tab guard).
+        Copies the current manifest to <code>catalogue.bak1.json</code>, writes revision +1, and verifies
+        the backup holds the prior revision.</p>
+        <div class="btn-row"><button id="btn-save" disabled>Save manifest again</button></div>
+      </div>
+    </li>
+    <li class="step">
+      <div class="step-num">8</div>
+      <div class="step-head"><h3>Reload &amp; reconnect — the key result</h3><span class="badge" id="badge-8">○ NOT RUN</span></div>
+      <div>
+        <p>Reload the page. On load it retrieves the saved folder handle and checks permission: if access
+        is still granted it reads the manifest straight away; if the browser asks, a Reconnect button
+        appears here. Either way, the manifest coming back after reload is the pass.</p>
+        <div class="btn-row">
+          <button id="btn-reload" disabled>Reload page</button>
+          <button id="btn-reconnect" class="secondary" hidden>Reconnect folder</button>
+        </div>
+      </div>
+    </li>
+  </ol>
+
+  <h2>Previews</h2>
+  <div class="previews">
+    <figure>
+      <div class="img-slot" id="slot-original">Original appears here after step 4.</div>
+      <figcaption id="cap-original">Original — read back from the test folder.</figcaption>
+    </figure>
+    <figure>
+      <div class="img-slot" id="slot-thumb">Thumbnail appears here after step 5.</div>
+      <figcaption id="cap-thumb">Thumbnail — 512px wide, from <code>.anansigallery/thumbs/</code>.</figcaption>
+    </figure>
+  </div>
+
+  <h2>Log</h2>
+  <div class="log-panel"><div id="log" aria-live="polite"></div></div>
+
+  <div class="toolbar">
+    <button id="btn-copy" class="secondary">Copy report</button>
+    <button id="btn-cleanup" class="danger" disabled>Cleanup test files…</button>
+  </div>
+  <div id="report-fallback">
+    <p>Clipboard was unavailable — select and copy the report manually:</p>
+    <textarea id="report-text" readonly></textarea>
+  </div>
+  <div id="confirm-box" role="alertdialog" aria-labelledby="confirm-title">
+    <p id="confirm-title"><strong>Delete the spike's files?</strong> This removes the sample image and the whole
+    <code>.anansigallery</code> folder (manifest, backups, thumbnails, trash) from the test root, and forgets
+    the saved folder handle. The empty <code>DC Comics/…</code> folders are left behind for you to delete by hand.</p>
+    <div class="btn-row">
+      <button id="btn-cleanup-yes" class="danger">Yes, delete test files</button>
+      <button id="btn-cleanup-no" class="secondary">Cancel</button>
+    </div>
+  </div>
+
+  <div class="verdict">
+    <p><strong>Reading the result:</strong> all eight steps PASS means the architecture holds — static page,
+    File System Access API, manifest in the root, handle in IndexedDB, one-click reconnect after reload.
+    Any FAIL is logged with its error message; use <strong>Copy report</strong> and paste the whole thing back
+    into the chat.</p>
+  </div>
+</main>
+
+<script>
+"use strict";
+
+/* ---------- constants ---------- */
+var SAMPLE_PATH = ["DC Comics", "Characters", "Dinah Laurel Lance", "Costume", "Dinah-Laurel-Lance_Costume_001.webp"];
+var META_DIR = ".anansigallery";
+var MANIFEST_NAME = "catalogue.json";
+var BACKUP_NAME = "catalogue.bak1.json";
+var THUMB_NAME = "spike-asset-001.webp";
+var ASSET_ID = "spike-asset-001";
+
+/* ---------- state ---------- */
+var rootHandle = null;
+var manifest = null;          /* in-memory copy; manifest.revision is the expected on-disk revision */
+var stepStatus = {};          /* 1..8 -> "PASS" | "FAIL" | "NOT RUN" */
+var logLines = [];            /* plain-text lines for the report */
+for (var i = 1; i <= 8; i++) stepStatus[i] = "NOT RUN";
+
+/* ---------- dom helpers ---------- */
+function $(id) { return document.getElementById(id); }
+
+function log(msg, kind) {
+  var now = new Date();
+  var stamp = now.toTimeString().slice(0, 8);
+  logLines.push("[" + stamp + "] " + msg);
+  var line = document.createElement("div");
+  var t = document.createElement("span"); t.className = "t"; t.textContent = "[" + stamp + "] ";
+  var body = document.createElement("span"); body.className = kind || "info"; body.textContent = msg;
+  line.appendChild(t); line.appendChild(body);
+  var box = $("log");
+  box.appendChild(line);
+  box.scrollTop = box.scrollHeight;
+}
+
+function setBadge(step, status) {
+  stepStatus[step] = status;
+  var badge = $("badge-" + step);
+  badge.className = "badge" + (status === "PASS" ? " pass" : status === "FAIL" ? " fail" : status === "RUNNING" ? " running" : "");
+  badge.textContent = (status === "PASS" ? "✓ PASS" : status === "FAIL" ? "✕ FAIL" : status === "RUNNING" ? "… RUNNING" : "○ NOT RUN");
+}
+
+function failStep(step, err) {
+  var msg = (err && err.message) ? err.message : String(err);
+  var name = (err && err.name) ? err.name + ": " : "";
+  setBadge(step, "FAIL");
+  log("Step " + step + " FAIL — " + name + msg, "err");
+}
+
+function enable(id, on) { $(id).disabled = !on; }
+
+function enableAfterRoot() {
+  enable("btn-write", true);
+  enable("btn-reload", true);
+  enable("btn-cleanup", true);
+}
+function enableAfterManifest() {
+  enableAfterRoot();
+  enable("btn-read", true);
+  enable("btn-thumb", true);
+  enable("btn-trash", true);
+  enable("btn-save", true);
+}
+
+/* ---------- IndexedDB (handle persistence only) ---------- */
+function idbOpen() {
+  return new Promise(function (resolve, reject) {
+    var req = indexedDB.open("anansigallery-spike", 1);
+    req.onupgradeneeded = function () { req.result.createObjectStore("handles"); };
+    req.onsuccess = function () { resolve(req.result); };
+    req.onerror = function () { reject(req.error); };
+  });
+}
+function idbOp(mode, fn) {
+  return idbOpen().then(function (db) {
+    return new Promise(function (resolve, reject) {
+      var tx = db.transaction("handles", mode);
+      var req = fn(tx.objectStore("handles"));
+      req.onsuccess = function () { resolve(req.result); };
+      req.onerror = function () { reject(req.error); };
+      tx.oncomplete = function () { db.close(); };
+    });
+  });
+}
+function idbPutHandle(handle) { return idbOp("readwrite", function (s) { return s.put(handle, "root"); }); }
+function idbGetHandle() { return idbOp("readonly", function (s) { return s.get("root"); }); }
+function idbDeleteHandle() { return idbOp("readwrite", function (s) { return s.delete("root"); }); }
+
+/* ---------- filesystem helpers ---------- */
+function getDir(root, parts, create) {
+  var chain = Promise.resolve(root);
+  parts.forEach(function (part) {
+    chain = chain.then(function (dir) { return dir.getDirectoryHandle(part, { create: !!create }); });
+  });
+  return chain;
+}
+function getFileAt(root, parts, create) {
+  return getDir(root, parts.slice(0, -1), create).then(function (dir) {
+    return dir.getFileHandle(parts[parts.length - 1], { create: !!create });
+  });
+}
+function writeFileAt(root, parts, data) {
+  return getFileAt(root, parts, true).then(function (fh) {
+    return fh.createWritable().then(function (w) {
+      return w.write(data).then(function () { return w.close(); });
+    });
+  });
+}
+function readFileAt(root, parts) {
+  return getFileAt(root, parts, false).then(function (fh) { return fh.getFile(); });
+}
+function fileExists(root, parts) {
+  return getFileAt(root, parts, false).then(
+    function () { return true; },
+    function (err) { if (err && err.name === "NotFoundError") return false; throw err; }
+  );
+}
+function sha256Hex(blob) {
+  return blob.arrayBuffer().then(function (buf) {
+    return crypto.subtle.digest("SHA-256", buf);
+  }).then(function (digest) {
+    return Array.prototype.map.call(new Uint8Array(digest), function (b) {
+      return ("0" + b.toString(16)).slice(-2);
+    }).join("");
+  });
+}
+function readManifestFromDisk() {
+  return readFileAt(rootHandle, [META_DIR, MANIFEST_NAME]).then(function (file) {
+    return file.text();
+  }).then(function (text) { return JSON.parse(text); });
+}
+function showImage(slotId, capId, blob, caption) {
+  var slot = $(slotId);
+  slot.innerHTML = "";
+  var img = document.createElement("img");
+  img.alt = caption;
+  img.src = URL.createObjectURL(blob);
+  slot.appendChild(img);
+  $(capId).textContent = caption;
+}
+
+function hostKind() {
+  var h = location.hostname;
+  if (location.protocol === "file:") return "local file (file://)";
+  if (h === "localhost" || h === "127.0.0.1" || h === "::1") return "localhost";
+  if (location.protocol === "https:") return "HTTPS host";
+  return "other host";
+}
+
+/* ---------- step 1: environment ---------- */
+function stepEnvironment() {
+  setBadge(1, "RUNNING");
+  log("Served via protocol: " + location.protocol + " · host kind: " + hostKind());
+  log("User agent: " + navigator.userAgent);
+  var checks = [
+    ["window.isSecureContext", window.isSecureContext === true],
+    ["showDirectoryPicker present", typeof window.showDirectoryPicker === "function"],
+    ["IndexedDB present", "indexedDB" in window],
+    ["createImageBitmap present", typeof window.createImageBitmap === "function"],
+    ["crypto.subtle present", !!(window.crypto && crypto.subtle && crypto.subtle.digest)]
+  ];
+  var allOk = true;
+  checks.forEach(function (c) {
+    log((c[1] ? "  ✓ " : "  ✕ ") + c[0] + ": " + c[1], c[1] ? "ok" : "err");
+    if (!c[1]) allOk = false;
+  });
+  if (location.protocol === "file:") {
+    log("  ✕ Page loaded from file:// — the folder picker will not work. Serve from http://localhost.", "err");
+    allOk = false;
+  }
+  if (allOk) {
+    setBadge(1, "PASS");
+    log("Step 1 PASS — environment supports the File System Access API.", "ok");
+    enable("btn-pick", true);
+  } else {
+    setBadge(1, "FAIL");
+    log("Step 1 FAIL — missing capabilities above. Use Chrome/Edge served from http://localhost or HTTPS. Folder picking is disabled.", "err");
+  }
+  return allOk;
+}
+
+/* ---------- step 2: pick root ---------- */
+function stepPick() {
+  setBadge(2, "RUNNING");
+  window.showDirectoryPicker({ mode: "readwrite" }).then(function (handle) {
+    rootHandle = handle;
+    log("Picked folder: \"" + handle.name + "\"");
+    return idbPutHandle(handle).then(function () {
+      log("Directory handle saved to IndexedDB (db \"anansigallery-spike\", store \"handles\", key \"root\").");
+      return fileExists(rootHandle, [META_DIR, MANIFEST_NAME]);
+    }).then(function (exists) {
+      if (exists) {
+        log("Note: .anansigallery/catalogue.json already exists in this folder — a previous spike run (or a real archive!). Step 3 will overwrite it. If this is not a throwaway folder, stop and pick another.", "err");
+      } else {
+        log("No existing .anansigallery/catalogue.json — clean test folder.");
+      }
+      setBadge(2, "PASS");
+      log("Step 2 PASS — root picked and handle persisted.", "ok");
+      enableAfterRoot();
+    });
+  }).catch(function (err) {
+    if (err && err.name === "AbortError") {
+      setBadge(2, "NOT RUN");
+      log("Folder picker cancelled — step 2 not run.", "err");
+    } else {
+      failStep(2, err);
+    }
+  });
+}
+
+/* ---------- step 3: write sample + manifest ---------- */
+function makeSampleImage() {
+  var canvas = document.createElement("canvas");
+  canvas.width = 1024; canvas.height = 1280;
+  var ctx = canvas.getContext("2d");
+  var grad = ctx.createLinearGradient(0, 0, 1024, 1280);
+  grad.addColorStop(0, "#2b1b4d");
+  grad.addColorStop(0.55, "#5b2a86");
+  grad.addColorStop(1, "#c9862b");
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, 1024, 1280);
+  /* simple web motif */
+  ctx.strokeStyle = "rgba(227,179,65,0.55)";
+  ctx.lineWidth = 3;
+  var cx = 512, cy = 430;
+  for (var r = 90; r <= 360; r += 90) {
+    ctx.beginPath(); ctx.arc(cx, cy, r, 0, Math.PI * 2); ctx.stroke();
+  }
+  for (var a = 0; a < 12; a++) {
+    var ang = (a / 12) * Math.PI * 2;
+    ctx.beginPath();
+    ctx.moveTo(cx, cy);
+    ctx.lineTo(cx + Math.cos(ang) * 380, cy + Math.sin(ang) * 380);
+    ctx.stroke();
+  }
+  ctx.fillStyle = "#e3b341";
+  ctx.beginPath(); ctx.arc(cx, cy, 34, 0, Math.PI * 2); ctx.fill();
+  /* text */
+  ctx.textAlign = "center";
+  ctx.fillStyle = "#f7efdb";
+  ctx.font = "bold 72px system-ui, sans-serif";
+  ctx.fillText("AnansiGallery", 512, 920);
+  ctx.font = "48px system-ui, sans-serif";
+  ctx.fillText("Storage Spike Sample", 512, 995);
+  ctx.font = "40px system-ui, sans-serif";
+  ctx.fillStyle = "#e3b341";
+  ctx.fillText("Dinah Laurel Lance — Costume 001", 512, 1075);
+  return new Promise(function (resolve, reject) {
+    canvas.toBlob(function (blob) {
+      if (blob) resolve(blob); else reject(new Error("Canvas WebP encoding returned no blob."));
+    }, "image/webp", 0.92);
+  });
+}
+
+function stepWrite() {
+  setBadge(3, "RUNNING");
+  var imageBlob = null, hash = null;
+  makeSampleImage().then(function (blob) {
+    imageBlob = blob;
+    log("Sample image generated: 1024×1280, " + blob.size + " bytes, type " + (blob.type || "(unknown)"));
+    if (blob.type !== "image/webp") log("Warning: encoder fell back to " + blob.type + " instead of WebP.", "err");
+    return sha256Hex(blob);
+  }).then(function (h) {
+    hash = h;
+    log("SHA-256: " + hash);
+    return writeFileAt(rootHandle, SAMPLE_PATH, imageBlob);
+  }).then(function () {
+    log("Wrote " + SAMPLE_PATH.join("/"));
+    return getDir(rootHandle, [META_DIR, "thumbs"], true);
+  }).then(function () {
+    return getDir(rootHandle, [META_DIR, "trash"], true);
+  }).then(function () {
+    log("Created .anansigallery/thumbs/ and .anansigallery/trash/");
+    manifest = {
+      schemaVersion: 1,
+      revision: 1,
+      spike: true,
+      createdAt: new Date().toISOString(),
+      assets: [{
+        id: ASSET_ID,
+        title: "Dinah Laurel Lance — Costume 001",
+        localRelativePath: SAMPLE_PATH.join("/"),
+        originalFilename: "tensor-download-hash-soup.webp",
+        contentHash: hash,
+        recipeId: "recipe-001"
+      }],
+      recipes: [{
+        id: "recipe-001",
+        name: "Tensor comic — Krea-2 + MK Brutal Dark Comics",
+        platform: "Tensor",
+        baseModel: "Krea-2 - Turbo (KREA_2)",
+        lora: "MK Brutal Dark Comics DBX - krea2",
+        loraStrength: 0.8
+      }]
+    };
+    return writeFileAt(rootHandle, [META_DIR, MANIFEST_NAME], JSON.stringify(manifest, null, 2) + "\n");
+  }).then(function () {
+    log("Wrote .anansigallery/catalogue.json (schemaVersion 1, revision 1, 1 asset, 1 recipe).");
+    setBadge(3, "PASS");
+    log("Step 3 PASS — sample, manifest, thumbs/ and trash/ are on disk.", "ok");
+    enableAfterManifest();
+  }).catch(function (err) { failStep(3, err); });
+}
+
+/* ---------- step 4: read back ---------- */
+function stepRead() {
+  setBadge(4, "RUNNING");
+  var diskManifest = null;
+  readManifestFromDisk().then(function (m) {
+    diskManifest = m;
+    manifest = m;
+    log("Manifest read back: revision " + m.revision + ", " + m.assets.length + " asset(s), " + m.recipes.length + " recipe(s).");
+    var rel = m.assets[0].localRelativePath;
+    log("Reading asset file: " + rel);
+    return readFileAt(rootHandle, rel.split("/"));
+  }).then(function (file) {
+    log("Image read back: " + file.size + " bytes, type " + (file.type || "(unknown)"));
+    showImage("slot-original", "cap-original", file,
+      "Original read from disk — " + file.size + " bytes.");
+    return sha256Hex(file);
+  }).then(function (hash) {
+    log("Recomputed SHA-256: " + hash);
+    log("Manifest SHA-256:   " + diskManifest.assets[0].contentHash);
+    if (hash !== diskManifest.assets[0].contentHash) {
+      throw new Error("Hash mismatch — file on disk does not match the manifest.");
+    }
+    setBadge(4, "PASS");
+    log("Step 4 PASS — manifest and image round-tripped, hash verified.", "ok");
+  }).catch(function (err) { failStep(4, err); });
+}
+
+/* ---------- step 5: thumbnail ---------- */
+function stepThumb() {
+  setBadge(5, "RUNNING");
+  readFileAt(rootHandle, SAMPLE_PATH).then(function (file) {
+    return createImageBitmap(file);
+  }).then(function (bitmap) {
+    var w = 512;
+    var h = Math.round(bitmap.height * (w / bitmap.width));
+    log("Decoded original " + bitmap.width + "×" + bitmap.height + " → thumbnail " + w + "×" + h);
+    var canvas = document.createElement("canvas");
+    canvas.width = w; canvas.height = h;
+    canvas.getContext("2d").drawImage(bitmap, 0, 0, w, h);
+    if (bitmap.close) bitmap.close();
+    return new Promise(function (resolve, reject) {
+      canvas.toBlob(function (blob) {
+        if (blob) resolve(blob); else reject(new Error("Thumbnail WebP encoding returned no blob."));
+      }, "image/webp", 0.85);
+    });
+  }).then(function (blob) {
+    log("Thumbnail encoded: " + blob.size + " bytes, type " + (blob.type || "(unknown)"));
+    return writeFileAt(rootHandle, [META_DIR, "thumbs", THUMB_NAME], blob);
+  }).then(function () {
+    log("Wrote .anansigallery/thumbs/" + THUMB_NAME + " — reading it back…");
+    return readFileAt(rootHandle, [META_DIR, "thumbs", THUMB_NAME]);
+  }).then(function (file) {
+    log("Thumbnail read back: " + file.size + " bytes.");
+    showImage("slot-thumb", "cap-thumb", file,
+      "Thumbnail read from .anansigallery/thumbs/ — " + file.size + " bytes.");
+    setBadge(5, "PASS");
+    log("Step 5 PASS — thumbnail generated, written, and read back.", "ok");
+  }).catch(function (err) { failStep(5, err); });
+}
+
+/* ---------- step 6: trash round-trip ---------- */
+function stepTrash() {
+  setBadge(6, "RUNNING");
+  var filename = SAMPLE_PATH[SAMPLE_PATH.length - 1];
+  var parentParts = SAMPLE_PATH.slice(0, -1);
+  var expectedHash = manifest && manifest.assets[0] && manifest.assets[0].contentHash;
+  var bytes = null;
+  readFileAt(rootHandle, SAMPLE_PATH).then(function (file) {
+    return file.arrayBuffer();
+  }).then(function (buf) {
+    bytes = buf;
+    return writeFileAt(rootHandle, [META_DIR, "trash", filename], new Blob([bytes], { type: "image/webp" }));
+  }).then(function () {
+    log("Copied sample to .anansigallery/trash/" + filename);
+    return getDir(rootHandle, parentParts, false);
+  }).then(function (parent) {
+    return parent.removeEntry(filename);
+  }).then(function () {
+    log("Removed original from " + parentParts.join("/") + "/");
+    return fileExists(rootHandle, SAMPLE_PATH);
+  }).then(function (exists) {
+    if (exists) throw new Error("Original still exists after removal.");
+    log("Verified: original is gone.");
+    return readFileAt(rootHandle, [META_DIR, "trash", filename]);
+  }).then(function (trashFile) {
+    return trashFile.arrayBuffer();
+  }).then(function (buf) {
+    return writeFileAt(rootHandle, SAMPLE_PATH, new Blob([buf], { type: "image/webp" }));
+  }).then(function () {
+    log("Restored sample from trash to its original location.");
+    return getDir(rootHandle, [META_DIR, "trash"], false);
+  }).then(function (trashDir) {
+    return trashDir.removeEntry(filename);
+  }).then(function () {
+    log("Removed the trash copy.");
+    return readFileAt(rootHandle, SAMPLE_PATH);
+  }).then(function (file) {
+    return sha256Hex(file);
+  }).then(function (hash) {
+    log("Restored SHA-256: " + hash);
+    if (expectedHash && hash !== expectedHash) {
+      throw new Error("Hash changed across the trash round-trip. Expected " + expectedHash);
+    }
+    setBadge(6, "PASS");
+    log("Step 6 PASS — trash, verify-gone, restore, and hash all check out.", "ok");
+  }).catch(function (err) { failStep(6, err); });
+}
+
+/* ---------- step 7: save again with revision check + backup ---------- */
+function stepSave() {
+  setBadge(7, "RUNNING");
+  if (!manifest) { failStep(7, new Error("No manifest in memory — run step 3 or 4 first.")); return; }
+  var expected = manifest.revision;
+  var priorText = null;
+  readFileAt(rootHandle, [META_DIR, MANIFEST_NAME]).then(function (file) {
+    return file.text();
+  }).then(function (text) {
+    priorText = text;
+    var onDisk = JSON.parse(text);
+    log("On-disk revision: " + onDisk.revision + " · expected: " + expected);
+    if (onDisk.revision !== expected) {
+      throw new Error("Revision check refused the save: on-disk revision " + onDisk.revision +
+        " ≠ expected " + expected + " (another tab or process saved first). Nothing was written.");
+    }
+    return writeFileAt(rootHandle, [META_DIR, BACKUP_NAME], priorText);
+  }).then(function () {
+    log("Previous manifest copied to .anansigallery/" + BACKUP_NAME);
+    var next = JSON.parse(JSON.stringify(manifest));
+    next.revision = expected + 1;
+    next.updatedAt = new Date().toISOString();
+    return writeFileAt(rootHandle, [META_DIR, MANIFEST_NAME], JSON.stringify(next, null, 2) + "\n")
+      .then(function () { return next; });
+  }).then(function (next) {
+    manifest = next;
+    log("Wrote catalogue.json at revision " + next.revision + ". Verifying both files…");
+    return Promise.all([
+      readManifestFromDisk(),
+      readFileAt(rootHandle, [META_DIR, BACKUP_NAME]).then(function (f) { return f.text(); })
+        .then(function (t) { return JSON.parse(t); })
+    ]);
+  }).then(function (pair) {
+    var current = pair[0], backup = pair[1];
+    log("catalogue.json revision: " + current.revision + " · " + BACKUP_NAME + " revision: " + backup.revision);
+    if (current.revision !== expected + 1) throw new Error("New manifest revision is " + current.revision + ", expected " + (expected + 1) + ".");
+    if (backup.revision !== expected) throw new Error("Backup holds revision " + backup.revision + ", expected prior revision " + expected + ".");
+    setBadge(7, "PASS");
+    log("Step 7 PASS — revision guard, rotating backup, and re-save verified.", "ok");
+  }).catch(function (err) { failStep(7, err); });
+}
+
+/* ---------- step 8: reload persistence ---------- */
+function finishReconnect(source) {
+  return readManifestFromDisk().then(function (m) {
+    manifest = m;
+    log("Manifest read after " + source + ": revision " + m.revision + ", " + m.assets.length +
+      " asset(s), first asset \"" + (m.assets[0] ? m.assets[0].title : "(none)") + "\".");
+    setBadge(8, "PASS");
+    log("Step 8 PASS — folder handle survived reload and the catalogue came back. This is the key result.", "ok");
+    setBadge(2, "PASS");
+    enableAfterManifest();
+  });
+}
+
+function checkSavedHandle() {
+  if (!("indexedDB" in window)) return;
+  idbGetHandle().then(function (handle) {
+    if (!handle) {
+      log("No saved folder handle in IndexedDB yet — step 8 becomes testable after steps 2–3 and a reload.");
+      return;
+    }
+    rootHandle = handle;
+    log("Saved folder handle found in IndexedDB: \"" + handle.name + "\" — checking permission…");
+    if (typeof handle.queryPermission !== "function") {
+      log("queryPermission is not available on this handle.", "err");
+      return;
+    }
+    return handle.queryPermission({ mode: "readwrite" }).then(function (perm) {
+      log("queryPermission({mode:\"readwrite\"}) → \"" + perm + "\"");
+      if (perm === "granted") {
+        return fileExists(rootHandle, [META_DIR, MANIFEST_NAME]).then(function (exists) {
+          if (!exists) {
+            log("Permission granted, but no catalogue.json in this folder yet — run step 3, then reload to test step 8.");
+            setBadge(2, "PASS");
+            enableAfterRoot();
+            return;
+          }
+          return finishReconnect("reload (permission still granted)");
+        });
+      }
+      if (perm === "prompt") {
+        log("Browser wants a click to re-authorize — this is the normal reconnect state, not an error. Use the Reconnect button in step 8.");
+        $("btn-reconnect").hidden = false;
+        enable("btn-reload", true);
+        return;
+      }
+      setBadge(8, "FAIL");
+      log("Step 8 FAIL — permission state is \"" + perm + "\". Pick the folder again in step 2.", "err");
+    });
+  }).catch(function (err) {
+    log("Saved-handle check failed — " + (err && err.name ? err.name + ": " : "") + (err && err.message ? err.message : err), "err");
+  });
+}
+
+function stepReconnect() {
+  setBadge(8, "RUNNING");
+  if (!rootHandle || typeof rootHandle.requestPermission !== "function") {
+    failStep(8, new Error("No saved handle to reconnect."));
+    return;
+  }
+  rootHandle.requestPermission({ mode: "readwrite" }).then(function (perm) {
+    log("requestPermission({mode:\"readwrite\"}) → \"" + perm + "\"");
+    if (perm !== "granted") throw new Error("Re-authorization was not granted (state: \"" + perm + "\").");
+    $("btn-reconnect").hidden = true;
+    return finishReconnect("reconnect click");
+  }).catch(function (err) { failStep(8, err); });
+}
+
+/* ---------- copy report ---------- */
+function buildReport() {
+  var lines = [];
+  lines.push("AnansiGallery Storage Spike — report");
+  lines.push("Generated: " + new Date().toISOString());
+  lines.push("Protocol: " + location.protocol + " · host kind: " + hostKind());
+  lines.push("User agent: " + navigator.userAgent);
+  lines.push("");
+  var names = {
+    1: "Environment check", 2: "Pick test root", 3: "Write sample + manifest",
+    4: "Read back + verify hash", 5: "Generate thumbnail", 6: "Trash round-trip",
+    7: "Save again (revision + backup)", 8: "Reload + reconnect"
+  };
+  for (var s = 1; s <= 8; s++) lines.push("Step " + s + " " + names[s] + ": " + stepStatus[s]);
+  lines.push("");
+  lines.push("Log:");
+  lines = lines.concat(logLines);
+  return lines.join("\n");
+}
+
+function copyReport() {
+  var report = buildReport();
+  function fallback() {
+    $("report-text").value = report;
+    $("report-fallback").className = "show";
+    $("report-text").focus();
+    $("report-text").select();
+    log("Clipboard unavailable — report shown below for manual copying.", "err");
+  }
+  if (navigator.clipboard && navigator.clipboard.writeText) {
+    navigator.clipboard.writeText(report).then(function () {
+      log("Report copied to clipboard (" + report.length + " characters).", "ok");
+    }).catch(fallback);
+  } else {
+    fallback();
+  }
+}
+
+/* ---------- cleanup ---------- */
+function cleanup() {
+  $("confirm-box").className = "";
+  if (!rootHandle) { log("Cleanup: no folder handle — nothing to remove.", "err"); return; }
+  var filename = SAMPLE_PATH[SAMPLE_PATH.length - 1];
+  log("Cleanup starting…");
+  getDir(rootHandle, SAMPLE_PATH.slice(0, -1), false).then(function (parent) {
+    return parent.removeEntry(filename).then(
+      function () { log("Removed sample image " + SAMPLE_PATH.join("/")); },
+      function (err) {
+        if (err && err.name === "NotFoundError") log("Sample image already gone.");
+        else throw err;
+      });
+  }).catch(function (err) {
+    if (err && err.name === "NotFoundError") log("Sample folder already gone.");
+    else log("Cleanup warning (sample): " + (err.name || "") + " " + err.message, "err");
+  }).then(function () {
+    return rootHandle.removeEntry(META_DIR, { recursive: true }).then(
+      function () { log("Removed .anansigallery/ recursively (manifest, backup, thumbs, trash)."); },
+      function (err) {
+        if (err && err.name === "NotFoundError") log(".anansigallery/ already gone.");
+        else throw err;
+      });
+  }).then(function () {
+    return idbDeleteHandle();
+  }).then(function () {
+    log("Forgot the saved folder handle in IndexedDB.");
+    rootHandle = null;
+    manifest = null;
+    [2, 3, 4, 5, 6, 7, 8].forEach(function (s) { setBadge(s, "NOT RUN"); });
+    ["btn-write", "btn-read", "btn-thumb", "btn-trash", "btn-save", "btn-reload", "btn-cleanup"]
+      .forEach(function (id) { enable(id, false); });
+    $("btn-reconnect").hidden = true;
+    $("slot-original").textContent = "Original appears here after step 4.";
+    $("slot-thumb").textContent = "Thumbnail appears here after step 5.";
+    log("Cleanup done. Empty DC Comics/… folders remain in the test root — delete them by hand, or just delete the whole test folder.", "ok");
+  }).catch(function (err) {
+    log("Cleanup FAIL — " + (err && err.name ? err.name + ": " : "") + (err && err.message ? err.message : err), "err");
+  });
+}
+
+/* ---------- wiring ---------- */
+$("btn-pick").addEventListener("click", stepPick);
+$("btn-write").addEventListener("click", stepWrite);
+$("btn-read").addEventListener("click", stepRead);
+$("btn-thumb").addEventListener("click", stepThumb);
+$("btn-trash").addEventListener("click", stepTrash);
+$("btn-save").addEventListener("click", stepSave);
+$("btn-reload").addEventListener("click", function () {
+  log("Reloading page — watch step 8 on the way back in…");
+  location.reload();
+});
+$("btn-reconnect").addEventListener("click", stepReconnect);
+$("btn-copy").addEventListener("click", copyReport);
+$("btn-cleanup").addEventListener("click", function () { $("confirm-box").className = "show"; });
+$("btn-cleanup-no").addEventListener("click", function () { $("confirm-box").className = ""; });
+$("btn-cleanup-yes").addEventListener("click", cleanup);
+
+log("AnansiGallery Storage Spike loaded.");
+if (stepEnvironment()) {
+  checkSavedHandle();
+}
+</script>
+</body>
+</html>
