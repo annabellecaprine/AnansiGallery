@@ -19,7 +19,11 @@ browse/preview, and catalogue backups. Slice 2.5 bulk import/assignment and slic
 staging Inbox, triage with character/ensemble/project destinations,
 additional placements and depicted cast. Slice 4 retrieval is in: global
 search, combinable asset filters, roster filters, category-coverage matrix,
-and Known Generation Issues list. Hardening is the remaining slice.
+and Known Generation Issues list. Slice 5 hardening completes V1: trash
+purge/restore, folder-moving renames, universe merge, and a Maintenance view
+(missing-file relink, orphans, thumbnail repair, near-duplicates, integrity,
+backup verification). A one-way AnansiForge roster importer (preview, universe
+mapping, Appearance → Base Description) seeds characters from a Forge backup.
 
 - Specification: [docs/AnansiGallery-V1.2-Project-Specification.md](docs/AnansiGallery-V1.2-Project-Specification.md)
 - App: `index.html` (serve from HTTPS or `http://localhost` in Chrome/Edge;
