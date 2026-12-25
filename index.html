@@ -277,6 +277,26 @@ table.coverage{border-collapse:separate;border-spacing:0;min-width:780px;width:1
 .issue-notes{white-space:pre-wrap;overflow-wrap:anywhere;background:var(--warn-bg);
   border:1.5px solid var(--warn);border-radius:10px;padding:11px 14px;margin:10px 0}
 @media(max-width:560px){.issue-row{grid-template-columns:1fr}.issue-row .cover{aspect-ratio:16/9}}
+
+/* Forge roster importer */
+.forge-stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(128px,1fr));gap:10px;margin:14px 0}
+.forge-stat{border:1px solid var(--line);border-radius:10px;padding:10px 12px;background:var(--panel2)}
+.forge-stat .n{font-size:1.35rem;font-weight:700;display:block;line-height:1.25}
+.forge-map-row{display:grid;grid-template-columns:minmax(0,1fr) minmax(220px,300px);gap:8px 16px;
+  align-items:center;border:1px solid var(--line);border-radius:10px;padding:10px 12px;
+  margin:0 0 8px;background:var(--panel2)}
+.forge-map-row select{width:100%}
+@media(max-width:640px){.forge-map-row{grid-template-columns:1fr}}
+.forge-scroll{max-height:220px;overflow:auto;border:1px solid var(--line);border-radius:10px;
+  padding:10px 14px;background:#100c1a}
+.forge-scroll ul{margin:0;padding-left:20px}
+.forge-scroll li{margin:3px 0}
+.forge-error{border:1.5px solid var(--bad);background:var(--bad-bg);border-radius:10px;
+  padding:11px 14px;margin:12px 0}
+.forge-warn{border:1.5px solid var(--warn);background:var(--warn-bg);border-radius:10px;
+  padding:11px 14px;margin:12px 0}
+.forge-section{margin-top:22px}
+.forge-section h3{margin-bottom:6px}
 </style>
 </head>
 <body>
@@ -296,6 +316,7 @@ table.coverage{border-collapse:separate;border-spacing:0;min-width:780px;width:1
 <input type="file" id="file-inbox" accept="image/*" multiple hidden>
 <input type="file" id="file-relink" accept="image/*" hidden>
 <input type="file" id="file-restore" accept=".json,application/json" hidden>
+<input type="file" id="file-forge" accept=".json,application/json" hidden>
 
 <div class="modal-back" id="modal-back">
   <div class="modal" id="modal-box" role="dialog" aria-modal="true" aria-labelledby="modal-title"></div>
@@ -342,7 +363,8 @@ var state={
     showCreate:false,results:null,assignResults:null,undo:null,busy:false,
     inlineCharName:"",inlineCharUniverseId:null,statusMessage:"",
     newUniverseOpen:false,newUniverseName:"",newUniverseError:"",
-    newUniverseStatus:"",newUniverseReturnTo:""}
+    newUniverseStatus:"",newUniverseReturnTo:""},
+  forge:null /* Forge roster importer session (parsed entries + preview choices) */
 };
 var thumbUrls={}; /* assetId -> object URL */
 
@@ -818,6 +840,7 @@ function renderToolbar(){
   var a=$("toolbar-actions");
   if(!state.cat){a.innerHTML="";return;}
   a.innerHTML=
+    '<button type="button" class="ghost small" data-action="forge-open">Import from AnansiForge…</button>'+
     '<button type="button" class="ghost small" data-action="open-recipes">Recipes</button>'+
     '<button type="button" class="ghost small" data-action="export-catalogue">Export backup</button>'+
     '<button type="button" class="ghost small" data-action="restore-catalogue">Restore…</button>'+
@@ -913,6 +936,10 @@ function sidebarHtml(){
     '<button type="button" class="uni-item'+
     ((state.view==="projects"||state.view==="project")?" active":"")+'" data-action="nav-projects">'+
     '<span class="grow">🗂 Projects</span><span class="count">'+cat().projects.length+'</span></button></div>';
+  h+='<h2 style="margin-top:18px">Roster import</h2>'+
+    '<div style="display:flex;align-items:center;gap:2px">'+
+    '<button type="button" class="uni-item" data-action="forge-open">'+
+    '<span class="grow">⚒ Import from AnansiForge</span><span class="count">preview first</span></button></div>';
   h+='<p class="faint small-text" style="margin-top:18px">'+cat().characters.length+' character(s) · '+
     cat().ensembles.length+' ensemble(s) · '+cat().projects.length+' project(s) · '+
     cat().assets.length+' asset(s) · '+cat().recipes.length+' recipe(s)</p>';
@@ -970,6 +997,7 @@ function rosterHtml(){
       '<option value="priority"'+(state.sort==="priority"?" selected":"")+'>Sort: Priority</option>'+
       '<option value="recent"'+(state.sort==="recent"?" selected":"")+'>Sort: Recently updated</option>'+
       '<option value="assets"'+(state.sort==="assets"?" selected":"")+'>Sort: Total assets</option></select>'+
+    '<button type="button" class="secondary" data-action="forge-open">⚒ Import from AnansiForge</button>'+
     '<button type="button" data-action="add-character">+ Add Character</button></div></div>';
   var catOpts='<option value="">Missing category: any</option>'+cat().categoryDefs.slice()
     .sort(function(a,b){return (a.sortOrder||0)-(b.sortOrder||0)||a.label.localeCompare(b.label);})
@@ -992,7 +1020,9 @@ function rosterHtml(){
   if(!cat().characters.length){
     h+='<div class="empty-state"><p>No characters yet. '+(cat().universes.length?"":"Create a universe in the sidebar, then ")+
       'add characters one by one, audit-style — name and universe are enough to start; artwork can come later.</p>'+
-      '<button type="button" data-action="add-character">+ Add your first character</button></div>';
+      '<div class="btn-row" style="justify-content:center">'+
+      '<button type="button" data-action="forge-open">⚒ Import roster from AnansiForge</button>'+
+      '<button type="button" class="secondary" data-action="add-character">+ Add your first character</button></div></div>';
     return h;
   }
   if(!list.length){
@@ -2042,6 +2072,9 @@ function openModal(html,wide){
 }
 function closeModal(){$("modal-back").classList.remove("open");$("modal-box").innerHTML="";
   state.assetId=null;state.assetDraft=null;
+  /* Closing the importer frees the parsed backup entries. An apply in
+     flight keeps its session until it reports back. */
+  if(state.forge&&!state.forge.applying)state.forge=null;
   if(confirmResolver){var r=confirmResolver;confirmResolver=null;r(false);}}
 function modalHead(title){
   return '<div class="close-row"><h2 id="modal-title">'+esc(title)+'</h2>'+
@@ -3035,6 +3068,618 @@ function restoreCatalogue(file){
   });
 }
 
+/* ================= Forge roster importer =================
+   One-way import from an AnansiForge backup (v3 bundle): character
+   components become Gallery characters, tracker.universe names map onto
+   Gallery universes, and each character's Appearance section can seed its
+   Base Description. Preview first — nothing is applied until the user
+   confirms — and existing Gallery records are never overwritten (blank
+   Base Description / alias may be filled). Matching is normalized
+   name + mapped universe, so re-importing the same backup is a no-op.
+   Only the extracted entries are kept in memory; the raw backup (a full
+   export with covers can run to ~174 MB) is dropped right after parsing. */
+var FORGE_BASE_CAP=2000;
+function forgeNormKey(s){
+  return String(s==null?"":s).normalize("NFKD").replace(/[\u0300-\u036f]/g,"")
+    .toLowerCase().replace(/[^a-z0-9]+/g," ").trim();}
+function forgeSplitName(rawName){
+  var name=String(rawName||"").trim().replace(/\s+/g," ");
+  var parts=name.split(" / ");
+  if(parts.length===2&&parts[0].trim()&&parts[1].trim())
+    return {name:parts[0].trim(),alias:parts[1].trim()};
+  return {name:name,alias:""};}
+function forgeCleanAppearance(text){
+  var out=String(text||"").replace(/\r\n?/g,"\n")
+    .replace(/\*\*([^*]+)\*\*/g,"$1").replace(/__([^_]+)__/g,"$1")
+    .replace(/\n{3,}/g,"\n\n").trim();
+  var truncated=false;
+  if(out.length>FORGE_BASE_CAP){
+    var cut=out.slice(0,FORGE_BASE_CAP);
+    var lastSpace=cut.lastIndexOf(" ");
+    if(lastSpace>FORGE_BASE_CAP*0.6)cut=cut.slice(0,lastSpace);
+    out=cut.trim()+" …";truncated=true;}
+  return {text:out,truncated:truncated};}
+/* Appearance section of a character's markdown content. Headings seen in
+   real backups: '## Appearance', '# Appearance', '## APPEARANCE' (case,
+   level, trailing colon/bold tolerated; 'Physical Appearance' too). A
+   bold-label line ('**Appearance:** …') is accepted as a fallback. The
+   section runs to the next heading. Returns {text,truncated}. */
+function extractAppearance(content){
+  var empty={text:"",truncated:false};
+  if(typeof content!=="string"||!content.trim())return empty;
+  var lines=content.replace(/\r\n?/g,"\n").split("\n");
+  function headingText(line){
+    var m=/^\s{0,3}#{1,6}\s+(.*?)\s*#*\s*$/.exec(line);
+    if(!m)return null;
+    return m[1].replace(/\*\*/g,"").replace(/[:.\s]+$/,"").trim().toLowerCase();}
+  function isAppearanceHeading(t){
+    return t==="appearance"||t==="physical appearance"||
+      /^appearance\s*[:&\-–—]/.test(t)||
+      /^appearance\s+(notes|details|description)$/.test(t);}
+  var start=-1;
+  for(var i=0;i<lines.length;i++){
+    var t=headingText(lines[i]);
+    if(t!=null&&isAppearanceHeading(t)){start=i;break;}}
+  if(start>=0){
+    var buf=[];
+    for(var j=start+1;j<lines.length;j++){
+      if(headingText(lines[j])!=null)break;
+      if(/^\s*(-{3,}|\*{3,}|_{3,})\s*$/.test(lines[j]))break;
+      buf.push(lines[j]);}
+    return forgeCleanAppearance(buf.join("\n"));}
+  for(var k=0;k<lines.length;k++){
+    var m2=/^\s*\*\*\s*(?:physical\s+)?appearance\s*:?\s*\*\*\s*:?\s*(.*)$/i.exec(lines[k]);
+    if(!m2)continue;
+    var buf2=[m2[1]];
+    for(var n=k+1;n<lines.length;n++){
+      if(headingText(lines[n])!=null)break;
+      if(/^\s*\*\*[^*]+:\*\*/.test(lines[n]))break;
+      buf2.push(lines[n]);}
+    return forgeCleanAppearance(buf2.join("\n"));}
+  return empty;}
+/* Known Forge shorthand → Gallery universe name, used only when that
+   Gallery universe actually exists. */
+var FORGE_UNIVERSE_ALIASES={"dc":"dc comics","oc":"original content",
+  "dc comics":"dc","original content":"oc"};
+function forgeGalleryUniverseFor(forgeName){
+  var key=forgeNormKey(forgeName);
+  if(!key)return null;
+  var exact=cat().universes.filter(function(u){return forgeNormKey(u.name)===key;})[0];
+  if(exact)return exact;
+  var aliasKey=FORGE_UNIVERSE_ALIASES[key];
+  if(aliasKey)return cat().universes.filter(function(u){
+    return forgeNormKey(u.name)===aliasKey;})[0]||null;
+  return null;}
+function forgeDefaultMapping(forgeName){
+  if(!String(forgeName||"").trim())return "unassigned";
+  var existing=forgeGalleryUniverseFor(forgeName);
+  if(existing)return "existing:"+existing.id;
+  return "create";}
+function forgeEntryFromComponent(comp,kind){
+  var tracker=(comp&&comp.tracker&&typeof comp.tracker==="object")?comp.tracker:{};
+  var rawName=String((comp&&comp.name)||"").trim();
+  var split=kind==="character"?forgeSplitName(rawName):{name:rawName,alias:""};
+  var appearance=kind==="character"?extractAppearance(comp&&comp.content):{text:"",truncated:false};
+  return {forgeId:(comp&&comp.id)||null,rawName:rawName,name:split.name,alias:split.alias,
+    universeName:String(tracker.universe==null?"":tracker.universe).trim(),
+    priority:String(tracker.priority||"").trim().toUpperCase()==="P1"?"High":"Normal",
+    isTemplate:!!(comp&&comp.isTemplate),
+    appearance:appearance.text,appearanceTruncated:appearance.truncated};}
+/* Parse + validate a Forge backup. Throws with a user-ready message on any
+   problem; on success returns the importer session (entries only — the
+   raw bundle is not retained). */
+function parseForgeBackup(text,fileName,fileSize){
+  var parsed;
+  try{parsed=JSON.parse(text);}
+  catch(e){throw new Error("That file is not valid JSON ("+errText(e)+"). "+
+    "If it is a full Forge backup with covers, it may have been truncated in download — "+
+    "try a fresh export, ideally the slim backup.");}
+  if(!parsed||typeof parsed!=="object"||Array.isArray(parsed))
+    throw new Error("That JSON is not an AnansiForge backup — expected an object with a components array.");
+  if(!Array.isArray(parsed.components)){
+    if(parsed.schemaVersion!=null&&Array.isArray(parsed.characters))
+      throw new Error("That is an AnansiGallery catalogue, not an AnansiForge backup — "+
+        "use Restore… in the toolbar for catalogue backups.");
+    throw new Error("That JSON has no components array, so it is not an AnansiForge backup. "+
+      "Export a backup from AnansiForge and pick that file.");}
+  var characters=[],organizations=[],otherCount=0,noNameCount=0;
+  parsed.components.forEach(function(comp){
+    var category=comp&&comp.category;
+    if(category!=="character"&&category!=="organization"){otherCount++;return;}
+    var entry=forgeEntryFromComponent(comp,category);
+    if(!entry.name){noNameCount++;return;}
+    if(category==="character")characters.push(entry);else organizations.push(entry);});
+  if(!characters.length)
+    throw new Error("No character components found in that backup ("+
+      parsed.components.length+" component(s) total, "+organizations.length+
+      " organization(s), "+otherCount+" other). Nothing to import.");
+  var registryNames=[],seenRegistry={};
+  (Array.isArray(parsed.universes)?parsed.universes:[]).forEach(function(u){
+    var name=String((u&&typeof u==="object")?(u.name||""):u).trim();
+    var key=forgeNormKey(name);
+    if(name&&!seenRegistry[key]){seenRegistry[key]=true;registryNames.push(name);}});
+  /* Mapping rows: every distinct tracker.universe among characters (plus
+     organization-only universes, shown when org import is on). */
+  var rowByKey={},rows=[];
+  function rowFor(entry,isOrg){
+    var key=forgeNormKey(entry.universeName);
+    if(!rowByKey[key]){
+      rowByKey[key]={key:key,name:entry.universeName,charTotal:0,orgTotal:0};
+      rows.push(rowByKey[key]);}
+    if(isOrg)rowByKey[key].orgTotal++;else rowByKey[key].charTotal++;}
+  characters.forEach(function(e){rowFor(e,false);});
+  organizations.forEach(function(e){rowFor(e,true);});
+  rows.sort(function(a,b){
+    if(!a.name&&b.name)return 1;if(a.name&&!b.name)return -1;
+    return (b.charTotal+b.orgTotal)-(a.charTotal+a.orgTotal)||a.name.localeCompare(b.name);});
+  var mapping={};
+  rows.forEach(function(r){mapping[r.key]=forgeDefaultMapping(r.name);});
+  return {stage:"preview",error:"",applying:false,
+    fileName:fileName||"Forge backup",fileSize:(fileSize==null?null:fileSize),
+    version:(parsed._version==null?null:parsed._version),
+    exportedAt:parsed._exportedAt||null,
+    characters:characters,organizations:organizations,otherCount:otherCount,
+    noNameCount:noNameCount,registryNames:registryNames,rows:rows,mapping:mapping,
+    options:{includeTemplates:true,fillBase:true,importOrgs:false,includeRegistry:false}};}
+function forgeTargetFor(entry){
+  var f=state.forge;
+  var choice=f.mapping[forgeNormKey(entry.universeName)]||"unassigned";
+  if(choice==="skip")return {kind:"skip",key:"skip",label:"Skipped"};
+  if(choice==="create")return {kind:"create",key:"create:"+forgeNormKey(entry.universeName),
+    label:entry.universeName,createName:entry.universeName};
+  if(choice.indexOf("existing:")===0){
+    var u=universeById(choice.slice("existing:".length));
+    if(u)return {kind:"existing",key:u.id,label:u.name,universeId:u.id};
+    return {kind:"unassigned",key:"__none__",label:"Unassigned"};}
+  return {kind:"unassigned",key:"__none__",label:"Unassigned"};}
+/* Classify every entry against the current catalogue + the current mapping
+   and options. Pure read — the preview renders from this, and Apply
+   re-runs it so what applies is exactly what was previewed. */
+function computeForgePreview(){
+  var f=state.forge,opts=f.options;
+  var p={options:opts,newChars:[],existingChars:[],skippedChars:0,
+    templateExcluded:0,duplicatesInBackup:0,reservedSkipped:[],
+    baseFills:0,aliasFills:0,filledExistingIds:{},
+    appearanceCount:0,appearanceTruncated:0,p1New:0,templateCount:0,
+    clones:[],usedCreates:{},validationErrors:[],
+    newOrgs:[],existingOrgs:0,skippedOrgs:0,orgDuplicates:0,
+    registryCreates:[],registryAlready:0,registrySkipped:[],
+    rowCounts:{},nothingToApply:false};
+  var included=f.characters.filter(function(e){
+    if(e.isTemplate)p.templateCount++;
+    if(e.isTemplate&&!opts.includeTemplates){p.templateExcluded++;return false;}
+    return true;});
+  p.includedCount=included.length;
+  f.rows.forEach(function(r){p.rowCounts[r.key]={chars:0,templatesExcluded:0,orgs:0};});
+  f.characters.forEach(function(e){
+    var rc=p.rowCounts[forgeNormKey(e.universeName)];if(!rc)return;
+    if(e.isTemplate&&!opts.includeTemplates)rc.templatesExcluded++;else rc.chars++;});
+  if(opts.importOrgs)f.organizations.forEach(function(e){
+    var rc=p.rowCounts[forgeNormKey(e.universeName)];if(rc)rc.orgs++;});
+  var galleryIndex={},fillState={};
+  cat().characters.forEach(function(c){
+    var key=forgeNormKey(c.name)+"|"+(c.universeId||"__none__");
+    if(!galleryIndex[key])galleryIndex[key]=c;
+    fillState[c.id]={alias:c.alias||"",base:c.baseDescription||""};});
+  var planned={},seenKeys={},cloneGroups={};
+  included.forEach(function(e){
+    if(e.appearance)p.appearanceCount++;
+    if(e.appearanceTruncated)p.appearanceTruncated++;
+    var target=forgeTargetFor(e);
+    if(target.kind==="skip"){p.skippedChars++;return;}
+    if(characterNameError(e.name)){p.reservedSkipped.push(e);return;}
+    var nameKey=forgeNormKey(e.name);
+    if(!cloneGroups[nameKey])cloneGroups[nameKey]={name:e.name,targets:{},count:0};
+    cloneGroups[nameKey].targets[target.key]=target.label;
+    cloneGroups[nameKey].count++;
+    if(target.kind==="create")p.usedCreates[target.key]=target.createName;
+    var key=nameKey+"|"+target.key;
+    var existing=galleryIndex[key];
+    /* A second backup entry for the same name+universe is a duplicate to
+       merge (it may still fill blank fields), whether the first entry
+       matched an existing character or will create a new one. */
+    if(seenKeys[key]){
+      p.duplicatesInBackup++;
+      if(existing){
+        var dfs=fillState[existing.id];
+        if(e.alias&&!dfs.alias){dfs.alias=e.alias;p.aliasFills++;p.filledExistingIds[existing.id]=true;}
+        if(opts.fillBase&&e.appearance&&!dfs.base){
+          dfs.base=e.appearance;p.baseFills++;p.filledExistingIds[existing.id]=true;}
+      }else{
+        var pf=planned[key];
+        if(e.alias&&!pf.alias){pf.alias=e.alias;p.aliasFills++;}
+        if(opts.fillBase&&e.appearance&&!pf.base){pf.base=e.appearance;p.baseFills++;}}
+      return;}
+    seenKeys[key]=true;
+    if(existing){
+      p.existingChars.push({entry:e,target:target,existing:existing});
+      var fs=fillState[existing.id];
+      if(e.alias&&!fs.alias){fs.alias=e.alias;p.aliasFills++;p.filledExistingIds[existing.id]=true;}
+      if(opts.fillBase&&e.appearance&&!fs.base){
+        fs.base=e.appearance;p.baseFills++;p.filledExistingIds[existing.id]=true;}
+      return;}
+    planned[key]={alias:e.alias,base:opts.fillBase?e.appearance:""};
+    p.newChars.push({entry:e,target:target});
+    if(e.priority==="High")p.p1New++;});
+  Object.keys(cloneGroups).forEach(function(k){
+    var g=cloneGroups[k],labels=Object.keys(g.targets).map(function(t){return g.targets[t];});
+    if(labels.length>1)p.clones.push({name:g.name,universes:labels.sort(),count:g.count});});
+  p.clones.sort(function(a,b){return a.name.localeCompare(b.name);});
+  if(opts.importOrgs){
+    var ensembleIndex={},plannedOrgs={};
+    cat().ensembles.forEach(function(en){
+      var key=forgeNormKey(en.name)+"|"+(en.universeId||"__none__");
+      if(!ensembleIndex[key])ensembleIndex[key]=en;});
+    f.organizations.forEach(function(e){
+      var target=forgeTargetFor(e);
+      if(target.kind==="skip"){p.skippedOrgs++;return;}
+      if(target.kind==="create")p.usedCreates[target.key]=target.createName;
+      var key=forgeNormKey(e.name)+"|"+target.key;
+      if(plannedOrgs[key]){p.orgDuplicates++;return;}
+      plannedOrgs[key]=true;
+      if(ensembleIndex[key]){p.existingOrgs++;return;}
+      p.newOrgs.push({entry:e,target:target});});}
+  Object.keys(p.usedCreates).forEach(function(k){
+    var problem=universeNameError(p.usedCreates[k],null);
+    if(problem)p.validationErrors.push("Universe “"+p.usedCreates[k]+"” cannot be created: "+
+      problem.replace(/^✕\s*/,"")+" Remap it above.");});
+  if(opts.includeRegistry){
+    f.registryNames.forEach(function(name){
+      var key=forgeNormKey(name);
+      if(forgeGalleryUniverseFor(name)){p.registryAlready++;return;}
+      if(p.usedCreates["create:"+key])return; /* already being created via mapping */
+      var choice=f.mapping[key];
+      if(choice&&choice!=="create"){p.registrySkipped.push(name);return;}
+      var problem=universeNameError(name,null);
+      if(problem){p.registrySkipped.push(name);return;}
+      p.registryCreates.push(name);});}
+  p.filledExistingCount=Object.keys(p.filledExistingIds).length;
+  p.nothingToApply=!p.newChars.length&&!p.baseFills&&!p.aliasFills&&
+    !p.newOrgs.length&&!p.registryCreates.length;
+  return p;}
+function forgeStatHtml(n,label){
+  return '<div class="forge-stat"><span class="n">'+n+'</span>'+esc(label)+'</div>';}
+function forgeMappingOptionsHtml(row){
+  var f=state.forge,choice=f.mapping[row.key];
+  var h="";
+  cat().universes.slice().sort(function(a,b){return a.name.localeCompare(b.name);})
+    .forEach(function(u){
+      var v="existing:"+u.id;
+      h+='<option value="'+esc(v)+'"'+(choice===v?" selected":"")+'>'+
+        esc(u.name)+' (existing universe)</option>';});
+  if(row.name){
+    var exact=cat().universes.some(function(u){return forgeNormKey(u.name)===row.key;});
+    if(!exact)h+='<option value="create"'+(choice==="create"?" selected":"")+'>'+
+      'Create new universe “'+esc(row.name)+'”</option>';}
+  h+='<option value="unassigned"'+(choice==="unassigned"?" selected":"")+'>Unassigned (no universe)</option>';
+  h+='<option value="skip"'+(choice==="skip"?" selected":"")+'>Skip — do not import these</option>';
+  return h;}
+function forgePreviewHtml(p){
+  var f=state.forge,opts=f.options;
+  var h=modalHead("Import from AnansiForge — preview");
+  h+='<p class="muted" style="margin-top:0"><strong>'+esc(f.fileName)+'</strong>'+
+    (f.fileSize!=null?" · "+esc(fmtBytes(f.fileSize)):"")+
+    (f.version!=null?" · backup v"+esc(f.version):"")+
+    (f.exportedAt?" · exported "+esc(fmtTime(f.exportedAt)):"")+
+    '. <strong>Nothing has been applied yet.</strong> Review the mapping and counts, then Apply.</p>';
+  if(f.version!=null&&Number(f.version)!==3)
+    h+='<div class="forge-warn"><strong>⚠ Backup version '+esc(f.version)+'</strong> — '+
+      'this importer was built against v3. The shape looks usable, so you can proceed, '+
+      'but check the preview counts carefully.</div>';
+  if(f.error)h+='<div class="forge-error" role="alert"><strong>✕ '+esc(f.error)+'</strong></div>';
+  h+='<div class="forge-stats">'+
+    forgeStatHtml(f.characters.length,"character(s) found in Forge")+
+    forgeStatHtml(p.newChars.length,"new character(s) to create")+
+    forgeStatHtml(p.existingChars.length,"already in the Gallery")+
+    forgeStatHtml(p.appearanceCount,"with an Appearance section")+
+    forgeStatHtml(p.clones.length,"per-universe clone name(s)")+
+    forgeStatHtml(p.skippedChars,"skipped by mapping")+
+    '</div>';
+  var notes=[];
+  if(p.templateExcluded)notes.push(p.templateExcluded+" template-flagged character(s) excluded by the option below.");
+  if(p.duplicatesInBackup)notes.push(p.duplicatesInBackup+" duplicate entr"+(p.duplicatesInBackup===1?"y":"ies")+
+    " in the backup (same name + universe) will merge into one character, filling blank fields.");
+  if(f.noNameCount)notes.push(f.noNameCount+" component(s) had no name and were ignored.");
+  if(f.otherCount)notes.push(f.otherCount+" non-character component(s) (scenarios, bios, …) are not imported.");
+  if(p.appearanceTruncated)notes.push(p.appearanceTruncated+" Appearance section(s) longer than "+
+    FORGE_BASE_CAP+" characters will be trimmed to fit Base Description.");
+  if(notes.length)h+='<ul class="muted small-text" style="margin:0 0 6px;padding-left:20px">'+
+    notes.map(function(n){return "<li>"+esc(n)+"</li>";}).join("")+"</ul>";
+  if(p.reservedSkipped.length)
+    h+='<div class="forge-warn"><strong>⚠ '+p.reservedSkipped.length+' character(s) will be skipped</strong> '+
+      'because the name is reserved for the library’s own folders: '+
+      esc(p.reservedSkipped.map(function(e){return e.name;}).join(", "))+'.</div>';
+  /* universe mapping */
+  h+='<div class="forge-section"><h3>Universe mapping</h3>'+
+    '<p class="muted small-text" style="margin-top:0">Each Forge <code>tracker.universe</code> value, '+
+    'and where its characters land. Defaults match existing universes by name '+
+    '(<code>DC</code> → DC Comics, <code>OC</code> → Original Content when those exist; blank → Unassigned).</p>';
+  f.rows.forEach(function(row){
+    if(!row.charTotal&&!(opts.importOrgs&&row.orgTotal))return;
+    var rc=p.rowCounts[row.key]||{chars:0,templatesExcluded:0,orgs:0};
+    h+='<div class="forge-map-row"><div><strong>'+
+      (row.name?esc(row.name):"(blank in Forge)")+'</strong>'+
+      '<div class="muted small-text">'+rc.chars+' character(s)'+
+      (rc.templatesExcluded?" · "+rc.templatesExcluded+" template-flagged excluded":"")+
+      (opts.importOrgs&&rc.orgs?" · "+rc.orgs+" organization(s)":"")+
+      '</div></div>'+
+      '<select class="forge-map-select" id="forge-map-'+esc((row.key||"blank").replace(/ /g,"-"))+
+      '" data-forge-key="'+esc(row.key)+'" aria-label="Map Forge universe '+
+      esc(row.name||"(blank)")+' to">'+forgeMappingOptionsHtml(row)+'</select></div>';});
+  h+='</div>';
+  /* options */
+  h+='<div class="forge-section"><h3>Options</h3>'+
+    '<div class="check-row"><input type="checkbox" id="forge-opt-templates"'+
+    (opts.includeTemplates?" checked":"")+'><label for="forge-opt-templates">'+
+    'Include template-flagged characters <span class="faint">('+p.templateCount+' of '+
+    f.characters.length+' character(s) carry the template flag in Forge — excluding them can gut the roster)</span></label></div>'+
+    '<div class="check-row"><input type="checkbox" id="forge-opt-base"'+
+    (opts.fillBase?" checked":"")+'><label for="forge-opt-base">'+
+    'Fill Base Description from the Appearance section <span class="faint">('+p.appearanceCount+
+    ' included character(s) have one; existing characters only get a blank Base Description filled, never overwritten)</span></label></div>'+
+    '<div class="check-row"><input type="checkbox" id="forge-opt-orgs"'+
+    (opts.importOrgs?" checked":"")+'><label for="forge-opt-orgs">'+
+    'Import organizations as Ensembles <span class="faint">('+f.organizations.length+
+    ' organization(s) in the backup; same universe mapping; no members are added)</span></label></div>'+
+    '<div class="check-row"><input type="checkbox" id="forge-opt-registry"'+
+    (opts.includeRegistry?" checked":"")+'><label for="forge-opt-registry">'+
+    'Also create registry universes with no characters <span class="faint">('+f.registryNames.length+
+    ' universe(s) in the Forge registry; by default only universes actually used are created)</span></label></div>'+
+    '<p class="muted small-text">Forge priority <code>P1</code> becomes <strong>▲ High</strong> priority '+
+    '('+p.p1New+' new character(s)); everyone else starts at Normal. Existing Gallery characters keep '+
+    'their universe and priority — only a blank alias / Base Description may be filled '+
+    '('+p.filledExistingCount+' existing character(s) would gain '+
+    (p.baseFills+p.aliasFills)+' field(s)). Names like “Eskel / Esau Kelly Kaminski” split into name + alias.</p></div>';
+  if(opts.importOrgs){
+    h+='<div class="forge-section"><h3>Organizations → Ensembles</h3><p class="muted small-text" style="margin-top:0">'+
+      p.newOrgs.length+' new ensemble(s) · '+p.existingOrgs+' already present · '+
+      p.skippedOrgs+' skipped by mapping'+
+      (p.orgDuplicates?" · "+p.orgDuplicates+" duplicate(s) in backup":"")+'.</p>';
+    if(p.newOrgs.length)h+='<div class="forge-scroll"><ul>'+
+      p.newOrgs.slice(0,20).map(function(x){
+        return "<li>👥 "+esc(x.entry.name)+' <span class="muted">— '+esc(x.target.label)+"</span></li>";}).join("")+
+      (p.newOrgs.length>20?"<li class=\"muted\">…and "+(p.newOrgs.length-20)+" more</li>":"")+
+      "</ul></div>";
+    h+='</div>';}
+  if(opts.includeRegistry){
+    h+='<div class="forge-section"><h3>Registry universes</h3><p class="muted small-text" style="margin-top:0">'+
+      (p.registryCreates.length
+        ?"Will create: "+esc(p.registryCreates.join(", "))+"."
+        :"No extra registry universes to create.")+
+      (p.registryAlready?" "+p.registryAlready+" already exist in the Gallery.":"")+
+      (p.registrySkipped.length?" Skipped (mapped elsewhere or unusable name): "+
+        esc(p.registrySkipped.join(", "))+".":"")+'</p></div>';}
+  if(p.clones.length){
+    h+='<div class="forge-section"><h3>Per-universe clones ('+p.clones.length+')</h3>'+
+      '<p class="muted small-text" style="margin-top:0">Same name in more than one mapped universe — '+
+      'each becomes its own Gallery character, matching how you would generate art for them.</p>'+
+      '<div class="forge-scroll"><ul>'+p.clones.map(function(c){
+        return "<li><strong>"+esc(c.name)+"</strong> <span class=\"muted\">— "+
+          esc(c.universes.join(", "))+" ("+c.count+" entries)</span></li>";}).join("")+
+      '</ul></div></div>';}
+  h+='<div class="forge-section"><h3>New characters (first '+Math.min(20,p.newChars.length)+
+    ' of '+p.newChars.length+')</h3>';
+  if(p.newChars.length){
+    h+='<div class="forge-scroll"><ul>'+p.newChars.slice(0,20).map(function(x){
+      var e=x.entry;
+      return "<li><strong>"+esc(e.name)+"</strong>"+
+        (e.alias?' <span class="muted">/ '+esc(e.alias)+"</span>":"")+
+        ' <span class="muted">— '+esc(x.target.label)+"</span>"+
+        (e.priority==="High"?' <span class="badge high">▲ High (P1)</span>':"")+
+        (opts.fillBase&&e.appearance?' <span class="badge">✓ Appearance → Base Description</span>':"")+
+        (e.isTemplate?' <span class="badge">template-flagged</span>':"")+"</li>";}).join("")+
+      (p.newChars.length>20?"<li class=\"muted\">…and "+(p.newChars.length-20)+" more</li>":"")+
+      '</ul></div>';
+  }else h+='<p class="muted">No new characters under the current mapping and options.</p>';
+  h+='</div>';
+  p.validationErrors.forEach(function(msg){
+    h+='<div class="forge-error" role="alert"><strong>✕ '+esc(msg)+'</strong></div>';});
+  var canApply=!p.validationErrors.length&&!p.nothingToApply&&!f.applying;
+  h+='<div class="btn-row" style="margin-top:20px">'+
+    '<button type="button" data-action="forge-apply"'+(canApply?"":" disabled")+'>'+
+    (f.applying?"Applying…":"Apply import")+'</button>'+
+    '<button type="button" class="ghost" data-action="close-modal">Cancel — import nothing</button>'+
+    (p.nothingToApply&&!p.validationErrors.length
+      ?'<span class="muted small-text" role="status">Nothing to apply — the Gallery already matches this backup under the current mapping.</span>':"")+
+    '</div>';
+  return h;}
+function renderForgePreview(focusId){
+  var back=$("modal-back"),scrollTop=back?back.scrollTop:0;
+  var box=$("modal-box");box.className="modal wide";
+  box.innerHTML=forgePreviewHtml(computeForgePreview());
+  back.classList.add("open");
+  back.scrollTop=scrollTop;
+  if(focusId){var el=$(focusId);if(el)el.focus();}
+  else{var title=box.querySelector("#modal-title");
+    if(title){title.setAttribute("tabindex","-1");
+      try{title.focus({preventScroll:true});}catch(e){title.focus();}}}
+}
+function forgePickHtml(){
+  var f=state.forge||{};
+  var h=modalHead("Import from AnansiForge");
+  h+='<p style="margin-top:0">Bring your Forge roster into the Gallery: every character component '+
+    'becomes a Gallery character with the five default categories, Forge universes map onto Gallery '+
+    'universes, <code>P1</code> becomes ▲ High priority, and each character’s Appearance section can '+
+    'seed its Base Description.</p>'+
+    '<p class="muted">One-way and preview-first: you review counts and the universe mapping before '+
+    'anything is applied, existing Gallery characters are never overwritten, and re-importing a newer '+
+    'backup later only adds what is new. Forge itself is untouched.</p>';
+  if(f.error)h+='<div class="forge-error" role="alert"><strong>✕ '+esc(f.error)+'</strong></div>';
+  h+='<div class="dropzone" id="forge-dropzone"><p>Drag &amp; drop an AnansiForge backup (.json) here, or</p>'+
+    '<button type="button" data-action="forge-pick">Pick Forge backup…</button></div>'+
+    '<p class="muted small-text">A slim backup parses fastest — a full backup with covers can run to '+
+    '~174 MB and take several seconds. Either works; only the roster is read.</p>';
+  return h;}
+function forgeImportDialog(){
+  if(!state.cat)return;
+  state.forge={stage:"pick",error:"",applying:false};
+  openModal(forgePickHtml(),true);}
+function handleForgeFile(file){
+  if(!file||!state.cat)return;
+  state.forge={stage:"parsing",error:"",applying:false,fileName:file.name,fileSize:file.size};
+  openModal(modalHead("Import from AnansiForge")+
+    '<p role="status"><strong>Parsing backup…</strong> '+esc(file.name)+
+    (file.size!=null?" ("+esc(fmtBytes(file.size))+")":"")+
+    '</p><p class="muted">A full backup with covers can take several seconds. '+
+    'Nothing in the Gallery changes until you review the preview and choose Apply.</p>',true);
+  /* Yield once so the parsing state paints before JSON.parse blocks. */
+  var yieldPaint=window.requestAnimationFrame
+    ?function(cb){requestAnimationFrame(function(){setTimeout(cb,30);});}
+    :function(cb){setTimeout(cb,30);};
+  yieldPaint(function(){
+    file.text().then(function(text){
+      var session;
+      try{session=parseForgeBackup(text,file.name,file.size);}
+      catch(err){
+        state.forge={stage:"pick",error:err.message||errText(err),applying:false};
+        openModal(forgePickHtml(),true);
+        return;}
+      state.forge=session;
+      renderForgePreview();
+    }).catch(function(err){
+      state.forge={stage:"pick",applying:false,
+        error:"Could not read that file: "+errText(err)};
+      openModal(forgePickHtml(),true);});
+  });}
+/* Apply the previewed import as one catalogue mutation + one save. Any
+   failure rolls the in-memory catalogue back to the pre-apply snapshot, so
+   a failed save never leaves a partial import behind. */
+function applyForgeImport(){
+  var f=state.forge;
+  if(!f||f.stage!=="preview"||f.applying)return Promise.resolve(null);
+  var p=computeForgePreview();
+  if(p.validationErrors.length||p.nothingToApply)return Promise.resolve(null);
+  f.applying=true;f.error="";
+  renderForgePreview();
+  var snapshot=JSON.parse(JSON.stringify(cat()));
+  var results={universesCreated:[],charactersCreated:0,existingMatched:0,
+    filledExisting:0,baseFills:0,aliasFills:0,skippedChars:p.skippedChars,
+    templateExcluded:p.templateExcluded,duplicatesInBackup:p.duplicatesInBackup,
+    reservedSkipped:p.reservedSkipped.length,orgsCreated:0,orgsExisting:p.existingOrgs,
+    orgsSkipped:p.skippedOrgs,registryCreated:0};
+  var createdUniverseIds={};
+  function ensureUniverse(name){
+    var u={id:uid(),name:name,sortOrder:cat().universes.length};
+    cat().universes.push(u);
+    createdUniverseIds["create:"+forgeNormKey(name)]=u.id;
+    results.universesCreated.push(name);
+    return u.id;}
+  function targetUniverseId(target){
+    if(target.kind==="existing")return target.universeId;
+    if(target.kind==="create"){
+      return createdUniverseIds[target.key]||ensureUniverse(target.createName);}
+    return null;}
+  try{
+    var index={},preExistingIds={};
+    cat().characters.forEach(function(c){
+      preExistingIds[c.id]=true;
+      var key=forgeNormKey(c.name)+"|"+(c.universeId||"__none__");
+      if(!index[key])index[key]=c;});
+    var filledIds={},seenApplyKeys={};
+    var included=f.characters.filter(function(e){
+      return f.options.includeTemplates||!e.isTemplate;});
+    included.forEach(function(e){
+      var target=forgeTargetFor(e);
+      if(target.kind==="skip"||characterNameError(e.name))return;
+      var universeId=targetUniverseId(target);
+      var key=forgeNormKey(e.name)+"|"+(universeId||"__none__");
+      var isDuplicate=!!seenApplyKeys[key];seenApplyKeys[key]=true;
+      var existing=index[key];
+      if(existing){
+        if(!isDuplicate&&preExistingIds[existing.id])results.existingMatched++;
+        var filled=false;
+        if(e.alias&&!(existing.alias||"").trim()){
+          existing.alias=e.alias;results.aliasFills++;filled=true;}
+        if(f.options.fillBase&&e.appearance&&!(existing.baseDescription||"").trim()){
+          existing.baseDescription=e.appearance;results.baseFills++;filled=true;}
+        if(filled){existing.updatedAt=nowIso();
+          if(preExistingIds[existing.id])filledIds[existing.id]=true;}
+        return;}
+      var ch={id:uid(),universeId:universeId,name:e.name,alias:e.alias,
+        baseDescription:f.options.fillBase?e.appearance:"",
+        knownGenerationIssues:false,generationIssueNotes:"",
+        priority:e.priority,coverAssetId:null,
+        sortOrder:cat().characters.length,updatedAt:nowIso()};
+      cat().characters.push(ch);
+      defaultCategoryDefsSorted().forEach(function(c,i){
+        cat().characterCategories.push({characterId:ch.id,categoryId:c.id,sortOrder:i});});
+      index[key]=ch;
+      results.charactersCreated++;});
+    results.filledExisting=Object.keys(filledIds).length;
+    if(f.options.importOrgs){
+      var ensembleIndex={};
+      cat().ensembles.forEach(function(en){
+        var key=forgeNormKey(en.name)+"|"+(en.universeId||"__none__");
+        if(!ensembleIndex[key])ensembleIndex[key]=en;});
+      f.organizations.forEach(function(e){
+        var target=forgeTargetFor(e);
+        if(target.kind==="skip")return;
+        var universeId=targetUniverseId(target);
+        var key=forgeNormKey(e.name)+"|"+(universeId||"__none__");
+        if(ensembleIndex[key])return;
+        var rec={id:uid(),name:e.name,universeId:universeId,description:"",
+          coverAssetId:null,sortOrder:cat().ensembles.length};
+        cat().ensembles.push(rec);
+        ensembleIndex[key]=rec;
+        results.orgsCreated++;});}
+    p.registryCreates.forEach(function(name){
+      ensureUniverse(name);results.registryCreated++;});
+  }catch(err){
+    state.cat=snapshot;f.applying=false;
+    f.error="Import failed before saving — nothing was changed: "+errText(err);
+    renderForgePreview();
+    return Promise.resolve(null);}
+  return saveCatalogue().then(function(){
+    f.applying=false;
+    state.forge=null;
+    state.view="roster";state.universeFilter="all";state.importResults=null;
+    renderAll();
+    var summary="<p><strong>✓ Forge roster imported</strong> (revision "+cat().revision+"): "+
+      results.charactersCreated+" character(s) created"+
+      (results.universesCreated.length?", "+results.universesCreated.length+
+        " universe(s) created ("+esc(results.universesCreated.join(", "))+")":"")+
+      (results.filledExisting?", blank fields filled on "+results.filledExisting+
+        " existing character(s)":"")+
+      (results.orgsCreated?", "+results.orgsCreated+" ensemble(s) created from organizations":"")+
+      ". Coverage now shows the full missing-category list.</p>";
+    showBanner("ok",summary);
+    openModal(modalHead("Forge roster imported")+
+      '<div class="forge-stats">'+
+      forgeStatHtml(results.charactersCreated,"character(s) created")+
+      forgeStatHtml(results.existingMatched,"already present (matched)")+
+      forgeStatHtml(results.filledExisting,"existing character(s) filled")+
+      forgeStatHtml(results.universesCreated.length,"universe(s) created")+
+      (f.options.importOrgs?forgeStatHtml(results.orgsCreated,"ensemble(s) created"):"")+
+      forgeStatHtml(results.skippedChars+results.templateExcluded+
+        results.reservedSkipped,"character(s) skipped")+
+      '</div>'+
+      '<ul class="muted small-text" style="padding-left:20px">'+
+      (results.universesCreated.length?"<li>New universes: "+esc(results.universesCreated.join(", "))+"</li>":"")+
+      "<li>Base Descriptions filled: "+results.baseFills+" · aliases filled: "+results.aliasFills+
+      " (existing records were never overwritten)</li>"+
+      (results.duplicatesInBackup?"<li>"+results.duplicatesInBackup+
+        " duplicate backup entr"+(results.duplicatesInBackup===1?"y":"ies")+" merged</li>":"")+
+      (results.templateExcluded?"<li>"+results.templateExcluded+
+        " template-flagged character(s) excluded</li>":"")+
+      (results.skippedChars?"<li>"+results.skippedChars+" character(s) skipped by universe mapping</li>":"")+
+      (f.options.importOrgs?"<li>Organizations: "+results.orgsCreated+" ensemble(s) created, "+
+        results.orgsExisting+" already present, "+results.orgsSkipped+" skipped</li>":"")+
+      "</ul>"+
+      '<p class="muted">Re-importing this same backup will report “nothing to apply” — '+
+      'import a newer backup any time to top up the roster.</p>'+
+      '<div class="btn-row"><button type="button" data-action="forge-results-coverage">▦ View Coverage</button>'+
+      '<button type="button" class="secondary" data-action="forge-open">Import another backup</button>'+
+      '<button type="button" class="ghost" data-action="close-modal">Close</button></div>',true);
+    return results;
+  }).catch(function(err){
+    state.cat=snapshot;
+    buildSearchIndex();
+    f.applying=false;
+    f.error="Import was NOT saved — the catalogue was rolled back, nothing was changed: "+errText(err);
+    renderAll();
+    renderForgePreview();
+    return null;});}
+
 /* ================= actions ================= */
 function createCharacterFromDialog(again){
   if(dialogUniverse.open||$("new-universe").value==="__new__"){
@@ -3561,7 +4206,13 @@ var actions={
   "do-assign":function(){doAssign();},
   "undo-assign":function(){undoAssign();},
   "export-catalogue":function(){exportCatalogue();},
-  "restore-catalogue":function(){$("file-restore").click();}
+  "restore-catalogue":function(){$("file-restore").click();},
+  "forge-open":function(){forgeImportDialog();},
+  "forge-pick":function(){$("file-forge").click();},
+  "forge-apply":function(){applyForgeImport();},
+  "forge-results-coverage":function(){
+    closeModal();state.coverage.universe="all";state.view="coverage";
+    state.importResults=null;renderAll();window.scrollTo(0,0);}
 };
 
 /* ================= wiring ================= */
@@ -3667,6 +4318,17 @@ document.addEventListener("change",function(ev){
   if(ev.target.id==="new-universe"){
     if(ev.target.value==="__new__")openDialogUniverse();
     else dialogUniverse.returnTo=ev.target.value;}
+  if(state.forge&&state.forge.stage==="preview"){
+    if(ev.target.classList&&ev.target.classList.contains("forge-map-select")){
+      state.forge.mapping[ev.target.getAttribute("data-forge-key")]=ev.target.value;
+      state.forge.error="";
+      renderForgePreview(ev.target.id);}
+    var forgeOpts={"forge-opt-templates":"includeTemplates","forge-opt-base":"fillBase",
+      "forge-opt-orgs":"importOrgs","forge-opt-registry":"includeRegistry"};
+    if(forgeOpts[ev.target.id]){
+      state.forge.options[forgeOpts[ev.target.id]]=!!ev.target.checked;
+      state.forge.error="";
+      renderForgePreview(ev.target.id);}}
 });
 document.addEventListener("keydown",function(ev){
   if(ev.key==="/"&&state.cat&&!ev.ctrlKey&&!ev.metaKey&&!ev.altKey&&
@@ -3709,6 +4371,9 @@ $("file-inbox").addEventListener("change",function(ev){
 $("file-restore").addEventListener("change",function(ev){
   if(ev.target.files&&ev.target.files[0])restoreCatalogue(ev.target.files[0]);
   ev.target.value="";});
+$("file-forge").addEventListener("change",function(ev){
+  if(ev.target.files&&ev.target.files[0])handleForgeFile(ev.target.files[0]);
+  ev.target.value="";});
 $("file-relink").addEventListener("change",function(ev){
   var file=ev.target.files&&ev.target.files[0];ev.target.value="";
   var a=assetById(state.relinkAssetId);
@@ -3722,19 +4387,22 @@ $("file-relink").addEventListener("change",function(ev){
 });
 /* drag & drop into the open category (delegated; dropzone re-renders) */
 document.addEventListener("dragover",function(ev){
-  var dz=ev.target.closest?ev.target.closest("#dropzone,#inbox-dropzone"):null;
+  var dz=ev.target.closest?ev.target.closest("#dropzone,#inbox-dropzone,#forge-dropzone"):null;
   if(dz){ev.preventDefault();dz.classList.add("drag");}
+  else if($("modal-back").classList.contains("open"))ev.preventDefault();
 });
 document.addEventListener("dragleave",function(ev){
-  var dz=ev.target.closest?ev.target.closest("#dropzone,#inbox-dropzone"):null;
+  var dz=ev.target.closest?ev.target.closest("#dropzone,#inbox-dropzone,#forge-dropzone"):null;
   if(dz)dz.classList.remove("drag");
 });
 document.addEventListener("drop",function(ev){
-  var dz=ev.target.closest?ev.target.closest("#dropzone,#inbox-dropzone"):null;
+  var dz=ev.target.closest?ev.target.closest("#dropzone,#inbox-dropzone,#forge-dropzone"):null;
   if(dz){ev.preventDefault();dz.classList.remove("drag");
     if(ev.dataTransfer&&ev.dataTransfer.files.length){
       if(dz.id==="inbox-dropzone")stageFiles(ev.dataTransfer.files);
+      else if(dz.id==="forge-dropzone")handleForgeFile(ev.dataTransfer.files[0]);
       else importFiles(ev.dataTransfer.files);}}
+  else if($("modal-back").classList.contains("open"))ev.preventDefault();
 });
 
 /* debug/testing handle (state inspection only) */
@@ -3757,7 +4425,12 @@ window.AnansiGallery={state:state,renderAll:renderAll,newCatalogue:newCatalogue,
   visibleCharacters:visibleCharacters,flaggedCharacters:flaggedCharacters,
   characterAssetCount:characterAssetCount,searchHtml:searchHtml,
   coverageHtml:coverageHtml,issuesHtml:issuesHtml,rosterHtml:rosterHtml,
-  copyText:copyText,actions:actions};
+  copyText:copyText,actions:actions,
+  parseForgeBackup:parseForgeBackup,extractAppearance:extractAppearance,
+  forgeSplitName:forgeSplitName,forgeNormKey:forgeNormKey,
+  computeForgePreview:computeForgePreview,applyForgeImport:applyForgeImport,
+  handleForgeFile:handleForgeFile,forgeImportDialog:forgeImportDialog,
+  forgePreviewHtml:forgePreviewHtml};
 
 window.addEventListener("resize",syncToolbarHeight);
 renderAll();
