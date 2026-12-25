@@ -186,6 +186,10 @@ main{padding:20px 22px 64px;min-width:0}
 .assign-actions{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-left:auto}
 .assign-undo-label{max-width:220px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .assign-controls{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+/* Collection-type toggle leads the controls row, immediately before the
+   search + destination picker it switches, so type and specific
+   destination are chosen side by side. */
+.assign-controls .dest-toggle{flex:none}
 .assign-field{margin:0;min-width:0}
 .assign-search{flex:1 1 170px}
 .assign-character{flex:1.4 1 210px}
@@ -231,6 +235,12 @@ main.main-inbox{padding-bottom:240px}
 .placement-row .grow{flex:1 1 180px;min-width:0}
 .badge.primary{border-color:var(--gold);color:var(--gold)}
 .dest-toggle{display:flex;gap:6px;flex-wrap:wrap}
+/* Add-placement: collection type directly above its destination picker,
+   kept as one tight group. */
+.placement-add{margin-top:12px}
+.placement-add>.field{margin-bottom:8px}
+.placement-add .grid2 .field,.placement-add #pl-ensemble .field,
+.placement-add #pl-project .field{margin-bottom:10px}
 .section-head{display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin:26px 0 4px}
 .section-head h2{margin:0;flex:1 1 200px}
 
@@ -1937,18 +1947,14 @@ function assignmentBarHtml(list){
     :(targets.length?targets.length+" item(s) selected.":"Nothing selected — tick items below.");
   var destPath=dest?dest.dirParts.join("/")+"/":"";
   var renameHint=dest?' title="Files are renamed to '+esc(dest.prefix)+'_NNN on assignment"':"";
-  /* Sticky dock (see .assign-bar): head row carries destination type +
-     count + Assign/Undo/Clear, controls wrap compactly beneath. Character
-     mode keeps its original ids/actions; ensemble/project modes swap the
-     character+category controls for a collection picker. */
+  /* Sticky dock (see .assign-bar): head row carries count +
+     Assign/Undo/Clear; the controls row beneath leads with the
+     collection-type toggle immediately before the search + destination
+     picker it switches, so type and specific destination sit together.
+     Character mode keeps its original ids/actions; ensemble/project modes
+     swap the character+category controls for a collection picker. */
   var h='<section class="panel assign-bar" aria-label="Assignment bar"'+renameHint+'>'+
     '<div class="assign-head"><h2>Assign</h2>'+
-    '<div class="dest-toggle" role="group" aria-label="Destination type">'+
-    [["character","👤 Character"],["ensemble","👥 Ensemble"],["project","🗂 Project"]].map(function(t){
-      return '<button type="button" class="tab'+(a.destType===t[0]?" active":"")+
-        '" data-action="assign-dest-type" data-id="'+t[0]+'" aria-pressed="'+(a.destType===t[0])+'">'+
-        t[1]+'</button>';}).join("")+
-    '</div>'+
     '<p class="assign-target muted small-text" role="status" id="assign-target-text">'+targetText+
     (state.inbox.statusMessage?' <span class="inline-ok">'+esc(state.inbox.statusMessage)+'</span>':"")+
     (destPath?' Destination: <code>'+esc(destPath)+'</code>':"")+'</p>'+
@@ -1963,7 +1969,14 @@ function assignmentBarHtml(list){
     '<button type="button" data-action="do-assign"'+(canAssign?"":" disabled")+'>'+
     (state.inbox.mode==="seq"?"Assign &amp; next":"Assign selected ("+targets.length+")")+'</button>'+
     '</div></div>'+
-    '<div class="assign-controls">';
+    '<div class="assign-controls">'+
+    '<span class="assign-cat-label" id="assign-dest-type-label">Collection type</span>'+
+    '<div class="dest-toggle" role="group" aria-labelledby="assign-dest-type-label">'+
+    [["character","👤 Character"],["ensemble","👥 Ensemble"],["project","🗂 Project"]].map(function(t){
+      return '<button type="button" class="tab small'+(a.destType===t[0]?" active":"")+
+        '" data-action="assign-dest-type" data-id="'+t[0]+'" aria-pressed="'+(a.destType===t[0])+'">'+
+        t[1]+'</button>';}).join("")+
+    '</div>';
   if(a.destType==="character"){
     h+='<div class="assign-field assign-search"><label class="visually-hidden" for="assign-char-search">Search characters by name or alias (↺ = recent)</label>'+
     '<input id="assign-char-search" type="search" placeholder="Search characters…" value="'+esc(a.search)+'"></div>'+
@@ -2313,7 +2326,7 @@ function placementsHtml(a){
     return '<option value="">— Choose '+kind+' —</option>'+list.map(function(r){
       var u=r.universeId?universeById(r.universeId):null;
       return '<option value="'+esc(r.id)+'">'+esc(r.name+(u?" — "+u.name:" — Unassigned"))+'</option>';}).join("");}
-  h+='<div class="field" style="margin-top:12px"><label for="pl-type">Add placement… <span class="faint">(reference only)</span></label>'+
+  h+='<div class="placement-add"><div class="field"><label for="pl-type">Add placement — collection type <span class="faint">(reference only)</span></label>'+
     '<select id="pl-type"><option value="character">👤 Character + category</option>'+
     '<option value="ensemble">👥 Ensemble</option><option value="project">🗂 Project</option></select></div>'+
     '<div id="pl-character"><div class="grid2">'+
@@ -2325,7 +2338,7 @@ function placementsHtml(a){
     '<div id="pl-project" hidden><div class="field"><label for="pl-project-id">Project</label>'+
     '<select id="pl-project-id">'+collOpts("project")+'</select></div></div>'+
     '<div class="btn-row"><button type="button" class="secondary small" data-action="placement-add">+ Add placement</button>'+
-    '<span class="muted small-text" id="placement-feedback" role="status"></span></div>';
+    '<span class="muted small-text" id="placement-feedback" role="status"></span></div></div>';
   return h;}
 function castHtml(a){
   var cast=castOf(a.id);
