@@ -5,877 +5,1365 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="color-scheme" content="dark">
 <link rel="icon" href="data:,">
-<title>AnansiGallery Storage Spike</title>
+<title>AnansiGallery</title>
 <style>
-  :root{
-    --bg:#14101d; --panel:#1e1830; --panel2:#261e3d; --line:#3d315f;
-    --ink:#f2ecdf; --muted:#c9bfe0; --faint:#9d8fc0;
-    --gold:#e3b341; --gold-ink:#241a05;
-    --pass:#7fd08c; --fail:#ff9d8a; --idle:#b7a8d8;
-    --warn-bg:#3a2a10; --warn-line:#e3b341;
-    --mono:ui-monospace,"Cascadia Mono",Consolas,"SF Mono",Menlo,monospace;
-    --sans:system-ui,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;
-  }
-  *{box-sizing:border-box}
-  body{
-    margin:0;background:var(--bg);color:var(--ink);font-family:var(--sans);
-    line-height:1.55;font-size:16px;
-    padding-bottom:max(env(safe-area-inset-bottom,0px),var(--bottom-padding,0px));
-  }
-  main{max-width:880px;margin:0 auto;padding:28px 20px 56px}
-  h1{font-size:1.9rem;line-height:1.15;margin:0 0 8px;letter-spacing:.01em}
-  h1 .accent{color:var(--gold)}
-  .lede{color:var(--muted);margin:0 0 20px;max-width:65ch}
-  code{font-family:var(--mono);font-size:.88em;background:var(--panel2);padding:.1em .35em;border-radius:4px;word-break:break-all}
-  .warning{
-    background:var(--warn-bg);border:2px solid var(--warn-line);border-radius:12px;
-    padding:16px 18px;margin:0 0 14px;
-  }
-  .warning strong{color:var(--gold)}
-  .warning p{margin:0 0 6px}
-  .warning p:last-child{margin-bottom:0}
-  .serve-note{
-    background:var(--panel);border:1px solid var(--line);border-radius:12px;
-    padding:14px 18px;margin:0 0 26px;color:var(--muted);
-  }
-  .serve-note p{margin:0}
-  h2{font-size:1.15rem;margin:30px 0 12px}
-  .steps{list-style:none;margin:0;padding:0;display:grid;gap:12px}
-  .step{
-    background:var(--panel);border:1px solid var(--line);border-radius:12px;
-    padding:16px 18px;display:grid;grid-template-columns:44px 1fr;gap:6px 14px;
-  }
-  .step-num{
-    grid-row:span 2;width:40px;height:40px;border-radius:50%;
-    border:2px solid var(--gold);color:var(--gold);
-    display:flex;align-items:center;justify-content:center;
-    font-weight:700;font-size:1.05rem;margin-top:2px;
-  }
-  .step-head{display:flex;flex-wrap:wrap;align-items:center;gap:10px}
-  .step-head h3{margin:0;font-size:1.05rem}
-  .step p{margin:4px 0 10px;color:var(--muted);max-width:62ch}
-  .badge{
-    display:inline-flex;align-items:center;gap:6px;
-    font-family:var(--mono);font-size:.78rem;font-weight:700;letter-spacing:.06em;
-    border:1.5px solid var(--idle);color:var(--idle);
-    border-radius:999px;padding:3px 10px;white-space:nowrap;
-  }
-  .badge.pass{border-color:var(--pass);color:var(--pass)}
-  .badge.fail{border-color:var(--fail);color:var(--fail)}
-  .badge.running{border-color:var(--gold);color:var(--gold)}
-  button{
-    font-family:var(--sans);font-size:.98rem;font-weight:600;
-    min-height:44px;padding:10px 18px;border-radius:9px;cursor:pointer;
-    border:1.5px solid var(--gold);background:var(--gold);color:var(--gold-ink);
-  }
-  button.secondary{background:transparent;color:var(--gold)}
-  button.danger{background:transparent;border-color:var(--fail);color:var(--fail)}
-  button:disabled{opacity:.38;cursor:not-allowed}
-  button:not(:disabled):hover{filter:brightness(1.1)}
-  button:focus-visible{outline:3px solid var(--ink);outline-offset:2px}
-  .btn-row{display:flex;flex-wrap:wrap;gap:10px;align-items:center}
-  .previews{display:grid;grid-template-columns:1fr 1fr;gap:16px;margin-top:14px}
-  @media (max-width:600px){.previews{grid-template-columns:1fr}}
-  figure{margin:0;background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:14px}
-  figcaption{color:var(--muted);font-size:.9rem;margin-top:10px}
-  .img-slot{
-    min-height:180px;display:flex;align-items:center;justify-content:center;
-    background:var(--bg);border:1px dashed var(--line);border-radius:8px;color:var(--faint);
-    text-align:center;padding:16px;font-size:.92rem;
-  }
-  .img-slot img{max-width:100%;height:auto;border-radius:6px;display:block}
-  .log-panel{background:#100c1a;border:1px solid var(--line);border-radius:12px;padding:14px 16px}
-  #log{
-    font-family:var(--mono);font-size:.83rem;line-height:1.6;
-    max-height:420px;overflow-y:auto;white-space:pre-wrap;word-break:break-word;
-  }
-  #log .t{color:var(--faint)}
-  #log .ok{color:var(--pass)}
-  #log .err{color:var(--fail)}
-  #log .info{color:var(--ink)}
-  .toolbar{display:flex;flex-wrap:wrap;gap:10px;margin:16px 0 0}
-  #confirm-box{
-    display:none;background:var(--warn-bg);border:2px solid var(--warn-line);
-    border-radius:12px;padding:16px 18px;margin-top:16px;
-  }
-  #confirm-box.show{display:block}
-  #confirm-box p{margin:0 0 12px}
-  #report-fallback{display:none;margin-top:14px}
-  #report-fallback.show{display:block}
-  #report-fallback textarea{
-    width:100%;min-height:180px;background:#100c1a;color:var(--ink);
-    border:1px solid var(--line);border-radius:8px;padding:10px;
-    font-family:var(--mono);font-size:.8rem;
-  }
-  .verdict{
-    margin-top:26px;background:var(--panel);border:1px solid var(--line);
-    border-radius:12px;padding:16px 18px;color:var(--muted);
-  }
-  .verdict p{margin:0}
-  .verdict strong{color:var(--ink)}
+:root{
+  --bg:#14101d; --panel:#1e1830; --panel2:#261e3d; --panel3:#2f2450;
+  --line:#3d315f; --line2:#55457f;
+  --ink:#f2ecdf; --muted:#c9bfe0; --faint:#a493c8;
+  --gold:#e3b341; --gold-ink:#241a05;
+  --ok:#8fd694; --bad:#ffb199; --warn:#ffd166;
+  --warn-bg:#3a2a10; --bad-bg:#3d1d16; --ok-bg:#17301c;
+  --mono:ui-monospace,"Cascadia Mono",Consolas,"SF Mono",Menlo,monospace;
+  --sans:system-ui,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;
+}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font-family:var(--sans);line-height:1.5;font-size:16px;
+  padding-bottom:max(env(safe-area-inset-bottom,0px),var(--bottom-padding,0px));}
+button{font-family:var(--sans);font-size:.95rem;font-weight:600;min-height:40px;padding:8px 16px;border-radius:9px;cursor:pointer;
+  border:1.5px solid var(--gold);background:var(--gold);color:var(--gold-ink);}
+button.secondary{background:transparent;color:var(--gold)}
+button.ghost{background:transparent;border-color:var(--line2);color:var(--muted)}
+button.danger{background:transparent;border-color:var(--bad);color:var(--bad)}
+button.small{min-height:36px;padding:5px 11px;font-size:.88rem}
+button:disabled{opacity:.38;cursor:not-allowed}
+button:not(:disabled):hover{filter:brightness(1.12)}
+button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-visible{outline:3px solid var(--ink);outline-offset:1px}
+input,select,textarea{background:#100c1a;color:var(--ink);border:1px solid var(--line2);border-radius:8px;
+  padding:9px 11px;font-family:var(--sans);font-size:.97rem;min-height:40px;width:100%}
+textarea{min-height:84px;resize:vertical;line-height:1.45}
+label{display:block;font-size:.86rem;font-weight:600;color:var(--muted);margin:0 0 5px}
+.field{margin:0 0 14px}
+code{font-family:var(--mono);font-size:.86em;background:var(--panel2);padding:.1em .35em;border-radius:4px;word-break:break-all}
+a{color:var(--gold)}
+h1{font-size:1.55rem;margin:0;line-height:1.2}
+h2{font-size:1.2rem;margin:0 0 10px}
+h3{font-size:1.02rem;margin:0 0 8px}
+.muted{color:var(--muted)} .faint{color:var(--faint)} .small-text{font-size:.88rem}
+
+/* toolbar */
+.toolbar{position:sticky;top:0;z-index:30;background:rgba(20,16,29,.97);border-bottom:1px solid var(--line);
+  padding:10px 18px;display:flex;flex-wrap:wrap;gap:10px;align-items:center}
+.toolbar .root-info{flex:1 1 260px;min-width:0}
+.toolbar .root-name{font-weight:700}
+#save-status{font-size:.86rem;color:var(--muted)}
+#save-status .ok{color:var(--ok)} #save-status .err{color:var(--bad);font-weight:700}
+.toolbar .actions{display:flex;flex-wrap:wrap;gap:8px}
+
+/* banners */
+#banners{padding:0 18px}
+.banner{border:2px solid var(--warn);background:var(--warn-bg);border-radius:12px;padding:14px 16px;margin:14px 0 0}
+.banner.bad{border-color:var(--bad);background:var(--bad-bg)}
+.banner.ok{border-color:var(--ok);background:var(--ok-bg)}
+.banner p{margin:0 0 8px}.banner p:last-child{margin-bottom:0}
+.banner .btn-row{margin-top:10px}
+.btn-row{display:flex;flex-wrap:wrap;gap:9px;align-items:center}
+
+/* layout */
+.layout{display:grid;grid-template-columns:250px 1fr;gap:0;align-items:start;max-width:1440px;margin:0 auto}
+.sidebar{padding:18px 14px;border-right:1px solid var(--line);position:sticky;top:64px;max-height:calc(100vh - 64px);overflow:auto}
+.sidebar h2{font-size:.92rem;letter-spacing:.04em;text-transform:uppercase;color:var(--faint)}
+.uni-item{display:flex;align-items:center;gap:6px;width:100%;text-align:left;background:transparent;border:1px solid transparent;
+  color:var(--ink);font-weight:500;padding:8px 10px;border-radius:9px;min-height:40px}
+.uni-item:hover{background:var(--panel)}
+.uni-item.active{background:var(--panel3);border-color:var(--line2)}
+.uni-item .grow{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.uni-item .count{color:var(--faint);font-size:.85rem}
+.uni-edit{background:transparent;border:none;color:var(--faint);min-height:36px;min-width:36px;padding:4px;font-size:.95rem}
+main{padding:20px 22px 64px;min-width:0}
+@media(max-width:820px){
+  .layout{grid-template-columns:1fr}
+  .sidebar{position:static;max-height:none;border-right:none;border-bottom:1px solid var(--line)}
+  main{padding:16px 14px 56px}
+}
+
+/* connect screen */
+.connect{max-width:720px;margin:36px auto;padding:0 18px 60px}
+.connect .card{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:24px}
+.connect h1{margin-bottom:10px}
+.connect p{color:var(--muted)}
+
+/* roster */
+.roster-head{display:flex;flex-wrap:wrap;gap:12px;align-items:center;margin-bottom:16px}
+.roster-head h1{flex:1 1 200px}
+.roster-tools{display:flex;flex-wrap:wrap;gap:9px;align-items:center}
+.roster-tools input[type=search]{width:220px}
+.roster-tools select{width:auto}
+.cards{display:grid;grid-template-columns:repeat(auto-fill,minmax(230px,1fr));gap:16px}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:14px;overflow:hidden;text-align:left;
+  padding:0;color:var(--ink);font-weight:400;width:100%}
+.card:hover{border-color:var(--line2);filter:none}
+.card .cover{aspect-ratio:4/3;background:#100c1a;display:flex;align-items:center;justify-content:center;color:var(--faint);
+  font-size:.9rem;text-align:center;padding:12px;overflow:hidden}
+.card .cover img{width:100%;height:100%;object-fit:cover;display:block}
+.card .body{padding:13px 15px 15px}
+.card .name{font-weight:700;font-size:1.05rem;line-height:1.3}
+.card .alias{color:var(--muted);font-size:.92rem}
+.chips{display:flex;flex-wrap:wrap;gap:6px;margin-top:10px}
+.chip{font-size:.8rem;border:1px solid var(--line2);border-radius:999px;padding:2px 9px;color:var(--muted);white-space:nowrap}
+.chip.empty{color:var(--faint);border-style:dashed}
+.badge{display:inline-flex;align-items:center;gap:5px;font-size:.8rem;font-weight:700;border:1.5px solid var(--line2);
+  border-radius:999px;padding:2px 10px;color:var(--muted);white-space:nowrap}
+.badge.high{border-color:var(--gold);color:var(--gold)}
+.badge.issue{border-color:var(--warn);color:var(--warn);background:var(--warn-bg)}
+.badge.fav{border-color:var(--gold);color:var(--gold)}
+.empty-state{background:var(--panel);border:1px dashed var(--line2);border-radius:14px;padding:28px;text-align:center;color:var(--muted)}
+.empty-state p{margin:0 0 14px}
+
+/* character detail */
+.detail-head{display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin-bottom:6px}
+.detail-head h1{flex:1 1 240px}
+.panel{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:18px;margin:16px 0}
+.panel h2{font-size:1.05rem}
+.grid2{display:grid;grid-template-columns:1fr 1fr;gap:0 18px}
+.grid3{display:grid;grid-template-columns:1fr 1fr 1fr;gap:0 18px}
+@media(max-width:720px){.grid2,.grid3{grid-template-columns:1fr}}
+.check-row{display:flex;gap:10px;align-items:flex-start;padding:8px 0}
+.check-row input[type=checkbox]{width:22px;height:22px;min-height:22px;flex:none;margin-top:2px;accent-color:var(--gold)}
+.check-row label{margin:0;font-size:.97rem;color:var(--ink)}
+.issue-note{border:1.5px solid var(--warn);background:var(--warn-bg);border-radius:10px;padding:11px 14px;margin:10px 0}
+.tabs{display:flex;flex-wrap:wrap;gap:8px;margin:18px 0 0}
+.tab{background:transparent;border:1.5px solid var(--line2);color:var(--muted)}
+.tab.active{background:var(--gold);border-color:var(--gold);color:var(--gold-ink)}
+.tab .n{font-weight:400;opacity:.85}
+.dropzone{border:2px dashed var(--line2);border-radius:14px;padding:20px;text-align:center;color:var(--muted);margin:14px 0;background:var(--panel)}
+.dropzone.drag{border-color:var(--gold);background:var(--panel3);color:var(--ink)}
+.dropzone p{margin:0 0 12px}
+.thumb-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(168px,1fr));gap:14px;margin-top:14px}
+.thumb{background:var(--panel);border:1px solid var(--line);border-radius:12px;overflow:hidden;padding:0;color:var(--ink);
+  font-weight:400;text-align:left;width:100%}
+.thumb:hover{border-color:var(--line2);filter:none}
+.thumb .imgbox{aspect-ratio:3/4;background:#100c1a;display:flex;align-items:center;justify-content:center;color:var(--faint);
+  font-size:.86rem;text-align:center;padding:10px;overflow:hidden}
+.thumb .imgbox img{width:100%;height:100%;object-fit:cover;display:block}
+.thumb .cap{padding:9px 11px;font-size:.87rem;line-height:1.35}
+.thumb .cap .t{font-weight:600;display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.import-results{border:1.5px solid var(--line2);background:var(--panel2);border-radius:12px;padding:15px 17px;margin:14px 0}
+.import-results ul{margin:6px 0;padding-left:20px}
+.import-results li{margin:4px 0}
+
+/* modals */
+.modal-back{position:fixed;inset:0;background:rgba(8,5,16,.78);z-index:60;display:none;align-items:flex-start;justify-content:center;
+  padding:22px 14px;overflow:auto}
+.modal-back.open{display:flex}
+.modal{background:var(--panel);border:1px solid var(--line2);border-radius:16px;max-width:560px;width:100%;padding:22px;margin:auto 0}
+.modal.wide{max-width:980px}
+.modal h2{margin-bottom:14px}
+.modal .close-row{display:flex;justify-content:space-between;align-items:flex-start;gap:12px}
+.asset-layout{display:grid;grid-template-columns:minmax(0,1.15fr) minmax(0,1fr);gap:20px}
+@media(max-width:760px){.asset-layout{grid-template-columns:1fr}}
+.asset-img{background:#100c1a;border:1px solid var(--line);border-radius:12px;min-height:280px;display:flex;
+  align-items:center;justify-content:center;color:var(--muted);text-align:center;padding:14px;overflow:hidden}
+.asset-img img{max-width:100%;max-height:70vh;display:block;border-radius:6px}
+.meta-table{width:100%;border-collapse:collapse;font-size:.9rem;margin:10px 0}
+.meta-table th{text-align:left;color:var(--faint);font-weight:600;padding:4px 10px 4px 0;vertical-align:top;white-space:nowrap}
+.meta-table td{padding:4px 0;word-break:break-word}
+.recipe-row{display:flex;flex-wrap:wrap;gap:8px;align-items:center;border:1px solid var(--line);border-radius:10px;padding:11px 13px;margin:0 0 9px}
+.recipe-row .grow{flex:1 1 200px;min-width:0}
+.danger-zone{border-top:1px solid var(--line);margin-top:18px;padding-top:16px}
+.danger-zone h3{color:var(--bad)}
+[hidden]{display:none !important}
 </style>
 </head>
 <body>
-<main>
-  <h1>AnansiGallery <span class="accent">Storage Spike</span></h1>
-  <p class="lede">A throwaway go/no-go test for the storage architecture in spec v1.1 §10: pick a folder,
-  write a sample image and the catalogue manifest into it, read them back, thumbnail, trash-and-restore,
-  save with a rotating backup — then reload the page and reconnect. Nothing here is the real app.</p>
 
-  <div class="warning" role="alert">
-    <p><strong>⚠ Pick a brand-new, empty test folder</strong> — for example, create
-    <code>AnansiGallerySpikeTest</code> somewhere and select that.</p>
-    <p>Do <strong>not</strong> pick a real artwork archive, Downloads, or any folder with files you care about.
-    This test writes files, moves one to a trash folder, and its Cleanup button deletes what it created.</p>
+<header class="toolbar">
+  <div class="root-info">
+    <div><span class="root-name" id="root-name">AnansiGallery</span> <span class="muted small-text" id="root-state"></span></div>
+    <div id="save-status" role="status">Not connected to a library folder yet.</div>
   </div>
+  <div class="actions" id="toolbar-actions"></div>
+</header>
 
-  <div class="serve-note">
-    <p><strong>Serve this page from <code>http://localhost</code> (or HTTPS) in Chrome or Edge.</strong>
-    The folder picker will not work from <code>file://</code>, and Firefox/Safari do not support it at all.
-    Step 1 checks this for you.</p>
-  </div>
+<div id="banners"></div>
+<div id="app"></div>
 
-  <h2>The eight steps</h2>
-  <ol class="steps">
-    <li class="step">
-      <div class="step-num">1</div>
-      <div class="step-head"><h3>Environment check</h3><span class="badge" id="badge-1">○ NOT RUN</span></div>
-      <div><p>Runs automatically on load: secure context, <code>showDirectoryPicker</code>, IndexedDB,
-      <code>createImageBitmap</code>, and <code>crypto.subtle</code>.</p></div>
-    </li>
-    <li class="step">
-      <div class="step-num">2</div>
-      <div class="step-head"><h3>Pick the test root</h3><span class="badge" id="badge-2">○ NOT RUN</span></div>
-      <div>
-        <p>Choose your empty test folder with read/write access. The folder handle is saved in IndexedDB
-        so step 8 can find it again after a reload.</p>
-        <div class="btn-row"><button id="btn-pick" disabled>Pick test folder…</button></div>
-      </div>
-    </li>
-    <li class="step">
-      <div class="step-num">3</div>
-      <div class="step-head"><h3>Write sample + manifest</h3><span class="badge" id="badge-3">○ NOT RUN</span></div>
-      <div>
-        <p>Generates a 1024×1280 sample portrait and writes it to
-        <code>DC Comics/Characters/Dinah Laurel Lance/Costume/Dinah-Laurel-Lance_Costume_001.webp</code>,
-        plus <code>.anansigallery/catalogue.json</code> (with the sample's SHA-256 and recipe #1),
-        and creates <code>.anansigallery/thumbs/</code> and <code>.anansigallery/trash/</code>.</p>
-        <div class="btn-row"><button id="btn-write" disabled>Write sample + manifest</button></div>
-      </div>
-    </li>
-    <li class="step">
-      <div class="step-num">4</div>
-      <div class="step-head"><h3>Read back &amp; verify hash</h3><span class="badge" id="badge-4">○ NOT RUN</span></div>
-      <div>
-        <p>Reads the manifest and image back from disk, recomputes the SHA-256, and checks it matches
-        the manifest. The original is displayed below.</p>
-        <div class="btn-row"><button id="btn-read" disabled>Read back + verify</button></div>
-      </div>
-    </li>
-    <li class="step">
-      <div class="step-num">5</div>
-      <div class="step-head"><h3>Generate thumbnail</h3><span class="badge" id="badge-5">○ NOT RUN</span></div>
-      <div>
-        <p>Decodes the sample, scales it to 512px wide, encodes WebP, writes
-        <code>.anansigallery/thumbs/spike-asset-001.webp</code>, reads it back, and displays it.</p>
-        <div class="btn-row"><button id="btn-thumb" disabled>Make thumbnail</button></div>
-      </div>
-    </li>
-    <li class="step">
-      <div class="step-num">6</div>
-      <div class="step-head"><h3>Trash round-trip</h3><span class="badge" id="badge-6">○ NOT RUN</span></div>
-      <div>
-        <p>Copies the sample into <code>.anansigallery/trash/</code>, deletes the original, verifies it is
-        gone, restores it from trash, removes the trash copy, and verifies the hash is unchanged.</p>
-        <div class="btn-row"><button id="btn-trash" disabled>Trash + restore</button></div>
-      </div>
-    </li>
-    <li class="step">
-      <div class="step-num">7</div>
-      <div class="step-head"><h3>Save again: revision check + backup</h3><span class="badge" id="badge-7">○ NOT RUN</span></div>
-      <div>
-        <p>Re-reads the on-disk manifest and refuses to save if its revision has moved (the multi-tab guard).
-        Copies the current manifest to <code>catalogue.bak1.json</code>, writes revision +1, and verifies
-        the backup holds the prior revision.</p>
-        <div class="btn-row"><button id="btn-save" disabled>Save manifest again</button></div>
-      </div>
-    </li>
-    <li class="step">
-      <div class="step-num">8</div>
-      <div class="step-head"><h3>Reload &amp; reconnect — the key result</h3><span class="badge" id="badge-8">○ NOT RUN</span></div>
-      <div>
-        <p>Reload the page. On load it retrieves the saved folder handle and checks permission: if access
-        is still granted it reads the manifest straight away; if the browser asks, a Reconnect button
-        appears here. Either way, the manifest coming back after reload is the pass.</p>
-        <div class="btn-row">
-          <button id="btn-reload" disabled>Reload page</button>
-          <button id="btn-reconnect" class="secondary" hidden>Reconnect folder</button>
-        </div>
-      </div>
-    </li>
-  </ol>
+<input type="file" id="file-import" accept="image/*" multiple hidden>
+<input type="file" id="file-relink" accept="image/*" hidden>
+<input type="file" id="file-restore" accept=".json,application/json" hidden>
 
-  <h2>Previews</h2>
-  <div class="previews">
-    <figure>
-      <div class="img-slot" id="slot-original">Original appears here after step 4.</div>
-      <figcaption id="cap-original">Original — read back from the test folder.</figcaption>
-    </figure>
-    <figure>
-      <div class="img-slot" id="slot-thumb">Thumbnail appears here after step 5.</div>
-      <figcaption id="cap-thumb">Thumbnail — 512px wide, from <code>.anansigallery/thumbs/</code>.</figcaption>
-    </figure>
-  </div>
-
-  <h2>Log</h2>
-  <div class="log-panel"><div id="log" aria-live="polite"></div></div>
-
-  <div class="toolbar">
-    <button id="btn-copy" class="secondary">Copy report</button>
-    <button id="btn-cleanup" class="danger" disabled>Cleanup test files…</button>
-  </div>
-  <div id="report-fallback">
-    <p>Clipboard was unavailable — select and copy the report manually:</p>
-    <textarea id="report-text" readonly></textarea>
-  </div>
-  <div id="confirm-box" role="alertdialog" aria-labelledby="confirm-title">
-    <p id="confirm-title"><strong>Delete the spike's files?</strong> This removes the sample image and the whole
-    <code>.anansigallery</code> folder (manifest, backups, thumbnails, trash) from the test root, and forgets
-    the saved folder handle. The empty <code>DC Comics/…</code> folders are left behind for you to delete by hand.</p>
-    <div class="btn-row">
-      <button id="btn-cleanup-yes" class="danger">Yes, delete test files</button>
-      <button id="btn-cleanup-no" class="secondary">Cancel</button>
-    </div>
-  </div>
-
-  <div class="verdict">
-    <p><strong>Reading the result:</strong> all eight steps PASS means the architecture holds — static page,
-    File System Access API, manifest in the root, handle in IndexedDB, one-click reconnect after reload.
-    Any FAIL is logged with its error message; use <strong>Copy report</strong> and paste the whole thing back
-    into the chat.</p>
-  </div>
-</main>
+<div class="modal-back" id="modal-back">
+  <div class="modal" id="modal-box" role="dialog" aria-modal="true" aria-labelledby="modal-title"></div>
+</div>
 
 <script>
 "use strict";
+/* ================= utilities ================= */
+function $(id){return document.getElementById(id);}
+function esc(s){return String(s==null?"":s).replace(/[&<>"']/g,function(c){
+  return {"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c];});}
+function uid(){if(window.crypto&&crypto.randomUUID)return crypto.randomUUID();
+  return "id-"+Date.now().toString(36)+"-"+Math.random().toString(36).slice(2,10);}
+function slugify(s){return String(s||"").toLowerCase().normalize("NFKD").replace(/[\u0300-\u036f]/g,"")
+  .replace(/[^a-z0-9]+/g,"-").replace(/^-+|-+$/g,"")||"item";}
+function nameSlug(s){return String(s||"").trim().replace(/\s+/g,"-").replace(/[\\/:*?"<>|]/g,"")||"Untitled";}
+function sanitizeFolder(s){var v=String(s||"").trim().replace(/[\\/:*?"<>|]/g,"-").replace(/\s+/g," ")
+  .replace(/[. ]+$/,"");return v||"Untitled";}
+function extOf(name){var m=/\.([A-Za-z0-9]+)$/.exec(name||"");return m?m[1].toLowerCase():"";}
+function fmtBytes(n){if(n==null)return "—";if(n<1024)return n+" B";
+  if(n<1048576)return (n/1024).toFixed(1)+" KB";return (n/1048576).toFixed(2)+" MB";}
+function fmtTime(iso){if(!iso)return "—";var d=new Date(iso);return isNaN(d)?iso:d.toLocaleString();}
+function nowIso(){return new Date().toISOString();}
+function errText(err){return (err&&err.name?err.name+": ":"")+((err&&err.message)||String(err));}
 
-/* ---------- constants ---------- */
-var SAMPLE_PATH = ["DC Comics", "Characters", "Dinah Laurel Lance", "Costume", "Dinah-Laurel-Lance_Costume_001.webp"];
-var META_DIR = ".anansigallery";
-var MANIFEST_NAME = "catalogue.json";
-var BACKUP_NAME = "catalogue.bak1.json";
-var THUMB_NAME = "spike-asset-001.webp";
-var ASSET_ID = "spike-asset-001";
+/* ================= state ================= */
+var META_DIR=".anansigallery", MANIFEST="catalogue.json", BACKUP="catalogue.bak1.json";
+var state={
+  root:null, cat:null, loadedRevision:null, connected:false, needsReconnect:false,
+  spikeWarning:false, stale:false, lastSaveAt:null, saveError:null,
+  universeFilter:"all", view:"roster", characterId:null, categoryId:null,
+  search:"", sort:"name", importResults:null, banner:null,
+  importPanel:{recipeId:"",prompt:"",hostedUrl:"",rename:true},
+  assetId:null, relinkAssetId:null
+};
+var thumbUrls={}; /* assetId -> object URL */
 
-/* ---------- state ---------- */
-var rootHandle = null;
-var manifest = null;          /* in-memory copy; manifest.revision is the expected on-disk revision */
-var stepStatus = {};          /* 1..8 -> "PASS" | "FAIL" | "NOT RUN" */
-var logLines = [];            /* plain-text lines for the report */
-for (var i = 1; i <= 8; i++) stepStatus[i] = "NOT RUN";
-
-/* ---------- dom helpers ---------- */
-function $(id) { return document.getElementById(id); }
-
-function log(msg, kind) {
-  var now = new Date();
-  var stamp = now.toTimeString().slice(0, 8);
-  logLines.push("[" + stamp + "] " + msg);
-  var line = document.createElement("div");
-  var t = document.createElement("span"); t.className = "t"; t.textContent = "[" + stamp + "] ";
-  var body = document.createElement("span"); body.className = kind || "info"; body.textContent = msg;
-  line.appendChild(t); line.appendChild(body);
-  var box = $("log");
-  box.appendChild(line);
-  box.scrollTop = box.scrollHeight;
-}
-
-function setBadge(step, status) {
-  stepStatus[step] = status;
-  var badge = $("badge-" + step);
-  badge.className = "badge" + (status === "PASS" ? " pass" : status === "FAIL" ? " fail" : status === "RUNNING" ? " running" : "");
-  badge.textContent = (status === "PASS" ? "✓ PASS" : status === "FAIL" ? "✕ FAIL" : status === "RUNNING" ? "… RUNNING" : "○ NOT RUN");
-}
-
-function failStep(step, err) {
-  var msg = (err && err.message) ? err.message : String(err);
-  var name = (err && err.name) ? err.name + ": " : "";
-  setBadge(step, "FAIL");
-  log("Step " + step + " FAIL — " + name + msg, "err");
-}
-
-function enable(id, on) { $(id).disabled = !on; }
-
-function enableAfterRoot() {
-  enable("btn-write", true);
-  enable("btn-reload", true);
-  enable("btn-cleanup", true);
-}
-function enableAfterManifest() {
-  enableAfterRoot();
-  enable("btn-read", true);
-  enable("btn-thumb", true);
-  enable("btn-trash", true);
-  enable("btn-save", true);
-}
-
-/* ---------- IndexedDB (handle persistence only) ---------- */
-function idbOpen() {
-  return new Promise(function (resolve, reject) {
-    var req = indexedDB.open("anansigallery-spike", 1);
-    req.onupgradeneeded = function () { req.result.createObjectStore("handles"); };
-    req.onsuccess = function () { resolve(req.result); };
-    req.onerror = function () { reject(req.error); };
-  });
-}
-function idbOp(mode, fn) {
-  return idbOpen().then(function (db) {
-    return new Promise(function (resolve, reject) {
-      var tx = db.transaction("handles", mode);
-      var req = fn(tx.objectStore("handles"));
-      req.onsuccess = function () { resolve(req.result); };
-      req.onerror = function () { reject(req.error); };
-      tx.oncomplete = function () { db.close(); };
-    });
-  });
-}
-function idbPutHandle(handle) { return idbOp("readwrite", function (s) { return s.put(handle, "root"); }); }
-function idbGetHandle() { return idbOp("readonly", function (s) { return s.get("root"); }); }
-function idbDeleteHandle() { return idbOp("readwrite", function (s) { return s.delete("root"); }); }
-
-/* ---------- filesystem helpers ---------- */
-function getDir(root, parts, create) {
-  var chain = Promise.resolve(root);
-  parts.forEach(function (part) {
-    chain = chain.then(function (dir) { return dir.getDirectoryHandle(part, { create: !!create }); });
-  });
-  return chain;
-}
-function getFileAt(root, parts, create) {
-  return getDir(root, parts.slice(0, -1), create).then(function (dir) {
-    return dir.getFileHandle(parts[parts.length - 1], { create: !!create });
-  });
-}
-function writeFileAt(root, parts, data) {
-  return getFileAt(root, parts, true).then(function (fh) {
-    return fh.createWritable().then(function (w) {
-      return w.write(data).then(function () { return w.close(); });
-    });
-  });
-}
-function readFileAt(root, parts) {
-  return getFileAt(root, parts, false).then(function (fh) { return fh.getFile(); });
-}
-function fileExists(root, parts) {
-  return getFileAt(root, parts, false).then(
-    function () { return true; },
-    function (err) { if (err && err.name === "NotFoundError") return false; throw err; }
-  );
-}
-function sha256Hex(blob) {
-  return blob.arrayBuffer().then(function (buf) {
-    return crypto.subtle.digest("SHA-256", buf);
-  }).then(function (digest) {
-    return Array.prototype.map.call(new Uint8Array(digest), function (b) {
-      return ("0" + b.toString(16)).slice(-2);
-    }).join("");
-  });
-}
-function readManifestFromDisk() {
-  return readFileAt(rootHandle, [META_DIR, MANIFEST_NAME]).then(function (file) {
-    return file.text();
-  }).then(function (text) { return JSON.parse(text); });
-}
-function showImage(slotId, capId, blob, caption) {
-  var slot = $(slotId);
-  slot.innerHTML = "";
-  var img = document.createElement("img");
-  img.alt = caption;
-  img.src = URL.createObjectURL(blob);
-  slot.appendChild(img);
-  $(capId).textContent = caption;
-}
-
-function hostKind() {
-  var h = location.hostname;
-  if (location.protocol === "file:") return "local file (file://)";
-  if (h === "localhost" || h === "127.0.0.1" || h === "::1") return "localhost";
-  if (location.protocol === "https:") return "HTTPS host";
-  return "other host";
-}
-
-/* ---------- step 1: environment ---------- */
-function stepEnvironment() {
-  setBadge(1, "RUNNING");
-  log("Served via protocol: " + location.protocol + " · host kind: " + hostKind());
-  log("User agent: " + navigator.userAgent);
-  var checks = [
-    ["window.isSecureContext", window.isSecureContext === true],
-    ["showDirectoryPicker present", typeof window.showDirectoryPicker === "function"],
-    ["IndexedDB present", "indexedDB" in window],
-    ["createImageBitmap present", typeof window.createImageBitmap === "function"],
-    ["crypto.subtle present", !!(window.crypto && crypto.subtle && crypto.subtle.digest)]
-  ];
-  var allOk = true;
-  checks.forEach(function (c) {
-    log((c[1] ? "  ✓ " : "  ✕ ") + c[0] + ": " + c[1], c[1] ? "ok" : "err");
-    if (!c[1]) allOk = false;
-  });
-  if (location.protocol === "file:") {
-    log("  ✕ Page loaded from file:// — the folder picker will not work. Serve from http://localhost.", "err");
-    allOk = false;
-  }
-  if (allOk) {
-    setBadge(1, "PASS");
-    log("Step 1 PASS — environment supports the File System Access API.", "ok");
-    enable("btn-pick", true);
-  } else {
-    setBadge(1, "FAIL");
-    log("Step 1 FAIL — missing capabilities above. Use Chrome/Edge served from http://localhost or HTTPS. Folder picking is disabled.", "err");
-  }
-  return allOk;
-}
-
-/* ---------- step 2: pick root ---------- */
-function stepPick() {
-  setBadge(2, "RUNNING");
-  window.showDirectoryPicker({ mode: "readwrite" }).then(function (handle) {
-    rootHandle = handle;
-    log("Picked folder: \"" + handle.name + "\"");
-    return idbPutHandle(handle).then(function () {
-      log("Directory handle saved to IndexedDB (db \"anansigallery-spike\", store \"handles\", key \"root\").");
-      return fileExists(rootHandle, [META_DIR, MANIFEST_NAME]);
-    }).then(function (exists) {
-      if (exists) {
-        log("Note: .anansigallery/catalogue.json already exists in this folder — a previous spike run (or a real archive!). Step 3 will overwrite it. If this is not a throwaway folder, stop and pick another.", "err");
-      } else {
-        log("No existing .anansigallery/catalogue.json — clean test folder.");
-      }
-      setBadge(2, "PASS");
-      log("Step 2 PASS — root picked and handle persisted.", "ok");
-      enableAfterRoot();
-    });
-  }).catch(function (err) {
-    if (err && err.name === "AbortError") {
-      setBadge(2, "NOT RUN");
-      log("Folder picker cancelled — step 2 not run.", "err");
-    } else {
-      failStep(2, err);
-    }
-  });
-}
-
-/* ---------- step 3: write sample + manifest ---------- */
-function makeSampleImage() {
-  var canvas = document.createElement("canvas");
-  canvas.width = 1024; canvas.height = 1280;
-  var ctx = canvas.getContext("2d");
-  var grad = ctx.createLinearGradient(0, 0, 1024, 1280);
-  grad.addColorStop(0, "#2b1b4d");
-  grad.addColorStop(0.55, "#5b2a86");
-  grad.addColorStop(1, "#c9862b");
-  ctx.fillStyle = grad;
-  ctx.fillRect(0, 0, 1024, 1280);
-  /* simple web motif */
-  ctx.strokeStyle = "rgba(227,179,65,0.55)";
-  ctx.lineWidth = 3;
-  var cx = 512, cy = 430;
-  for (var r = 90; r <= 360; r += 90) {
-    ctx.beginPath(); ctx.arc(cx, cy, r, 0, Math.PI * 2); ctx.stroke();
-  }
-  for (var a = 0; a < 12; a++) {
-    var ang = (a / 12) * Math.PI * 2;
-    ctx.beginPath();
-    ctx.moveTo(cx, cy);
-    ctx.lineTo(cx + Math.cos(ang) * 380, cy + Math.sin(ang) * 380);
-    ctx.stroke();
-  }
-  ctx.fillStyle = "#e3b341";
-  ctx.beginPath(); ctx.arc(cx, cy, 34, 0, Math.PI * 2); ctx.fill();
-  /* text */
-  ctx.textAlign = "center";
-  ctx.fillStyle = "#f7efdb";
-  ctx.font = "bold 72px system-ui, sans-serif";
-  ctx.fillText("AnansiGallery", 512, 920);
-  ctx.font = "48px system-ui, sans-serif";
-  ctx.fillText("Storage Spike Sample", 512, 995);
-  ctx.font = "40px system-ui, sans-serif";
-  ctx.fillStyle = "#e3b341";
-  ctx.fillText("Dinah Laurel Lance — Costume 001", 512, 1075);
-  return new Promise(function (resolve, reject) {
-    canvas.toBlob(function (blob) {
-      if (blob) resolve(blob); else reject(new Error("Canvas WebP encoding returned no blob."));
-    }, "image/webp", 0.92);
-  });
-}
-
-function stepWrite() {
-  setBadge(3, "RUNNING");
-  var imageBlob = null, hash = null;
-  makeSampleImage().then(function (blob) {
-    imageBlob = blob;
-    log("Sample image generated: 1024×1280, " + blob.size + " bytes, type " + (blob.type || "(unknown)"));
-    if (blob.type !== "image/webp") log("Warning: encoder fell back to " + blob.type + " instead of WebP.", "err");
-    return sha256Hex(blob);
-  }).then(function (h) {
-    hash = h;
-    log("SHA-256: " + hash);
-    return writeFileAt(rootHandle, SAMPLE_PATH, imageBlob);
-  }).then(function () {
-    log("Wrote " + SAMPLE_PATH.join("/"));
-    return getDir(rootHandle, [META_DIR, "thumbs"], true);
-  }).then(function () {
-    return getDir(rootHandle, [META_DIR, "trash"], true);
-  }).then(function () {
-    log("Created .anansigallery/thumbs/ and .anansigallery/trash/");
-    manifest = {
-      schemaVersion: 1,
-      revision: 1,
-      spike: true,
-      createdAt: new Date().toISOString(),
-      assets: [{
-        id: ASSET_ID,
-        title: "Dinah Laurel Lance — Costume 001",
-        localRelativePath: SAMPLE_PATH.join("/"),
-        originalFilename: "tensor-download-hash-soup.webp",
-        contentHash: hash,
-        recipeId: "recipe-001"
-      }],
-      recipes: [{
-        id: "recipe-001",
-        name: "Tensor comic — Krea-2 + MK Brutal Dark Comics",
-        platform: "Tensor",
-        baseModel: "Krea-2 - Turbo (KREA_2)",
-        lora: "MK Brutal Dark Comics DBX - krea2",
-        loraStrength: 0.8
-      }]
-    };
-    return writeFileAt(rootHandle, [META_DIR, MANIFEST_NAME], JSON.stringify(manifest, null, 2) + "\n");
-  }).then(function () {
-    log("Wrote .anansigallery/catalogue.json (schemaVersion 1, revision 1, 1 asset, 1 recipe).");
-    setBadge(3, "PASS");
-    log("Step 3 PASS — sample, manifest, thumbs/ and trash/ are on disk.", "ok");
-    enableAfterManifest();
-  }).catch(function (err) { failStep(3, err); });
-}
-
-/* ---------- step 4: read back ---------- */
-function stepRead() {
-  setBadge(4, "RUNNING");
-  var diskManifest = null;
-  readManifestFromDisk().then(function (m) {
-    diskManifest = m;
-    manifest = m;
-    log("Manifest read back: revision " + m.revision + ", " + m.assets.length + " asset(s), " + m.recipes.length + " recipe(s).");
-    var rel = m.assets[0].localRelativePath;
-    log("Reading asset file: " + rel);
-    return readFileAt(rootHandle, rel.split("/"));
-  }).then(function (file) {
-    log("Image read back: " + file.size + " bytes, type " + (file.type || "(unknown)"));
-    showImage("slot-original", "cap-original", file,
-      "Original read from disk — " + file.size + " bytes.");
-    return sha256Hex(file);
-  }).then(function (hash) {
-    log("Recomputed SHA-256: " + hash);
-    log("Manifest SHA-256:   " + diskManifest.assets[0].contentHash);
-    if (hash !== diskManifest.assets[0].contentHash) {
-      throw new Error("Hash mismatch — file on disk does not match the manifest.");
-    }
-    setBadge(4, "PASS");
-    log("Step 4 PASS — manifest and image round-tripped, hash verified.", "ok");
-  }).catch(function (err) { failStep(4, err); });
-}
-
-/* ---------- step 5: thumbnail ---------- */
-function stepThumb() {
-  setBadge(5, "RUNNING");
-  readFileAt(rootHandle, SAMPLE_PATH).then(function (file) {
-    return createImageBitmap(file);
-  }).then(function (bitmap) {
-    var w = 512;
-    var h = Math.round(bitmap.height * (w / bitmap.width));
-    log("Decoded original " + bitmap.width + "×" + bitmap.height + " → thumbnail " + w + "×" + h);
-    var canvas = document.createElement("canvas");
-    canvas.width = w; canvas.height = h;
-    canvas.getContext("2d").drawImage(bitmap, 0, 0, w, h);
-    if (bitmap.close) bitmap.close();
-    return new Promise(function (resolve, reject) {
-      canvas.toBlob(function (blob) {
-        if (blob) resolve(blob); else reject(new Error("Thumbnail WebP encoding returned no blob."));
-      }, "image/webp", 0.85);
-    });
-  }).then(function (blob) {
-    log("Thumbnail encoded: " + blob.size + " bytes, type " + (blob.type || "(unknown)"));
-    return writeFileAt(rootHandle, [META_DIR, "thumbs", THUMB_NAME], blob);
-  }).then(function () {
-    log("Wrote .anansigallery/thumbs/" + THUMB_NAME + " — reading it back…");
-    return readFileAt(rootHandle, [META_DIR, "thumbs", THUMB_NAME]);
-  }).then(function (file) {
-    log("Thumbnail read back: " + file.size + " bytes.");
-    showImage("slot-thumb", "cap-thumb", file,
-      "Thumbnail read from .anansigallery/thumbs/ — " + file.size + " bytes.");
-    setBadge(5, "PASS");
-    log("Step 5 PASS — thumbnail generated, written, and read back.", "ok");
-  }).catch(function (err) { failStep(5, err); });
-}
-
-/* ---------- step 6: trash round-trip ---------- */
-function stepTrash() {
-  setBadge(6, "RUNNING");
-  var filename = SAMPLE_PATH[SAMPLE_PATH.length - 1];
-  var parentParts = SAMPLE_PATH.slice(0, -1);
-  var expectedHash = manifest && manifest.assets[0] && manifest.assets[0].contentHash;
-  var bytes = null;
-  readFileAt(rootHandle, SAMPLE_PATH).then(function (file) {
-    return file.arrayBuffer();
-  }).then(function (buf) {
-    bytes = buf;
-    return writeFileAt(rootHandle, [META_DIR, "trash", filename], new Blob([bytes], { type: "image/webp" }));
-  }).then(function () {
-    log("Copied sample to .anansigallery/trash/" + filename);
-    return getDir(rootHandle, parentParts, false);
-  }).then(function (parent) {
-    return parent.removeEntry(filename);
-  }).then(function () {
-    log("Removed original from " + parentParts.join("/") + "/");
-    return fileExists(rootHandle, SAMPLE_PATH);
-  }).then(function (exists) {
-    if (exists) throw new Error("Original still exists after removal.");
-    log("Verified: original is gone.");
-    return readFileAt(rootHandle, [META_DIR, "trash", filename]);
-  }).then(function (trashFile) {
-    return trashFile.arrayBuffer();
-  }).then(function (buf) {
-    return writeFileAt(rootHandle, SAMPLE_PATH, new Blob([buf], { type: "image/webp" }));
-  }).then(function () {
-    log("Restored sample from trash to its original location.");
-    return getDir(rootHandle, [META_DIR, "trash"], false);
-  }).then(function (trashDir) {
-    return trashDir.removeEntry(filename);
-  }).then(function () {
-    log("Removed the trash copy.");
-    return readFileAt(rootHandle, SAMPLE_PATH);
-  }).then(function (file) {
-    return sha256Hex(file);
-  }).then(function (hash) {
-    log("Restored SHA-256: " + hash);
-    if (expectedHash && hash !== expectedHash) {
-      throw new Error("Hash changed across the trash round-trip. Expected " + expectedHash);
-    }
-    setBadge(6, "PASS");
-    log("Step 6 PASS — trash, verify-gone, restore, and hash all check out.", "ok");
-  }).catch(function (err) { failStep(6, err); });
-}
-
-/* ---------- step 7: save again with revision check + backup ---------- */
-function stepSave() {
-  setBadge(7, "RUNNING");
-  if (!manifest) { failStep(7, new Error("No manifest in memory — run step 3 or 4 first.")); return; }
-  var expected = manifest.revision;
-  var priorText = null;
-  readFileAt(rootHandle, [META_DIR, MANIFEST_NAME]).then(function (file) {
-    return file.text();
-  }).then(function (text) {
-    priorText = text;
-    var onDisk = JSON.parse(text);
-    log("On-disk revision: " + onDisk.revision + " · expected: " + expected);
-    if (onDisk.revision !== expected) {
-      throw new Error("Revision check refused the save: on-disk revision " + onDisk.revision +
-        " ≠ expected " + expected + " (another tab or process saved first). Nothing was written.");
-    }
-    return writeFileAt(rootHandle, [META_DIR, BACKUP_NAME], priorText);
-  }).then(function () {
-    log("Previous manifest copied to .anansigallery/" + BACKUP_NAME);
-    var next = JSON.parse(JSON.stringify(manifest));
-    next.revision = expected + 1;
-    next.updatedAt = new Date().toISOString();
-    return writeFileAt(rootHandle, [META_DIR, MANIFEST_NAME], JSON.stringify(next, null, 2) + "\n")
-      .then(function () { return next; });
-  }).then(function (next) {
-    manifest = next;
-    log("Wrote catalogue.json at revision " + next.revision + ". Verifying both files…");
-    return Promise.all([
-      readManifestFromDisk(),
-      readFileAt(rootHandle, [META_DIR, BACKUP_NAME]).then(function (f) { return f.text(); })
-        .then(function (t) { return JSON.parse(t); })
-    ]);
-  }).then(function (pair) {
-    var current = pair[0], backup = pair[1];
-    log("catalogue.json revision: " + current.revision + " · " + BACKUP_NAME + " revision: " + backup.revision);
-    if (current.revision !== expected + 1) throw new Error("New manifest revision is " + current.revision + ", expected " + (expected + 1) + ".");
-    if (backup.revision !== expected) throw new Error("Backup holds revision " + backup.revision + ", expected prior revision " + expected + ".");
-    setBadge(7, "PASS");
-    log("Step 7 PASS — revision guard, rotating backup, and re-save verified.", "ok");
-  }).catch(function (err) { failStep(7, err); });
-}
-
-/* ---------- step 8: reload persistence ---------- */
-function finishReconnect(source) {
-  return readManifestFromDisk().then(function (m) {
-    manifest = m;
-    log("Manifest read after " + source + ": revision " + m.revision + ", " + m.assets.length +
-      " asset(s), first asset \"" + (m.assets[0] ? m.assets[0].title : "(none)") + "\".");
-    setBadge(8, "PASS");
-    log("Step 8 PASS — folder handle survived reload and the catalogue came back. This is the key result.", "ok");
-    setBadge(2, "PASS");
-    enableAfterManifest();
-  });
-}
-
-function checkSavedHandle() {
-  if (!("indexedDB" in window)) return;
-  idbGetHandle().then(function (handle) {
-    if (!handle) {
-      log("No saved folder handle in IndexedDB yet — step 8 becomes testable after steps 2–3 and a reload.");
-      return;
-    }
-    rootHandle = handle;
-    log("Saved folder handle found in IndexedDB: \"" + handle.name + "\" — checking permission…");
-    if (typeof handle.queryPermission !== "function") {
-      log("queryPermission is not available on this handle.", "err");
-      return;
-    }
-    return handle.queryPermission({ mode: "readwrite" }).then(function (perm) {
-      log("queryPermission({mode:\"readwrite\"}) → \"" + perm + "\"");
-      if (perm === "granted") {
-        return fileExists(rootHandle, [META_DIR, MANIFEST_NAME]).then(function (exists) {
-          if (!exists) {
-            log("Permission granted, but no catalogue.json in this folder yet — run step 3, then reload to test step 8.");
-            setBadge(2, "PASS");
-            enableAfterRoot();
-            return;
-          }
-          return finishReconnect("reload (permission still granted)");
-        });
-      }
-      if (perm === "prompt") {
-        log("Browser wants a click to re-authorize — this is the normal reconnect state, not an error. Use the Reconnect button in step 8.");
-        $("btn-reconnect").hidden = false;
-        enable("btn-reload", true);
-        return;
-      }
-      setBadge(8, "FAIL");
-      log("Step 8 FAIL — permission state is \"" + perm + "\". Pick the folder again in step 2.", "err");
-    });
-  }).catch(function (err) {
-    log("Saved-handle check failed — " + (err && err.name ? err.name + ": " : "") + (err && err.message ? err.message : err), "err");
-  });
-}
-
-function stepReconnect() {
-  setBadge(8, "RUNNING");
-  if (!rootHandle || typeof rootHandle.requestPermission !== "function") {
-    failStep(8, new Error("No saved handle to reconnect."));
-    return;
-  }
-  rootHandle.requestPermission({ mode: "readwrite" }).then(function (perm) {
-    log("requestPermission({mode:\"readwrite\"}) → \"" + perm + "\"");
-    if (perm !== "granted") throw new Error("Re-authorization was not granted (state: \"" + perm + "\").");
-    $("btn-reconnect").hidden = true;
-    return finishReconnect("reconnect click");
-  }).catch(function (err) { failStep(8, err); });
-}
-
-/* ---------- copy report ---------- */
-function buildReport() {
-  var lines = [];
-  lines.push("AnansiGallery Storage Spike — report");
-  lines.push("Generated: " + new Date().toISOString());
-  lines.push("Protocol: " + location.protocol + " · host kind: " + hostKind());
-  lines.push("User agent: " + navigator.userAgent);
-  lines.push("");
-  var names = {
-    1: "Environment check", 2: "Pick test root", 3: "Write sample + manifest",
-    4: "Read back + verify hash", 5: "Generate thumbnail", 6: "Trash round-trip",
-    7: "Save again (revision + backup)", 8: "Reload + reconnect"
+/* ================= IndexedDB (handle only) ================= */
+function idbOp(mode,fn){return new Promise(function(resolve,reject){
+  var req=indexedDB.open("anansigallery",1);
+  req.onupgradeneeded=function(){req.result.createObjectStore("handles");};
+  req.onerror=function(){reject(req.error);};
+  req.onsuccess=function(){var db=req.result;
+    var tx=db.transaction("handles",mode);
+    var r=fn(tx.objectStore("handles"));
+    r.onsuccess=function(){resolve(r.result);};
+    r.onerror=function(){reject(r.error);};
+    tx.oncomplete=function(){db.close();};
   };
-  for (var s = 1; s <= 8; s++) lines.push("Step " + s + " " + names[s] + ": " + stepStatus[s]);
-  lines.push("");
-  lines.push("Log:");
-  lines = lines.concat(logLines);
-  return lines.join("\n");
-}
+});}
+function idbPut(h){return idbOp("readwrite",function(s){return s.put(h,"root");});}
+function idbGet(){return idbOp("readonly",function(s){return s.get("root");});}
 
-function copyReport() {
-  var report = buildReport();
-  function fallback() {
-    $("report-text").value = report;
-    $("report-fallback").className = "show";
-    $("report-text").focus();
-    $("report-text").select();
-    log("Clipboard unavailable — report shown below for manual copying.", "err");
-  }
-  if (navigator.clipboard && navigator.clipboard.writeText) {
-    navigator.clipboard.writeText(report).then(function () {
-      log("Report copied to clipboard (" + report.length + " characters).", "ok");
-    }).catch(fallback);
-  } else {
-    fallback();
-  }
-}
+/* ================= filesystem helpers (proven in spike) ================= */
+function getDir(root,parts,create){var chain=Promise.resolve(root);
+  parts.forEach(function(p){chain=chain.then(function(d){return d.getDirectoryHandle(p,{create:!!create});});});
+  return chain;}
+function getFileAt(root,parts,create){return getDir(root,parts.slice(0,-1),create).then(function(d){
+  return d.getFileHandle(parts[parts.length-1],{create:!!create});});}
+function writeFileAt(root,parts,data){return getFileAt(root,parts,true).then(function(fh){
+  return fh.createWritable().then(function(w){return w.write(data).then(function(){return w.close();});});});}
+function readFileAt(root,parts){return getFileAt(root,parts,false).then(function(fh){return fh.getFile();});}
+function existsAt(root,parts){return getFileAt(root,parts,false).then(function(){return true;},
+  function(e){if(e&&e.name==="NotFoundError")return false;throw e;});}
+function deleteAt(root,parts){return getDir(root,parts.slice(0,-1),false).then(function(d){
+  return d.removeEntry(parts[parts.length-1]);});}
+function sha256Hex(blob){return blob.arrayBuffer().then(function(buf){
+  return crypto.subtle.digest("SHA-256",buf);}).then(function(d){
+  return Array.prototype.map.call(new Uint8Array(d),function(b){return ("0"+b.toString(16)).slice(-2);}).join("");});}
+function pathParts(rel){return String(rel||"").split("/").filter(Boolean);}
 
-/* ---------- cleanup ---------- */
-function cleanup() {
-  $("confirm-box").className = "";
-  if (!rootHandle) { log("Cleanup: no folder handle — nothing to remove.", "err"); return; }
-  var filename = SAMPLE_PATH[SAMPLE_PATH.length - 1];
-  log("Cleanup starting…");
-  getDir(rootHandle, SAMPLE_PATH.slice(0, -1), false).then(function (parent) {
-    return parent.removeEntry(filename).then(
-      function () { log("Removed sample image " + SAMPLE_PATH.join("/")); },
-      function (err) {
-        if (err && err.name === "NotFoundError") log("Sample image already gone.");
-        else throw err;
-      });
-  }).catch(function (err) {
-    if (err && err.name === "NotFoundError") log("Sample folder already gone.");
-    else log("Cleanup warning (sample): " + (err.name || "") + " " + err.message, "err");
-  }).then(function () {
-    return rootHandle.removeEntry(META_DIR, { recursive: true }).then(
-      function () { log("Removed .anansigallery/ recursively (manifest, backup, thumbs, trash)."); },
-      function (err) {
-        if (err && err.name === "NotFoundError") log(".anansigallery/ already gone.");
-        else throw err;
-      });
-  }).then(function () {
-    return idbDeleteHandle();
-  }).then(function () {
-    log("Forgot the saved folder handle in IndexedDB.");
-    rootHandle = null;
-    manifest = null;
-    [2, 3, 4, 5, 6, 7, 8].forEach(function (s) { setBadge(s, "NOT RUN"); });
-    ["btn-write", "btn-read", "btn-thumb", "btn-trash", "btn-save", "btn-reload", "btn-cleanup"]
-      .forEach(function (id) { enable(id, false); });
-    $("btn-reconnect").hidden = true;
-    $("slot-original").textContent = "Original appears here after step 4.";
-    $("slot-thumb").textContent = "Thumbnail appears here after step 5.";
-    log("Cleanup done. Empty DC Comics/… folders remain in the test root — delete them by hand, or just delete the whole test folder.", "ok");
-  }).catch(function (err) {
-    log("Cleanup FAIL — " + (err && err.name ? err.name + ": " : "") + (err && err.message ? err.message : err), "err");
+/* ================= catalogue model ================= */
+function defaultCategoryDefs(){return [
+  {id:uid(),key:"costume",label:"Costume",folderName:"Costume",sortOrder:0,isDefault:true},
+  {id:uid(),key:"action",label:"Action",folderName:"Action",sortOrder:1,isDefault:true},
+  {id:uid(),key:"casual",label:"Casual",folderName:"Casual",sortOrder:2,isDefault:true},
+  {id:uid(),key:"dinner",label:"Dinner",folderName:"Dinner",sortOrder:3,isDefault:true},
+  {id:uid(),key:"beach-pool",label:"Beach/Pool",folderName:"Beach-Pool",sortOrder:4,isDefault:true}
+];}
+function defaultRecipe(){return {id:uid(),name:"Tensor comic — Krea-2 + MK Brutal Dark Comics",
+  platform:"Tensor",baseModel:"Krea-2 - Turbo (KREA_2)",lora:"MK Brutal Dark Comics DBX - krea2",
+  loraStrength:0.8,notes:""};}
+function newCatalogue(){var t=nowIso();return {schemaVersion:1,revision:0,createdAt:t,updatedAt:t,
+  universes:[],categoryDefs:defaultCategoryDefs(),characters:[],characterCategories:[],
+  recipes:[defaultRecipe()],assets:[],placements:[],assetCharacters:[]};}
+function validateCatalogue(c){
+  if(!c||typeof c!=="object")return "Not a JSON object.";
+  if(c.schemaVersion!==1)return "Unsupported schemaVersion: "+String(c.schemaVersion)+" (expected 1).";
+  var keys=["universes","categoryDefs","characters","characterCategories","recipes","assets","placements","assetCharacters"];
+  for(var i=0;i<keys.length;i++){if(!Array.isArray(c[keys[i]]))return "Missing or invalid array: "+keys[i];}
+  if(typeof c.revision!=="number")return "Missing numeric revision.";
+  return null;}
+function cat(){return state.cat;}
+function universeById(id){return cat().universes.filter(function(u){return u.id===id;})[0]||null;}
+function characterById(id){return cat().characters.filter(function(c){return c.id===id;})[0]||null;}
+function categoryById(id){return cat().categoryDefs.filter(function(c){return c.id===id;})[0]||null;}
+function recipeById(id){return cat().recipes.filter(function(r){return r.id===id;})[0]||null;}
+function assetById(id){return cat().assets.filter(function(a){return a.id===id;})[0]||null;}
+function assignedCategories(charId){
+  var ids=cat().characterCategories.filter(function(x){return x.characterId===charId;})
+    .sort(function(a,b){return (a.sortOrder||0)-(b.sortOrder||0);})
+    .map(function(x){return x.categoryId;});
+  return ids.map(categoryById).filter(Boolean);}
+function placementsFor(charId,catId){return cat().placements.filter(function(p){
+  return p.collectionType==="character"&&p.collectionId===charId&&p.categoryId===catId;});}
+function assetsIn(charId,catId){return placementsFor(charId,catId).map(function(p){return assetById(p.assetId);})
+  .filter(Boolean).sort(function(a,b){return String(a.importedAt).localeCompare(String(b.importedAt));});}
+function countIn(charId,catId){return placementsFor(charId,catId).length;}
+function coverAsset(ch){
+  if(ch.coverAssetId){var a=assetById(ch.coverAssetId);if(a)return a;}
+  var costume=cat().categoryDefs.filter(function(c){return c.key==="costume";})[0];
+  if(costume){var list=assetsIn(ch.id,costume.id);if(list.length)return list[0];}
+  return null;}
+function universeFolderName(ch){var u=ch.universeId?universeById(ch.universeId):null;
+  return u?sanitizeFolder(u.name):"_Unassigned";}
+
+/* ================= save / load ================= */
+function setSaveStatus(){
+  var el=$("save-status");
+  if(state.saveError){el.innerHTML='<span class="err">✕ Save failed:</span> '+esc(state.saveError);}
+  else if(state.cat&&state.lastSaveAt){el.innerHTML='<span class="ok">✓ Saved</span> '+esc(fmtTime(state.lastSaveAt))+
+    " · revision "+state.cat.revision;}
+  else if(state.cat){el.textContent="Catalogue loaded · revision "+state.cat.revision;}
+  else{el.textContent="Not connected to a library folder yet.";}
+  $("root-name").textContent=state.root?("Library: "+state.root.name):"AnansiGallery";
+  $("root-state").textContent=state.needsReconnect?"— folder awaiting re-authorization":
+    (state.connected?"— connected":"");
+}
+function showBanner(kind,html){state.banner={kind:kind,html:html};renderBanners();}
+function clearBanner(){state.banner=null;renderBanners();}
+function renderBanners(){
+  var box=$("banners");var out="";
+  if(state.stale){out+='<div class="banner bad" role="alert"><p><strong>⚠ This tab is out of date.</strong> '+
+    'The catalogue on disk changed since this tab loaded it (another tab or process saved first). '+
+    'Saving from here is refused so nothing is overwritten.</p>'+
+    '<div class="btn-row"><button type="button" data-action="reload-catalogue">Reload catalogue from disk</button></div></div>';}
+  if(state.spikeWarning){out+='<div class="banner" role="alert"><p><strong>⚠ This looks like the storage-spike test folder.</strong> '+
+    'Its <code>.anansigallery/catalogue.json</code> is marked <code>spike: true</code>, so it was <strong>not</strong> adopted as your library. '+
+    'Pick your real artwork root instead — or, if you truly want to start the library here, start fresh (the spike manifest is kept as a backup).</p>'+
+    '<div class="btn-row"><button type="button" data-action="pick-root">Pick a different folder…</button>'+
+    '<button type="button" class="secondary" data-action="spike-start-fresh">Start fresh catalogue here</button></div></div>';}
+  if(state.banner){out+='<div class="banner '+esc(state.banner.kind)+'" role="alert">'+state.banner.html+
+    '<div class="btn-row"><button type="button" class="ghost small" data-action="dismiss-banner">Dismiss</button></div></div>';}
+  box.innerHTML=out;
+}
+/* Save with rotating backup + stale-tab guard. Throws on failure (caller reports). */
+function saveCatalogue(){
+  if(!state.root||!state.cat)return Promise.reject(new Error("No library folder connected."));
+  var diskText=null;
+  return existsAt(state.root,[META_DIR,MANIFEST]).then(function(exists){
+    if(!exists)return null;
+    return readFileAt(state.root,[META_DIR,MANIFEST]).then(function(f){return f.text();});
+  }).then(function(text){
+    diskText=text;
+    if(text!=null){
+      var onDisk;try{onDisk=JSON.parse(text);}catch(e){throw new Error("On-disk catalogue.json is not valid JSON — refusing to overwrite it. Restore from catalogue.bak1.json or fix the file.");}
+      if(state.loadedRevision!=null&&onDisk.revision!==state.loadedRevision){
+        state.stale=true;renderBanners();
+        throw new Error("Stale tab: on-disk revision is "+onDisk.revision+", this tab loaded revision "+state.loadedRevision+". Reload the catalogue before saving.");
+      }
+    }
+    var backupStep=(text!=null)?writeFileAt(state.root,[META_DIR,BACKUP],text):Promise.resolve();
+    return backupStep.then(function(){
+      state.cat.revision=Math.max(state.cat.revision,state.loadedRevision||0)+1;
+      state.cat.updatedAt=nowIso();
+      return writeFileAt(state.root,[META_DIR,MANIFEST],JSON.stringify(state.cat,null,2)+"\n");
+    });
+  }).then(function(){
+    state.loadedRevision=state.cat.revision;
+    state.lastSaveAt=state.cat.updatedAt;state.saveError=null;state.stale=false;
+    setSaveStatus();renderBanners();
+  }).catch(function(err){
+    state.saveError=errText(err);setSaveStatus();throw err;
+  });
+}
+/* Mutate-then-save helper: runs fn(), saves, re-renders; visible error on failure. */
+function mutate(fn,after){
+  try{fn();}catch(err){showBanner("bad","<p><strong>✕ Could not apply change:</strong> "+esc(errText(err))+"</p>");return Promise.resolve();}
+  return saveCatalogue().then(function(){renderAll();if(after)after();}).catch(function(err){
+    showBanner("bad","<p><strong>✕ Change made in memory but NOT saved:</strong> "+esc(errText(err))+"</p>");renderAll();});
+}
+function loadCatalogueFromRoot(){
+  return existsAt(state.root,[META_DIR,MANIFEST]).then(function(exists){
+    if(!exists){
+      state.cat=newCatalogue();state.loadedRevision=null;state.spikeWarning=false;
+      return getDir(state.root,[META_DIR,"thumbs"],true).then(function(){
+        return getDir(state.root,[META_DIR,"trash"],true);}).then(function(){
+        return saveCatalogue();}).then(function(){
+        showBanner("ok","<p><strong>✓ New library created</strong> in <strong>"+esc(state.root.name)+"</strong> — "+
+          "catalogue at <code>.anansigallery/catalogue.json</code> with the five default categories and recipe #1 seeded. "+
+          "Create a universe to begin.</p>");});
+    }
+    return readFileAt(state.root,[META_DIR,MANIFEST]).then(function(f){return f.text();}).then(function(text){
+      var parsed;try{parsed=JSON.parse(text);}catch(e){
+        throw new Error("catalogue.json exists but is not valid JSON ("+errText(e)+"). Check .anansigallery/catalogue.bak1.json — nothing was overwritten.");}
+      if(parsed&&parsed.spike===true){state.spikeWarning=true;state.cat=null;state.loadedRevision=null;return;}
+      var problem=validateCatalogue(parsed);
+      if(problem)throw new Error("catalogue.json failed validation: "+problem+" Nothing was overwritten.");
+      state.cat=parsed;state.loadedRevision=parsed.revision;state.spikeWarning=false;
+      state.lastSaveAt=parsed.updatedAt||null;
+      return getDir(state.root,[META_DIR,"thumbs"],true).then(function(){
+        return getDir(state.root,[META_DIR,"trash"],true);});
+    });
+  });
+}
+function afterConnect(){
+  state.connected=true;state.needsReconnect=false;
+  if(state.cat&&state.cat.recipes.length&&!state.importPanel.recipeId)
+    state.importPanel.recipeId=state.cat.recipes[0].id;
+  setSaveStatus();renderAll();
+}
+function pickRoot(){
+  if(typeof window.showDirectoryPicker!=="function"){
+    showBanner("bad","<p><strong>✕ Folder picking is unavailable in this browser.</strong> AnansiGallery needs Chrome or Edge, served from HTTPS or <code>http://localhost</code> — not <code>file://</code>, Firefox, or Safari.</p>");
+    return;}
+  window.showDirectoryPicker({mode:"readwrite"}).then(function(handle){
+    state.root=handle;state.stale=false;clearBanner();
+    return idbPut(handle).catch(function(){/* handle persistence is best-effort */}).then(function(){
+      return loadCatalogueFromRoot();});
+  }).then(function(){afterConnect();}).catch(function(err){
+    if(err&&err.name==="AbortError")return;
+    showBanner("bad","<p><strong>✕ Could not open that folder:</strong> "+esc(errText(err))+"</p>");
+    setSaveStatus();renderAll();
+  });
+}
+function reconnect(){
+  if(!state.root||typeof state.root.requestPermission!=="function")return;
+  state.root.requestPermission({mode:"readwrite"}).then(function(perm){
+    if(perm!=="granted")throw new Error("Re-authorization was not granted (state: "+perm+").");
+    return loadCatalogueFromRoot();
+  }).then(function(){afterConnect();}).catch(function(err){
+    showBanner("bad","<p><strong>✕ Reconnect failed:</strong> "+esc(errText(err))+"</p>");renderAll();});
+}
+function tryAutoReconnect(){
+  if(!("indexedDB" in window))return;
+  idbGet().then(function(handle){
+    if(!handle){renderAll();return;}
+    state.root=handle;
+    if(typeof handle.queryPermission!=="function"){renderAll();return;}
+    return handle.queryPermission({mode:"readwrite"}).then(function(perm){
+      if(perm==="granted"){
+        return loadCatalogueFromRoot().then(function(){afterConnect();});
+      }
+      state.needsReconnect=true;setSaveStatus();renderAll();
+    });
+  }).catch(function(err){
+    showBanner("bad","<p><strong>✕ Saved folder could not be reopened:</strong> "+esc(errText(err))+" Pick the folder again.</p>");
+    renderAll();
   });
 }
 
-/* ---------- wiring ---------- */
-$("btn-pick").addEventListener("click", stepPick);
-$("btn-write").addEventListener("click", stepWrite);
-$("btn-read").addEventListener("click", stepRead);
-$("btn-thumb").addEventListener("click", stepThumb);
-$("btn-trash").addEventListener("click", stepTrash);
-$("btn-save").addEventListener("click", stepSave);
-$("btn-reload").addEventListener("click", function () {
-  log("Reloading page — watch step 8 on the way back in…");
-  location.reload();
-});
-$("btn-reconnect").addEventListener("click", stepReconnect);
-$("btn-copy").addEventListener("click", copyReport);
-$("btn-cleanup").addEventListener("click", function () { $("confirm-box").className = "show"; });
-$("btn-cleanup-no").addEventListener("click", function () { $("confirm-box").className = ""; });
-$("btn-cleanup-yes").addEventListener("click", cleanup);
-
-log("AnansiGallery Storage Spike loaded.");
-if (stepEnvironment()) {
-  checkSavedHandle();
+/* ================= rendering ================= */
+function renderToolbar(){
+  var a=$("toolbar-actions");
+  if(!state.cat){a.innerHTML="";return;}
+  a.innerHTML=
+    '<button type="button" class="ghost small" data-action="open-recipes">Recipes</button>'+
+    '<button type="button" class="ghost small" data-action="export-catalogue">Export backup</button>'+
+    '<button type="button" class="ghost small" data-action="restore-catalogue">Restore…</button>'+
+    '<button type="button" class="ghost small" data-action="pick-root">Change folder…</button>';
 }
+function renderAll(){renderToolbar();renderBanners();setSaveStatus();
+  var app=$("app");
+  if(!state.cat){app.innerHTML=connectHtml();return;}
+  app.innerHTML='<div class="layout"><aside class="sidebar">'+sidebarHtml()+'</aside><main>'+
+    (state.view==="character"&&characterById(state.characterId)?characterHtml():rosterHtml())+'</main></div>';
+  loadThumbs();
+}
+function connectHtml(){
+  var supported=(typeof window.showDirectoryPicker==="function")&&window.isSecureContext;
+  var h='<div class="connect"><div class="card">';
+  h+='<h1>Connect your artwork library</h1>';
+  if(!supported){
+    h+='<p><strong>⚠ This browser cannot open local folders.</strong> AnansiGallery uses the File System Access API, '+
+      'so it needs <strong>Chrome or Edge</strong>, served from <strong>HTTPS</strong> (GitHub Pages) or '+
+      '<code>http://localhost</code>. It will not work from <code>file://</code>, Firefox, or Safari.</p>';
+  }else if(state.needsReconnect&&state.root){
+    h+='<p>Your library folder <strong>'+esc(state.root.name)+'</strong> is remembered, but the browser wants a click '+
+      'to re-authorize access. This is normal after a browser restart — your catalogue and files are untouched.</p>'+
+      '<div class="btn-row"><button type="button" data-action="reconnect">Reconnect “'+esc(state.root.name)+'”</button>'+
+      '<button type="button" class="secondary" data-action="pick-root">Pick a different folder…</button></div>';
+  }else if(state.spikeWarning){
+    h+='<p>The folder you picked holds the storage-spike test catalogue, so it was not adopted. '+
+      'Use the options in the warning above to pick your real artwork root or start fresh there.</p>';
+  }else{
+    h+='<p>Pick the folder that will hold your artwork archive. AnansiGallery keeps its catalogue inside it at '+
+      '<code>.anansigallery/catalogue.json</code> (with rotating backups), thumbnails in <code>.anansigallery/thumbs/</code>, '+
+      'and trashed files in <code>.anansigallery/trash/</code>. Artwork is filed in readable nested folders, '+
+      'so the archive stays browsable outside the app.</p>'+
+      '<p>If the folder already contains an AnansiGallery catalogue, it is loaded. If not, a new one is created '+
+      'with the five default categories (Costume, Action, Casual, Dinner, Beach/Pool) and your Tensor recipe preset.</p>'+
+      '<div class="btn-row"><button type="button" data-action="pick-root">Pick library folder…</button></div>';
+  }
+  h+='</div></div>';
+  return h;
+}
+function sidebarHtml(){
+  var chars=cat().characters;
+  function countFor(filter){return chars.filter(function(c){
+    if(filter==="all")return true;
+    if(filter==="unassigned")return !c.universeId;
+    return c.universeId===filter;}).length;}
+  var h='<h2>Universes</h2>';
+  h+=uniItemHtml("all","All characters",countFor("all"),false);
+  cat().universes.slice().sort(function(a,b){return (a.sortOrder||0)-(b.sortOrder||0)||a.name.localeCompare(b.name);})
+    .forEach(function(u){h+=uniItemHtml(u.id,u.name,countFor(u.id),true);});
+  h+=uniItemHtml("unassigned","Unassigned",countFor("unassigned"),false);
+  h+='<div style="margin-top:14px"><button type="button" class="secondary small" data-action="add-universe">+ Universe</button></div>';
+  h+='<p class="faint small-text" style="margin-top:18px">'+cat().characters.length+' character(s) · '+
+    cat().assets.length+' asset(s) · '+cat().recipes.length+' recipe(s)</p>';
+  return h;
+}
+function uniItemHtml(id,name,count,editable){
+  var active=state.universeFilter===id?" active":"";
+  var h='<div style="display:flex;align-items:center;gap:2px">'+
+    '<button type="button" class="uni-item'+active+'" data-action="filter-universe" data-id="'+esc(id)+'">'+
+    '<span class="grow">'+esc(name)+'</span><span class="count">'+count+'</span></button>';
+  if(editable)h+='<button type="button" class="uni-edit" title="Rename universe" aria-label="Rename '+esc(name)+
+    '" data-action="rename-universe" data-id="'+esc(id)+'">✎</button>';
+  return h+'</div>';
+}
+function visibleCharacters(){
+  var list=cat().characters.filter(function(c){
+    if(state.universeFilter==="all")return true;
+    if(state.universeFilter==="unassigned")return !c.universeId;
+    return c.universeId===state.universeFilter;});
+  var q=state.search.trim().toLowerCase();
+  if(q)list=list.filter(function(c){return (c.name+" "+(c.alias||"")).toLowerCase().indexOf(q)>=0;});
+  var pr={High:0,Normal:1,Low:2};
+  list.sort(function(a,b){
+    if(state.sort==="priority"){var d=(pr[a.priority]==null?1:pr[a.priority])-(pr[b.priority]==null?1:pr[b.priority]);
+      if(d)return d;}
+    return a.name.localeCompare(b.name);});
+  return list;
+}
+function rosterTitle(){
+  if(state.universeFilter==="all")return "All characters";
+  if(state.universeFilter==="unassigned")return "Unassigned characters";
+  var u=universeById(state.universeFilter);return u?u.name:"Characters";
+}
+function rosterHtml(){
+  var list=visibleCharacters();
+  var h='<div class="roster-head"><h1>'+esc(rosterTitle())+'</h1><div class="roster-tools">'+
+    '<input type="search" id="roster-search" placeholder="Search name or alias…" value="'+esc(state.search)+'" aria-label="Search characters">'+
+    '<select id="roster-sort" aria-label="Sort characters">'+
+      '<option value="name"'+(state.sort==="name"?" selected":"")+'>Sort: Name</option>'+
+      '<option value="priority"'+(state.sort==="priority"?" selected":"")+'>Sort: Priority</option></select>'+
+    '<button type="button" data-action="add-character">+ Add Character</button></div></div>';
+  if(!cat().characters.length){
+    h+='<div class="empty-state"><p>No characters yet. '+(cat().universes.length?"":"Create a universe in the sidebar, then ")+
+      'add characters one by one, audit-style — name and universe are enough to start; artwork can come later.</p>'+
+      '<button type="button" data-action="add-character">+ Add your first character</button></div>';
+    return h;
+  }
+  if(!list.length){h+='<div class="empty-state"><p>No characters match this view/search.</p></div>';return h;}
+  h+='<div class="cards">'+list.map(characterCardHtml).join("")+'</div>';
+  return h;
+}
+function characterCardHtml(ch){
+  var cover=coverAsset(ch);
+  var u=ch.universeId?universeById(ch.universeId):null;
+  var h='<button type="button" class="card" data-action="open-character" data-id="'+esc(ch.id)+'">';
+  h+='<span class="cover" style="display:flex">'+(cover?thumbImgHtml(cover,ch.name+" cover"):"No cover art yet")+'</span>';
+  h+='<span class="body" style="display:block">';
+  h+='<span class="name">'+esc(ch.name)+'</span>';
+  if(ch.alias)h+='<span class="alias" style="display:block">'+esc(ch.alias)+'</span>';
+  h+='<span class="small-text muted" style="display:block;margin-top:3px">'+esc(u?u.name:"Unassigned")+'</span>';
+  h+='<span class="chips">';
+  if(ch.priority&&ch.priority!=="Normal")h+='<span class="badge'+(ch.priority==="High"?" high":"")+'">'+
+    (ch.priority==="High"?"▲":"▼")+" "+esc(ch.priority)+" priority</span>";
+  if(ch.knownGenerationIssues)h+='<span class="badge issue">⚠ Known generation issues</span>';
+  assignedCategories(ch.id).forEach(function(c){
+    var n=countIn(ch.id,c.id);
+    h+='<span class="chip'+(n?"":" empty")+'">'+esc(c.label)+": "+n+'</span>';});
+  h+='</span></span></button>';
+  return h;
+}
+function thumbImgHtml(asset,alt){
+  if(asset.fileTrashed)return '<span>🗑 File in trash</span>';
+  if(thumbUrls[asset.id])return '<img src="'+thumbUrls[asset.id]+'" alt="'+esc(alt)+'">';
+  return '<img data-thumb="'+esc(asset.id)+'" src="data:image/gif;base64,R0lGODlhAQABAAAAACw=" alt="'+esc(alt)+'">';
+}
+function loadThumbs(){
+  var imgs=document.querySelectorAll("img[data-thumb]");
+  Array.prototype.forEach.call(imgs,function(img){
+    var id=img.getAttribute("data-thumb");
+    if(thumbUrls[id]){img.src=thumbUrls[id];return;}
+    readFileAt(state.root,[META_DIR,"thumbs",id+".webp"]).then(function(f){
+      thumbUrls[id]=URL.createObjectURL(f);img.src=thumbUrls[id];
+    }).catch(function(){
+      var a=assetById(id);
+      if(!a||!a.localRelativePath){img.replaceWith(document.createTextNode("No thumbnail"));return;}
+      readFileAt(state.root,pathParts(a.localRelativePath)).then(function(f){
+        thumbUrls[id]=URL.createObjectURL(f);img.src=thumbUrls[id];
+      }).catch(function(){img.replaceWith(document.createTextNode("⚠ File missing"));});
+    });
+  });
+}
+
+function universeOptions(selectedId,includeUnassigned){
+  var h=includeUnassigned?'<option value="">— Unassigned —</option>':"";
+  cat().universes.slice().sort(function(a,b){return a.name.localeCompare(b.name);}).forEach(function(u){
+    h+='<option value="'+esc(u.id)+'"'+(u.id===selectedId?" selected":"")+'>'+esc(u.name)+'</option>';});
+  return h;
+}
+function priorityOptions(sel){return ["High","Normal","Low"].map(function(p){
+  return '<option value="'+p+'"'+(p===sel?" selected":"")+'>'+p+'</option>';}).join("");}
+function recipeOptions(sel,includeNone){
+  var h=includeNone?'<option value="">None</option>':"";
+  cat().recipes.forEach(function(r){
+    h+='<option value="'+esc(r.id)+'"'+(r.id===sel?" selected":"")+'>'+esc(r.name)+'</option>';});
+  return h;
+}
+function characterHtml(){
+  var ch=characterById(state.characterId);
+  var cats=assignedCategories(ch.id);
+  if(!state.categoryId||!cats.filter(function(c){return c.id===state.categoryId;}).length)
+    state.categoryId=cats.length?cats[0].id:null;
+  var activeCat=state.categoryId?categoryById(state.categoryId):null;
+  var u=ch.universeId?universeById(ch.universeId):null;
+  var h='<div class="detail-head"><button type="button" class="ghost small" data-action="back-roster">← Characters</button>'+
+    '<h1>'+esc(ch.name)+(ch.alias?' <span class="muted" style="font-size:1.05rem">/ '+esc(ch.alias)+'</span>':"")+'</h1>';
+  if(ch.priority&&ch.priority!=="Normal")h+='<span class="badge'+(ch.priority==="High"?" high":"")+'">'+
+    (ch.priority==="High"?"▲":"▼")+" "+esc(ch.priority)+" priority</span>";
+  h+='</div><p class="muted" style="margin:0">'+esc(u?u.name:"Unassigned universe")+'</p>';
+
+  /* edit panel */
+  h+='<section class="panel"><h2>Character record</h2><div class="grid3">'+
+    '<div class="field"><label for="ch-name">Name</label><input id="ch-name" value="'+esc(ch.name)+'"></div>'+
+    '<div class="field"><label for="ch-alias">Alias / hero name</label><input id="ch-alias" value="'+esc(ch.alias||"")+'"></div>'+
+    '<div class="field"><label for="ch-priority">Priority</label><select id="ch-priority">'+priorityOptions(ch.priority||"Normal")+'</select></div>'+
+    '</div><div class="field" style="max-width:340px"><label for="ch-universe">Universe</label>'+
+    '<select id="ch-universe">'+universeOptions(ch.universeId,true)+'</select></div>'+
+    '<div class="field"><label for="ch-base">Base Description <span class="faint">(durable visual traits for prompting)</span></label>'+
+    '<textarea id="ch-base" rows="4" placeholder="Complexion, hair, eyes, build, distinguishing features…">'+esc(ch.baseDescription||"")+'</textarea></div>'+
+    '<div class="check-row"><input type="checkbox" id="ch-issues"'+(ch.knownGenerationIssues?" checked":"")+'>'+
+    '<label for="ch-issues">⚠ Known Generation Issues</label></div>';
+  if(ch.knownGenerationIssues)h+='<div class="issue-note"><strong>⚠ Known generation issues</strong> — see notes below.</div>';
+  h+='<div class="field"><label for="ch-issue-notes">Generation issue notes <span class="faint">(kept even if the flag is cleared)</span></label>'+
+    '<textarea id="ch-issue-notes" rows="3" placeholder="What fails, on which model, what workaround worked…">'+esc(ch.generationIssueNotes||"")+'</textarea></div>'+
+    '<div class="btn-row"><button type="button" data-action="save-character">Save character</button>'+
+    '<button type="button" class="secondary" data-action="copy-base">Copy Base Description</button>'+
+    '<span class="muted small-text" id="copy-base-feedback" role="status"></span></div></section>';
+
+  /* category tabs */
+  h+='<div class="tabs" role="tablist" aria-label="Artwork categories">';
+  cats.forEach(function(c){
+    h+='<button type="button" role="tab" aria-selected="'+(c.id===state.categoryId)+'" class="tab'+
+      (c.id===state.categoryId?" active":"")+'" data-action="select-category" data-id="'+esc(c.id)+'">'+
+      esc(c.label)+' <span class="n">('+countIn(ch.id,c.id)+')</span></button>';});
+  h+='<button type="button" class="tab" data-action="add-category">+ Category</button></div>';
+
+  if(activeCat){
+    h+=importPanelHtml(ch,activeCat);
+    h+=importResultsHtml();
+    var assets=assetsIn(ch.id,activeCat.id);
+    if(!assets.length){
+      h+='<div class="empty-state"><p>No '+esc(activeCat.label)+' art yet for '+esc(ch.name)+
+        '. Empty categories are fine — import when you have a batch.</p></div>';
+    }else{
+      h+='<div class="thumb-grid">'+assets.map(function(a){return thumbHtml(a,ch);}).join("")+'</div>';
+    }
+  }
+  return h;
+}
+function thumbHtml(a,ch){
+  var h='<button type="button" class="thumb" data-action="open-asset" data-id="'+esc(a.id)+'">'+
+    '<span class="imgbox" style="display:flex">'+thumbImgHtml(a,a.title)+'</span>'+
+    '<span class="cap" style="display:block"><span class="t">'+esc(a.title)+'</span>';
+  var marks=[];
+  if(ch.coverAssetId===a.id)marks.push("★ Cover");
+  else if(a.favorite)marks.push("★ Favorite");
+  if(a.fileTrashed)marks.push("🗑 In trash");
+  if(a.reviewState==="approved")marks.push("✓ Approved");
+  if(a.reviewState==="needs-revision")marks.push("⚠ Needs revision");
+  if(marks.length)h+='<span class="muted">'+esc(marks.join(" · "))+'</span>';
+  return h+'</span></button>';
+}
+function importPanelHtml(ch,activeCat){
+  var p=state.importPanel;
+  var dest=universeFolderName(ch)+"/"+sanitizeFolder(ch.name)+"/"+activeCat.folderName+"/";
+  return '<section class="panel"><h2>Import into '+esc(activeCat.label)+'</h2>'+
+    '<p class="muted small-text" style="margin-top:0">Files are copied (your downloads are untouched) to <code>'+esc(dest)+'</code>. '+
+    'The fields below apply to the whole batch — no per-image dialogs.</p>'+
+    '<div class="grid2">'+
+    '<div class="field"><label for="imp-recipe">Generation recipe</label><select id="imp-recipe">'+recipeOptions(p.recipeId,true)+'</select></div>'+
+    '<div class="field"><label for="imp-url">Hosted URL <span class="faint">(single file only)</span></label>'+
+    '<input id="imp-url" placeholder="https://…" value="'+esc(p.hostedUrl)+'"></div></div>'+
+    '<div class="field"><label for="imp-prompt">Generation prompt <span class="faint">(optional, applied to batch)</span></label>'+
+    '<textarea id="imp-prompt" rows="3" placeholder="Paste the prompt that made this batch…">'+esc(p.prompt)+'</textarea></div>'+
+    '<div class="check-row"><input type="checkbox" id="imp-rename"'+(p.rename?" checked":"")+'>'+
+    '<label for="imp-rename">Rename on import to <code>'+esc(nameSlug(ch.name))+"_"+esc(nameSlug(activeCat.folderName))+
+    '_NNN</code> <span class="faint">(original filename kept in metadata)</span></label></div>'+
+    '<div class="dropzone" id="dropzone"><p>Drag &amp; drop images here, or</p>'+
+    '<button type="button" data-action="import-pick">Import images…</button></div></section>';
+}
+function importResultsHtml(){
+  var r=state.importResults;if(!r)return "";
+  var h='<div class="import-results" role="status"><strong>Import results:</strong> '+
+    r.imported.length+' imported · '+r.duplicates.length+' duplicate(s) · '+r.failed.length+' failed';
+  if(r.notes&&r.notes.length)h+='<ul>'+r.notes.map(function(n){return "<li>"+esc(n)+"</li>";}).join("")+"</ul>";
+  if(r.duplicates.length){
+    h+='<p style="margin:10px 0 4px"><strong>Exact duplicates</strong> (same SHA-256 already in the catalogue — no second copy written):</p><ul>';
+    r.duplicates.forEach(function(d,i){
+      h+='<li><code>'+esc(d.fileName)+'</code> matches existing asset “'+esc(d.title)+'” '+
+        (d.placed?'— <span class="muted">placement added to this category ✓</span>':
+        '<button type="button" class="secondary small" data-action="dup-placement" data-index="'+i+'">Add placement to this category</button>')+'</li>';});
+    h+='</ul>';
+  }
+  if(r.failed.length)h+='<p style="margin:10px 0 4px"><strong>Failed:</strong></p><ul>'+
+    r.failed.map(function(f){return "<li><code>"+esc(f.fileName)+"</code> — "+esc(f.reason)+"</li>";}).join("")+"</ul>";
+  h+='<div class="btn-row" style="margin-top:10px"><button type="button" class="ghost small" data-action="dismiss-import">Dismiss results</button></div></div>';
+  return h;
+}
+
+/* ================= modals ================= */
+var confirmResolver=null;
+function openModal(html,wide){
+  var box=$("modal-box");box.className="modal"+(wide?" wide":"");box.innerHTML=html;
+  $("modal-back").classList.add("open");
+  var first=box.querySelector("input,select,textarea,button:not([data-action='close-modal'])")||box.querySelector("button");
+  if(first)first.focus();
+}
+function closeModal(){$("modal-back").classList.remove("open");$("modal-box").innerHTML="";state.assetId=null;
+  if(confirmResolver){var r=confirmResolver;confirmResolver=null;r(false);}}
+function modalHead(title){
+  return '<div class="close-row"><h2 id="modal-title">'+esc(title)+'</h2>'+
+    '<button type="button" class="ghost small" data-action="close-modal" aria-label="Close dialog">✕ Close</button></div>';
+}
+function confirmDialog(title,bodyHtml,confirmLabel,danger){
+  return new Promise(function(resolve){
+    confirmResolver=resolve;
+    openModal(modalHead(title)+'<div>'+bodyHtml+'</div>'+
+      '<div class="btn-row" style="margin-top:16px">'+
+      '<button type="button" class="'+(danger?"danger":"")+'" data-action="confirm-yes">'+esc(confirmLabel)+'</button>'+
+      '<button type="button" class="ghost" data-action="close-modal">Cancel</button></div>');
+  });
+}
+function addUniverseDialog(){
+  openModal(modalHead("Add universe")+
+    '<div class="field"><label for="uni-name">Universe name</label>'+
+    '<input id="uni-name" placeholder="e.g. DC Comics"></div>'+
+    '<p class="muted small-text">Universes are sorting only. The name also becomes the top folder for its artwork.</p>'+
+    '<div class="btn-row"><button type="button" data-action="save-universe">Create universe</button></div>');
+}
+function renameUniverseDialog(u){
+  var prefix=sanitizeFolder(u.name)+"/";
+  var affected=cat().assets.filter(function(a){return a.localRelativePath&&a.localRelativePath.indexOf(prefix)===0;}).length;
+  openModal(modalHead("Rename universe")+
+    '<div class="field"><label for="uni-name">Universe name</label><input id="uni-name" value="'+esc(u.name)+'"></div>'+
+    (affected?'<div class="issue-note"><strong>⚠ Folder not renamed in this slice.</strong> '+affected+
+      ' asset file(s) live under <code>'+esc(prefix)+'</code>. Renaming changes the label and where <em>new</em> imports go; '+
+      'existing files stay put and keep working. Folder moves arrive with the hardening slice.</div>':"")+
+    '<div class="btn-row"><button type="button" data-action="save-rename-universe" data-id="'+esc(u.id)+'">Rename</button></div>');
+}
+function addCharacterDialog(){
+  var sel=(state.universeFilter!=="all"&&state.universeFilter!=="unassigned")?state.universeFilter:"";
+  openModal(modalHead("Add character")+
+    '<div class="field"><label for="new-name">Name</label><input id="new-name" placeholder="e.g. Dinah Laurel Lance"></div>'+
+    '<div class="grid2"><div class="field"><label for="new-alias">Alias / hero name <span class="faint">(optional)</span></label>'+
+    '<input id="new-alias" placeholder="e.g. Black Canary"></div>'+
+    '<div class="field"><label for="new-priority">Priority</label><select id="new-priority">'+priorityOptions("Normal")+'</select></div></div>'+
+    '<div class="field"><label for="new-universe">Universe</label><select id="new-universe">'+universeOptions(sel,true)+'</select></div>'+
+    '<p class="muted small-text">New characters get Costume, Action, Casual, Dinner and Beach/Pool automatically. '+
+    'Base Description and artwork can come later.</p>'+
+    '<div class="btn-row"><button type="button" data-action="save-character-new" data-again="0">Save character</button>'+
+    '<button type="button" class="secondary" data-action="save-character-new" data-again="1">Save &amp; Add Another</button></div>');
+}
+function addCategoryDialog(){
+  var ch=characterById(state.characterId);
+  var unassigned=cat().categoryDefs.filter(function(c){
+    return !cat().characterCategories.some(function(x){return x.characterId===ch.id&&x.categoryId===c.id;});});
+  var h=modalHead("Add category")+
+    '<div class="field"><label for="cat-label">Category label</label>'+
+    '<input id="cat-label" placeholder="e.g. Training, Winter, Alternate Costume"></div>'+
+    '<p class="muted small-text">Categories are global definitions with a stable key: creating one here makes it '+
+    'available to assign to other characters too, and cross-character filters stay exact. If the label matches an '+
+    'existing category, that one is assigned.</p>';
+  if(unassigned.length)h+='<p class="small-text">Existing unassigned: '+unassigned.map(function(c){return esc(c.label);}).join(", ")+'</p>';
+  h+='<div class="btn-row"><button type="button" data-action="save-category">Add category</button></div>';
+  openModal(h);
+}
+function recipesDialog(editId){
+  var r=editId?recipeById(editId):null;
+  var h=modalHead("Generation recipes");
+  if(!cat().recipes.length)h+='<p class="muted">No recipes yet.</p>';
+  cat().recipes.forEach(function(x){
+    h+='<div class="recipe-row"><div class="grow"><strong>'+esc(x.name)+'</strong>'+
+      '<div class="muted small-text">'+esc([x.platform,x.baseModel,x.lora?(x.lora+(x.loraStrength!=null?" @ "+x.loraStrength:"")):""]
+        .filter(Boolean).join(" · "))+'</div></div>'+
+      '<button type="button" class="ghost small" data-action="edit-recipe" data-id="'+esc(x.id)+'">Edit</button></div>';});
+  h+='<h3 style="margin-top:20px">'+(r?"Edit recipe":"Add recipe")+'</h3>'+
+    '<input type="hidden" id="rec-id" value="'+esc(r?r.id:"")+'">'+
+    '<div class="field"><label for="rec-name">Name</label><input id="rec-name" value="'+esc(r?r.name:"")+'" placeholder="e.g. Tensor comic — Krea-2 + MK Brutal Dark Comics"></div>'+
+    '<div class="grid2"><div class="field"><label for="rec-platform">Platform</label><input id="rec-platform" value="'+esc(r?r.platform||"":"")+'"></div>'+
+    '<div class="field"><label for="rec-model">Base model</label><input id="rec-model" value="'+esc(r?r.baseModel||"":"")+'"></div></div>'+
+    '<div class="grid2"><div class="field"><label for="rec-lora">LoRA</label><input id="rec-lora" value="'+esc(r?r.lora||"":"")+'"></div>'+
+    '<div class="field"><label for="rec-strength">LoRA strength</label><input id="rec-strength" inputmode="decimal" value="'+
+      esc(r&&r.loraStrength!=null?r.loraStrength:"")+'" placeholder="0.8"></div></div>'+
+    '<div class="field"><label for="rec-notes">Notes</label><textarea id="rec-notes" rows="2">'+esc(r?r.notes||"":"")+'</textarea></div>'+
+    '<div class="btn-row"><button type="button" data-action="save-recipe">'+(r?"Save recipe":"Add recipe")+'</button>'+
+    (r?'<button type="button" class="ghost" data-action="open-recipes">Cancel edit</button>':"")+'</div>';
+  openModal(h,true);
+}
+/* ================= asset detail ================= */
+function openAsset(assetId){
+  var a=assetById(assetId);if(!a)return;
+  state.assetId=assetId;
+  var ch=characterById(state.characterId);
+  var recipe=a.recipeId?recipeById(a.recipeId):null;
+  var placementCount=cat().placements.filter(function(p){return p.assetId===a.id;}).length;
+  var h=modalHead(a.title);
+  h+='<div class="asset-layout"><div>'+
+    '<div class="asset-img" id="asset-img-box">Loading original…</div>'+
+    '<table class="meta-table">'+
+    '<tr><th>Original filename</th><td>'+esc(a.originalFilename||"—")+'</td></tr>'+
+    '<tr><th>Library path</th><td><code>'+esc(a.localRelativePath||"—")+'</code></td></tr>'+
+    (a.fileTrashed?'<tr><th>Trash path</th><td><code>'+esc(a.trashRelativePath||"")+'</code></td></tr>':"")+
+    '<tr><th>Dimensions</th><td>'+(a.width&&a.height?a.width+" × "+a.height+" px":"—")+'</td></tr>'+
+    '<tr><th>File size</th><td>'+fmtBytes(a.fileSize)+'</td></tr>'+
+    '<tr><th>Format</th><td>'+esc(a.format||"—")+'</td></tr>'+
+    '<tr><th>SHA-256</th><td><code>'+esc(a.contentHash?a.contentHash.slice(0,16)+"…":"—")+'</code></td></tr>'+
+    '<tr><th>Imported</th><td>'+esc(fmtTime(a.importedAt))+'</td></tr>'+
+    '<tr><th>Placements</th><td>'+placementCount+'</td></tr>'+
+    '</table></div><div>'+
+    '<div class="field"><label for="as-title">Title</label><input id="as-title" value="'+esc(a.title)+'"></div>'+
+    '<div class="field"><label for="as-prompt">Generation prompt</label><textarea id="as-prompt" rows="4">'+esc(a.prompt||"")+'</textarea></div>'+
+    '<div class="btn-row" style="margin-bottom:14px"><button type="button" class="secondary small" data-action="copy-prompt">Copy Prompt</button>'+
+    '<span class="muted small-text" id="asset-feedback" role="status"></span></div>'+
+    '<div class="field"><label for="as-url">Hosted URL</label><input id="as-url" placeholder="https://…" value="'+esc(a.hostedUrl||"")+'"></div>'+
+    '<div class="btn-row" style="margin-bottom:14px">'+
+    '<button type="button" class="secondary small" data-action="copy-url">Copy URL</button>'+
+    (a.hostedUrl?'<button type="button" class="ghost small" data-action="open-url">Open hosted ↗</button>':"")+
+    '</div>'+
+    '<div class="field"><label for="as-recipe">Recipe</label><select id="as-recipe">'+recipeOptions(a.recipeId||"",true)+'</select></div>'+
+    (recipe?'<p class="muted small-text" style="margin-top:-6px">'+esc([recipe.platform,recipe.baseModel,
+      recipe.lora?(recipe.lora+(recipe.loraStrength!=null?" @ "+recipe.loraStrength:"")):""].filter(Boolean).join(" · "))+'</p>':"")+
+    '<div class="grid2"><div class="field"><label for="as-tags">Tags <span class="faint">(comma list)</span></label>'+
+    '<input id="as-tags" value="'+esc((a.tags||[]).join(", "))+'"></div>'+
+    '<div class="field"><label for="as-review">Review state</label><select id="as-review">'+
+      ["unreviewed","approved","needs-revision"].map(function(s){
+        return '<option value="'+s+'"'+(a.reviewState===s?" selected":"")+'>'+
+          (s==="unreviewed"?"○ Unreviewed":s==="approved"?"✓ Approved":"⚠ Needs revision")+'</option>';}).join("")+
+    '</select></div></div>'+
+    '<div class="field"><label for="as-notes">Notes</label><textarea id="as-notes" rows="2">'+esc(a.notes||"")+'</textarea></div>'+
+    '<div class="btn-row"><button type="button" data-action="save-asset">Save changes</button>'+
+    '<button type="button" class="secondary" data-action="toggle-favorite">'+(a.favorite?"★ Favorite":"☆ Mark favorite")+'</button>'+
+    (ch?'<button type="button" class="secondary" data-action="set-cover">'+
+      (ch.coverAssetId===a.id?"★ Character cover":"Set as Cover")+'</button>':"")+
+    '</div>'+
+    '<div class="danger-zone"><h3>Remove / delete</h3>'+
+    '<p class="muted small-text">These are three different operations. Only trashing touches the file, and it is restorable.</p>'+
+    '<div class="btn-row">'+
+    '<button type="button" class="ghost small" data-action="remove-placement">Remove from this category</button>'+
+    '<button type="button" class="ghost small" data-action="delete-record">Delete asset record…</button>'+
+    (a.fileTrashed
+      ?'<button type="button" class="secondary small" data-action="restore-file">Restore file from trash</button>'
+      :'<button type="button" class="danger small" data-action="trash-file">Trash file…</button>')+
+    '</div><div id="asset-file-actions" style="margin-top:12px"></div></div>'+
+    '</div></div>';
+  openModal(h,true);
+  loadAssetImage(a);
+}
+function loadAssetImage(a){
+  var box=$("asset-img-box");if(!box)return;
+  var rel=a.fileTrashed?a.trashRelativePath:a.localRelativePath;
+  if(!rel){box.innerHTML='<div><p><strong>⚠ No local file</strong> for this asset.</p>'+
+    '<button type="button" class="secondary" data-action="relink">Relink by picking the file…</button></div>';return;}
+  readFileAt(state.root,pathParts(rel)).then(function(f){
+    var url=URL.createObjectURL(f);
+    box.innerHTML='<img src="'+url+'" alt="'+esc(a.title)+'">'+
+      (a.fileTrashed?'<div class="muted small-text" style="width:100%">🗑 Showing the trashed copy — restore it to return it to the library.</div>':"");
+  }).catch(function(err){
+    box.innerHTML='<div><p><strong>⚠ File missing</strong> at <code>'+esc(rel)+'</code><br>'+
+      '<span class="muted small-text">'+esc(errText(err))+' Metadata is kept — nothing was deleted.</span></p>'+
+      '<button type="button" class="secondary" data-action="relink">Relink by picking the file…</button></div>';
+  });
+}
+function copyText(text,feedbackEl){
+  function done(msg){if(feedbackEl)feedbackEl.textContent=msg;}
+  if(!text){done("Nothing to copy yet.");return;}
+  if(navigator.clipboard&&navigator.clipboard.writeText){
+    navigator.clipboard.writeText(text).then(function(){done("✓ Copied.");})
+      .catch(function(){done("✕ Clipboard unavailable — select and copy manually.");});
+  }else done("✕ Clipboard unavailable — select and copy manually.");
+}
+
+/* ================= import ================= */
+function syncImportPanel(){
+  var r=$("imp-recipe"),u=$("imp-url"),p=$("imp-prompt"),rn=$("imp-rename");
+  if(r)state.importPanel.recipeId=r.value;
+  if(u)state.importPanel.hostedUrl=u.value.trim();
+  if(p)state.importPanel.prompt=p.value;
+  if(rn)state.importPanel.rename=rn.checked;
+}
+function makeThumbnail(file){
+  if(typeof createImageBitmap!=="function")return Promise.reject(new Error("createImageBitmap unavailable."));
+  return createImageBitmap(file).then(function(bitmap){
+    var dims={width:bitmap.width,height:bitmap.height};
+    var w=Math.min(512,bitmap.width);
+    var h=Math.max(1,Math.round(bitmap.height*(w/bitmap.width)));
+    var canvas=document.createElement("canvas");canvas.width=w;canvas.height=h;
+    canvas.getContext("2d").drawImage(bitmap,0,0,w,h);
+    if(bitmap.close)bitmap.close();
+    return new Promise(function(resolve,reject){
+      canvas.toBlob(function(blob){
+        if(blob)resolve({blob:blob,width:dims.width,height:dims.height});
+        else reject(new Error("Thumbnail encoding failed."));
+      },"image/webp",0.85);});
+  });
+}
+function nextSequence(ch,catDef,dirParts,basePrefix,ext){
+  var max=0;
+  cat().assets.forEach(function(a){
+    if(!a.localRelativePath)return;
+    var parts=pathParts(a.localRelativePath);
+    if(parts.slice(0,-1).join("/")!==dirParts.join("/"))return;
+    var m=/_(\d{3,})\.[^.]+$/.exec(parts[parts.length-1]);
+    if(m)max=Math.max(max,parseInt(m[1],10));
+  });
+  var n=max+1;
+  function candidate(k){return basePrefix+"_"+("00"+k).slice(-3)+"."+ext;}
+  function check(k){
+    return existsAt(state.root,dirParts.concat([candidate(k)])).then(function(ex){
+      return ex?check(k+1):{n:k,name:candidate(k)};});}
+  return check(n);
+}
+function collisionFreeName(dirParts,wanted){
+  var ext=extOf(wanted),stem=ext?wanted.slice(0,-(ext.length+1)):wanted;
+  function check(k){
+    var name=k===1?wanted:stem+"-"+k+(ext?"."+ext:"");
+    return existsAt(state.root,dirParts.concat([name])).then(function(ex){return ex?check(k+1):name;});}
+  return check(1);
+}
+function importFiles(fileList){
+  var ch=characterById(state.characterId);
+  var catDef=categoryById(state.categoryId);
+  if(!ch||!catDef||!fileList||!fileList.length)return;
+  syncImportPanel();
+  var files=Array.prototype.slice.call(fileList);
+  var panel=state.importPanel;
+  var results={imported:[],duplicates:[],failed:[],notes:[]};
+  if(files.length>1&&panel.hostedUrl)
+    results.notes.push("Hosted URL was not applied: it is single-file only and this batch has "+files.length+" files.");
+  var dirParts=[universeFolderName(ch),sanitizeFolder(ch.name),catDef.folderName];
+  var chain=Promise.resolve();
+  files.forEach(function(file){
+    chain=chain.then(function(){return importOne(file,ch,catDef,dirParts,panel,files.length,results);})
+      .catch(function(err){results.failed.push({fileName:file.name,reason:errText(err)});});
+  });
+  chain.then(function(){
+    state.importResults=results;
+    if(results.imported.length){
+      return saveCatalogue().then(function(){renderAll();}).catch(function(err){
+        showBanner("bad","<p><strong>✕ Files were written but the catalogue could not be saved:</strong> "+esc(errText(err))+
+          " The imported files are on disk; reload the catalogue and re-import will detect them by hash if needed.</p>");
+        renderAll();});
+    }
+    renderAll();
+  });
+}
+function importOne(file,ch,catDef,dirParts,panel,batchSize,results){
+  var ext=extOf(file.name);
+  var imageExts=["png","jpg","jpeg","webp","gif","avif","bmp"];
+  if(file.type&&file.type.indexOf("image/")!==0&&imageExts.indexOf(ext)<0)
+    return Promise.reject(new Error("Not an image file ("+(file.type||ext||"unknown type")+")."));
+  if(!ext)ext="png";
+  return sha256Hex(file).then(function(hash){
+    var dup=cat().assets.filter(function(a){return a.contentHash===hash;})[0];
+    if(dup){results.duplicates.push({fileName:file.name,assetId:dup.id,title:dup.title,placed:false,
+      characterId:ch.id,categoryId:catDef.id});return null;}
+    var namePromise;
+    if(panel.rename){
+      var prefix=nameSlug(ch.name)+"_"+nameSlug(catDef.folderName);
+      namePromise=nextSequence(ch,catDef,dirParts,prefix,ext).then(function(r){return r;});
+    }else{
+      namePromise=collisionFreeName(dirParts,sanitizeFolder(file.name)).then(function(name){
+        var m=/_(\d{3,})\./.exec(name);return {n:m?parseInt(m[1],10):null,name:name};});
+    }
+    return namePromise.then(function(named){
+      var relParts=dirParts.concat([named.name]);
+      return writeFileAt(state.root,relParts,file).then(function(){
+        return makeThumbnail(file).catch(function(err){
+          results.notes.push("Thumbnail failed for "+file.name+" ("+errText(err)+") — original imported; preview will use the original.");
+          return {blob:null,width:null,height:null};});
+      }).then(function(thumb){
+        var assetId=uid();
+        var title=panel.rename?(ch.name+" — "+catDef.label+" "+("00"+named.n).slice(-3))
+          :file.name.replace(/\.[^.]+$/,"");
+        var asset={id:assetId,title:title,originalFilename:file.name,
+          localRelativePath:relParts.join("/"),
+          hostedUrl:(batchSize===1&&panel.hostedUrl)?panel.hostedUrl:"",
+          prompt:panel.prompt||"",recipeId:panel.recipeId||null,tags:[],notes:"",
+          contentHash:hash,format:ext,width:thumb.width,height:thumb.height,
+          fileSize:file.size,favorite:false,reviewState:"unreviewed",
+          importedAt:nowIso(),updatedAt:nowIso(),fileTrashed:false,trashRelativePath:""};
+        var finish=function(){
+          cat().assets.push(asset);
+          cat().placements.push({id:uid(),assetId:assetId,collectionType:"character",
+            collectionId:ch.id,categoryId:catDef.id,isPrimary:true});
+          cat().assetCharacters.push({assetId:assetId,characterId:ch.id});
+          results.imported.push({fileName:file.name,title:title,path:asset.localRelativePath});
+        };
+        if(thumb.blob){
+          return writeFileAt(state.root,[META_DIR,"thumbs",assetId+".webp"],thumb.blob)
+            .then(finish,function(err){
+              results.notes.push("Thumbnail write failed for "+file.name+" ("+errText(err)+") — original imported.");
+              finish();});
+        }
+        finish();return null;
+      });
+    });
+  });
+}
+/* ================= asset file operations ================= */
+function trashAssetFile(a){
+  var parts=pathParts(a.localRelativePath);
+  var base=parts[parts.length-1];
+  var trashName=a.id+"_"+base;
+  var trashParts=[META_DIR,"trash",trashName];
+  return collisionFreeName([META_DIR,"trash"],trashName).then(function(finalName){
+    trashParts=[META_DIR,"trash",finalName];
+    return readFileAt(state.root,parts);
+  }).then(function(f){return f.arrayBuffer().then(function(buf){
+    return writeFileAt(state.root,trashParts,new Blob([buf],{type:f.type}));});})
+  .then(function(){return deleteAt(state.root,parts);})
+  .then(function(){a.fileTrashed=true;a.trashRelativePath=trashParts.join("/");a.updatedAt=nowIso();});
+}
+function restoreAssetFile(a){
+  var trashParts=pathParts(a.trashRelativePath);
+  var destParts=pathParts(a.localRelativePath);
+  return existsAt(state.root,destParts).then(function(ex){
+    if(ex)throw new Error("A file already exists at "+a.localRelativePath+" — restore refused so nothing is overwritten.");
+    return readFileAt(state.root,trashParts);
+  }).then(function(f){return f.arrayBuffer().then(function(buf){
+    return writeFileAt(state.root,destParts,new Blob([buf],{type:f.type}));});})
+  .then(function(){return deleteAt(state.root,trashParts);})
+  .then(function(){a.fileTrashed=false;a.trashRelativePath="";a.updatedAt=nowIso();});
+}
+function relinkAsset(a,file){
+  return sha256Hex(file).then(function(hash){
+    var mismatch=a.contentHash&&hash!==a.contentHash;
+    var proceed=mismatch
+      ?confirmDialog("Hash mismatch","<p><strong>⚠ This file's SHA-256 does not match the catalogue.</strong> "+
+        "It may be a different image or a re-encoded version. Relinking copies it to <code>"+esc(a.localRelativePath)+
+        "</code> and updates the stored hash, size and dimensions.</p>","Relink anyway",false)
+      :Promise.resolve(true);
+    return proceed.then(function(ok){
+      if(!ok)return false;
+      return writeFileAt(state.root,pathParts(a.localRelativePath),file).then(function(){
+        return makeThumbnail(file).catch(function(){return {blob:null,width:null,height:null};});
+      }).then(function(thumb){
+        a.contentHash=hash;a.fileSize=file.size;a.format=extOf(file.name)||a.format;
+        if(thumb.width){a.width=thumb.width;a.height=thumb.height;}
+        a.fileTrashed=false;a.trashRelativePath="";a.updatedAt=nowIso();
+        if(thumbUrls[a.id]){URL.revokeObjectURL(thumbUrls[a.id]);delete thumbUrls[a.id];}
+        if(thumb.blob)return writeFileAt(state.root,[META_DIR,"thumbs",a.id+".webp"],thumb.blob);
+      }).then(function(){return true;});
+    });
+  });
+}
+/* ================= export / restore ================= */
+function exportCatalogue(){
+  var blob=new Blob([JSON.stringify(cat(),null,2)+"\n"],{type:"application/json"});
+  var a=document.createElement("a");
+  a.href=URL.createObjectURL(blob);
+  a.download="anansigallery-catalogue-rev"+cat().revision+".json";
+  document.body.appendChild(a);a.click();a.remove();
+  setTimeout(function(){URL.revokeObjectURL(a.href);},4000);
+  showBanner("ok","<p><strong>✓ Backup exported</strong> (revision "+cat().revision+"). Metadata only — image files stay in your library folder and are backed up with it.</p>");
+}
+function restoreCatalogue(file){
+  file.text().then(function(text){
+    var parsed;try{parsed=JSON.parse(text);}catch(e){throw new Error("That file is not valid JSON.");}
+    if(parsed&&parsed.spike===true)throw new Error("That is a storage-spike manifest, not a library catalogue.");
+    var problem=validateCatalogue(parsed);
+    if(problem)throw new Error("Restore refused: "+problem);
+    return confirmDialog("Restore catalogue?",
+      "<p>This replaces the current catalogue (revision "+cat().revision+", "+cat().characters.length+" characters, "+
+      cat().assets.length+" assets) with the backup (revision "+parsed.revision+", "+parsed.characters.length+
+      " characters, "+parsed.assets.length+" assets).</p><p>The current catalogue is first copied to "+
+      "<code>.anansigallery/catalogue.bak1.json</code>. Image files are not touched.</p>",
+      "Restore backup",true).then(function(ok){
+      if(!ok)return;
+      return readFileAt(state.root,[META_DIR,MANIFEST]).then(function(f){return f.text();})
+        .then(function(current){return writeFileAt(state.root,[META_DIR,BACKUP],current);})
+        .catch(function(){/* no current manifest to back up */})
+        .then(function(){
+          var diskRevision=cat().revision;
+          parsed.revision=Math.max(parsed.revision,diskRevision);
+          parsed.updatedAt=nowIso();
+          state.cat=parsed;state.loadedRevision=diskRevision;
+          Object.keys(thumbUrls).forEach(function(k){URL.revokeObjectURL(thumbUrls[k]);});
+          thumbUrls={};state.view="roster";state.characterId=null;state.importResults=null;
+          return saveCatalogue();
+        }).then(function(){
+          showBanner("ok","<p><strong>✓ Catalogue restored</strong> at revision "+cat().revision+".</p>");
+          renderAll();
+        });
+    });
+  }).catch(function(err){
+    showBanner("bad","<p><strong>✕ Restore failed:</strong> "+esc(errText(err))+"</p>");
+  });
+}
+
+/* ================= actions ================= */
+function createCharacterFromDialog(again){
+  var name=$("new-name").value.trim();
+  if(!name){$("new-name").focus();showBanner("bad","<p><strong>✕ Name is required</strong> to create a character.</p>");return;}
+  var universeId=$("new-universe").value||null;
+  var ch={id:uid(),universeId:universeId,name:name,alias:$("new-alias").value.trim(),
+    baseDescription:"",knownGenerationIssues:false,generationIssueNotes:"",
+    priority:$("new-priority").value,coverAssetId:null,sortOrder:cat().characters.length};
+  mutate(function(){
+    cat().characters.push(ch);
+    cat().categoryDefs.filter(function(c){return c.isDefault;})
+      .sort(function(a,b){return a.sortOrder-b.sortOrder;})
+      .forEach(function(c,i){cat().characterCategories.push(
+        {characterId:ch.id,categoryId:c.id,sortOrder:i});});
+  },function(){
+    if(again){addCharacterDialog();
+      var sel=$("new-universe");if(sel)sel.value=universeId||"";
+      showBanner("ok","<p><strong>✓ "+esc(name)+" added.</strong> Universe kept for the next one.</p>");}
+    else{closeModal();state.characterId=ch.id;state.categoryId=null;state.view="character";renderAll();}
+  });
+}
+var actions={
+  "pick-root":function(){pickRoot();},
+  "reconnect":function(){reconnect();},
+  "dismiss-banner":function(){clearBanner();},
+  "reload-catalogue":function(){
+    loadCatalogueFromRoot().then(function(){state.stale=false;clearBanner();afterConnect();
+      showBanner("ok","<p><strong>✓ Catalogue reloaded</strong> at revision "+cat().revision+".</p>");})
+    .catch(function(err){showBanner("bad","<p><strong>✕ Reload failed:</strong> "+esc(errText(err))+"</p>");});},
+  "spike-start-fresh":function(){
+    confirmDialog("Start fresh in this folder?",
+      "<p>The spike manifest will be copied to <code>.anansigallery/catalogue.bak1.json</code> and replaced with a new, empty library catalogue. Spike sample files elsewhere in the folder are left alone.</p>",
+      "Start fresh",true).then(function(ok){
+      if(!ok)return;
+      readFileAt(state.root,[META_DIR,MANIFEST]).then(function(f){return f.text();})
+        .then(function(text){return writeFileAt(state.root,[META_DIR,BACKUP],text);})
+        .then(function(){
+          state.cat=newCatalogue();state.loadedRevision=null;state.spikeWarning=false;
+          return getDir(state.root,[META_DIR,"thumbs"],true)
+            .then(function(){return getDir(state.root,[META_DIR,"trash"],true);})
+            .then(function(){return saveCatalogue();});
+        }).then(function(){closeModal();afterConnect();
+          showBanner("ok","<p><strong>✓ Fresh library created</strong> in "+esc(state.root.name)+".</p>");})
+        .catch(function(err){showBanner("bad","<p><strong>✕ Could not start fresh:</strong> "+esc(errText(err))+"</p>");renderAll();});
+    });},
+  "filter-universe":function(el){state.universeFilter=el.getAttribute("data-id");state.view="roster";renderAll();},
+  "add-universe":function(){addUniverseDialog();},
+  "save-universe":function(){
+    var name=$("uni-name").value.trim();
+    if(!name){$("uni-name").focus();return;}
+    var u={id:uid(),name:name,sortOrder:cat().universes.length};
+    mutate(function(){cat().universes.push(u);},function(){
+      closeModal();state.universeFilter=u.id;state.view="roster";renderAll();});},
+  "rename-universe":function(el){var u=universeById(el.getAttribute("data-id"));if(u)renameUniverseDialog(u);},
+  "save-rename-universe":function(el){
+    var u=universeById(el.getAttribute("data-id"));var name=$("uni-name").value.trim();
+    if(!u||!name){$("uni-name").focus();return;}
+    mutate(function(){u.name=name;},function(){closeModal();renderAll();});},
+  "add-character":function(){addCharacterDialog();},
+  "save-character-new":function(el){createCharacterFromDialog(el.getAttribute("data-again")==="1");},
+  "open-character":function(el){state.characterId=el.getAttribute("data-id");state.categoryId=null;
+    state.view="character";state.importResults=null;renderAll();window.scrollTo(0,0);},
+  "back-roster":function(){state.view="roster";renderAll();},
+  "save-character":function(){
+    var ch=characterById(state.characterId);if(!ch)return;
+    var name=$("ch-name").value.trim();
+    if(!name){showBanner("bad","<p><strong>✕ Name cannot be empty.</strong></p>");return;}
+    mutate(function(){
+      ch.name=name;ch.alias=$("ch-alias").value.trim();
+      ch.universeId=$("ch-universe").value||null;
+      ch.priority=$("ch-priority").value;
+      ch.baseDescription=$("ch-base").value;
+      ch.knownGenerationIssues=$("ch-issues").checked;
+      ch.generationIssueNotes=$("ch-issue-notes").value;
+    },function(){showBanner("ok","<p><strong>✓ "+esc(ch.name)+" saved</strong> (revision "+cat().revision+").</p>");});},
+  "copy-base":function(){copyText($("ch-base").value,$("copy-base-feedback"));},
+  "select-category":function(el){syncImportPanel();state.categoryId=el.getAttribute("data-id");
+    state.importResults=null;renderAll();},
+  "add-category":function(){addCategoryDialog();},
+  "save-category":function(){
+    var label=$("cat-label").value.trim();if(!label){$("cat-label").focus();return;}
+    var ch=characterById(state.characterId);
+    var existing=cat().categoryDefs.filter(function(c){
+      return c.label.toLowerCase()===label.toLowerCase()||c.key===slugify(label);})[0];
+    mutate(function(){
+      var def=existing;
+      if(!def){
+        var key=slugify(label),base=key,k=2;
+        while(cat().categoryDefs.some(function(c){return c.key===key;})){key=base+"-"+k;k++;}
+        def={id:uid(),key:key,label:label,folderName:sanitizeFolder(label.replace(/\//g,"-")),
+          sortOrder:cat().categoryDefs.length,isDefault:false};
+        cat().categoryDefs.push(def);
+      }
+      if(!cat().characterCategories.some(function(x){return x.characterId===ch.id&&x.categoryId===def.id;}))
+        cat().characterCategories.push({characterId:ch.id,categoryId:def.id,
+          sortOrder:assignedCategories(ch.id).length});
+      state.categoryId=def.id;
+    },function(){closeModal();renderAll();});},
+  "import-pick":function(){syncImportPanel();$("file-import").click();},
+  "dismiss-import":function(){state.importResults=null;renderAll();},
+  "dup-placement":function(el){
+    var d=state.importResults.duplicates[parseInt(el.getAttribute("data-index"),10)];
+    if(!d)return;
+    var already=cat().placements.some(function(p){return p.assetId===d.assetId&&
+      p.collectionType==="character"&&p.collectionId===d.characterId&&p.categoryId===d.categoryId;});
+    if(already){d.placed=true;renderAll();return;}
+    mutate(function(){
+      cat().placements.push({id:uid(),assetId:d.assetId,collectionType:"character",
+        collectionId:d.characterId,categoryId:d.categoryId,isPrimary:false});
+      if(!cat().assetCharacters.some(function(x){return x.assetId===d.assetId&&x.characterId===d.characterId;}))
+        cat().assetCharacters.push({assetId:d.assetId,characterId:d.characterId});
+      d.placed=true;
+    });},
+  "open-asset":function(el){openAsset(el.getAttribute("data-id"));},
+  "close-modal":function(){closeModal();},
+  "confirm-yes":function(){var r=confirmResolver;confirmResolver=null;
+    $("modal-back").classList.remove("open");$("modal-box").innerHTML="";if(r)r(true);},
+  "copy-prompt":function(){copyText($("as-prompt").value,$("asset-feedback"));},
+  "copy-url":function(){copyText($("as-url").value.trim(),$("asset-feedback"));},
+  "open-url":function(){var u=$("as-url").value.trim();if(u)window.open(u,"_blank","noopener");},
+  "save-asset":function(){
+    var a=assetById(state.assetId);if(!a)return;
+    mutate(function(){
+      a.title=$("as-title").value.trim()||a.title;
+      a.prompt=$("as-prompt").value;
+      a.hostedUrl=$("as-url").value.trim();
+      a.recipeId=$("as-recipe").value||null;
+      a.tags=$("as-tags").value.split(",").map(function(t){return t.trim();}).filter(Boolean);
+      a.reviewState=$("as-review").value;
+      a.notes=$("as-notes").value;
+      a.updatedAt=nowIso();
+    },function(){openAsset(a.id);
+      var f=$("asset-feedback");if(f)f.textContent="✓ Saved (revision "+cat().revision+").";});},
+  "toggle-favorite":function(){
+    var a=assetById(state.assetId);if(!a)return;
+    mutate(function(){a.favorite=!a.favorite;a.updatedAt=nowIso();},function(){openAsset(a.id);});},
+  "set-cover":function(){
+    var a=assetById(state.assetId),ch=characterById(state.characterId);if(!a||!ch)return;
+    mutate(function(){ch.coverAssetId=(ch.coverAssetId===a.id)?null:a.id;},
+      function(){openAsset(a.id);});},
+  "remove-placement":function(){
+    var a=assetById(state.assetId);if(!a)return;
+    var total=cat().placements.filter(function(p){return p.assetId===a.id;}).length;
+    var msg=total<=1
+      ?"<p>This is the asset's <strong>only placement</strong>. Removing it leaves the asset unplaced — the record and the file remain in the library, but it will not appear in any category.</p><p>The file is <strong>not</strong> touched.</p>"
+      :"<p>Remove this placement? The asset keeps its other "+(total-1)+" placement(s). The file is <strong>not</strong> touched.</p>";
+    confirmDialog("Remove from this category?",msg,"Remove placement",false).then(function(ok){
+      if(!ok){openAsset(a.id);return;}
+      mutate(function(){
+        cat().placements=cat().placements.filter(function(p){return !(p.assetId===a.id&&
+          p.collectionType==="character"&&p.collectionId===state.characterId&&p.categoryId===state.categoryId);});
+      },function(){closeModal();renderAll();
+        showBanner("ok","<p><strong>✓ Placement removed.</strong> Record and file untouched.</p>");});
+    });},
+  "delete-record":function(){
+    var a=assetById(state.assetId);if(!a)return;
+    confirmDialog("Delete asset record?",
+      "<p>Delete the catalogue record for “"+esc(a.title)+"”, including its placements and character links?</p>"+
+      "<p>The image file at <code>"+esc(a.localRelativePath||"")+"</code> is <strong>not</strong> deleted — "+
+      "use Trash file for that. This cannot be undone from the app (the rotating manifest backup still holds the prior revision).</p>",
+      "Delete record",true).then(function(ok){
+      if(!ok){openAsset(a.id);return;}
+      mutate(function(){
+        cat().assets=cat().assets.filter(function(x){return x.id!==a.id;});
+        cat().placements=cat().placements.filter(function(p){return p.assetId!==a.id;});
+        cat().assetCharacters=cat().assetCharacters.filter(function(x){return x.assetId!==a.id;});
+        cat().characters.forEach(function(c){if(c.coverAssetId===a.id)c.coverAssetId=null;});
+        if(thumbUrls[a.id]){URL.revokeObjectURL(thumbUrls[a.id]);delete thumbUrls[a.id];}
+      },function(){closeModal();renderAll();
+        showBanner("ok","<p><strong>✓ Record deleted.</strong> The file remains on disk.</p>");});
+    });},
+  "trash-file":function(){
+    var a=assetById(state.assetId);if(!a)return;
+    confirmDialog("Trash this file?",
+      "<p>Move <code>"+esc(a.localRelativePath||"")+"</code> to <code>.anansigallery/trash/</code>?</p>"+
+      "<p>The record stays, marked as trashed, and the file can be restored from this panel. Nothing is permanently erased.</p>",
+      "Move to trash",true).then(function(ok){
+      if(!ok){openAsset(a.id);return;}
+      trashAssetFile(a).then(function(){return saveCatalogue();})
+        .then(function(){renderAll();openAsset(a.id);
+          showBanner("ok","<p><strong>🗑 File moved to trash.</strong> Restore it any time from the asset panel.</p>");})
+        .catch(function(err){showBanner("bad","<p><strong>✕ Trash failed:</strong> "+esc(errText(err))+"</p>");
+          renderAll();openAsset(a.id);});
+    });},
+  "restore-file":function(){
+    var a=assetById(state.assetId);if(!a)return;
+    restoreAssetFile(a).then(function(){return saveCatalogue();})
+      .then(function(){renderAll();openAsset(a.id);
+        showBanner("ok","<p><strong>✓ File restored</strong> to <code>"+esc(a.localRelativePath)+"</code>.</p>");})
+      .catch(function(err){showBanner("bad","<p><strong>✕ Restore failed:</strong> "+esc(errText(err))+"</p>");
+        renderAll();openAsset(a.id);});},
+  "relink":function(){state.relinkAssetId=state.assetId;$("file-relink").click();},
+  "open-recipes":function(){recipesDialog(null);},
+  "edit-recipe":function(el){recipesDialog(el.getAttribute("data-id"));},
+  "save-recipe":function(){
+    var name=$("rec-name").value.trim();if(!name){$("rec-name").focus();return;}
+    var strengthRaw=$("rec-strength").value.trim();
+    var strength=strengthRaw===""?null:parseFloat(strengthRaw);
+    if(strengthRaw!==""&&isNaN(strength)){showBanner("bad","<p><strong>✕ LoRA strength must be a number</strong> (e.g. 0.8).</p>");return;}
+    var id=$("rec-id").value;
+    mutate(function(){
+      var r=id?recipeById(id):null;
+      if(!r){r={id:uid()};cat().recipes.push(r);}
+      r.name=name;r.platform=$("rec-platform").value.trim();
+      r.baseModel=$("rec-model").value.trim();r.lora=$("rec-lora").value.trim();
+      r.loraStrength=strength;r.notes=$("rec-notes").value;
+      if(!state.importPanel.recipeId)state.importPanel.recipeId=r.id;
+    },function(){recipesDialog(null);renderAll();});},
+  "export-catalogue":function(){exportCatalogue();},
+  "restore-catalogue":function(){$("file-restore").click();}
+};
+
+/* ================= wiring ================= */
+document.addEventListener("click",function(ev){
+  var el=ev.target.closest?ev.target.closest("[data-action]"):null;
+  if(!el)return;
+  var fn=actions[el.getAttribute("data-action")];
+  if(fn){ev.preventDefault();fn(el,ev);}
+});
+document.addEventListener("input",function(ev){
+  if(ev.target.id==="roster-search"){
+    state.search=ev.target.value;
+    var pos=ev.target.selectionStart;
+    renderAll();
+    var s=$("roster-search");if(s){s.focus();try{s.setSelectionRange(pos,pos);}catch(e){}}
+  }
+  if(["imp-recipe","imp-url","imp-prompt","imp-rename"].indexOf(ev.target.id)>=0)syncImportPanel();
+});
+document.addEventListener("change",function(ev){
+  if(ev.target.id==="roster-sort"){state.sort=ev.target.value;renderAll();}
+  if(["imp-recipe","imp-url","imp-prompt","imp-rename"].indexOf(ev.target.id)>=0)syncImportPanel();
+});
+document.addEventListener("keydown",function(ev){
+  if(ev.key==="Escape"&&$("modal-back").classList.contains("open"))closeModal();
+  if(ev.key==="Enter"&&ev.target.id==="uni-name"){
+    var btn=document.querySelector("[data-action='save-universe'],[data-action='save-rename-universe']");
+    if(btn)btn.click();}
+  if(ev.key==="Enter"&&ev.target.id==="cat-label"){
+    var b2=document.querySelector("[data-action='save-category']");if(b2)b2.click();}
+});
+$("modal-back").addEventListener("click",function(ev){
+  if(ev.target===$("modal-back"))closeModal();});
+$("file-import").addEventListener("change",function(ev){
+  importFiles(ev.target.files);ev.target.value="";});
+$("file-restore").addEventListener("change",function(ev){
+  if(ev.target.files&&ev.target.files[0])restoreCatalogue(ev.target.files[0]);
+  ev.target.value="";});
+$("file-relink").addEventListener("change",function(ev){
+  var file=ev.target.files&&ev.target.files[0];ev.target.value="";
+  var a=assetById(state.relinkAssetId);
+  if(!file||!a)return;
+  relinkAsset(a,file).then(function(done){
+    if(!done){openAsset(a.id);return;}
+    return saveCatalogue().then(function(){renderAll();openAsset(a.id);
+      showBanner("ok","<p><strong>✓ Relinked.</strong> File restored to <code>"+esc(a.localRelativePath)+"</code>.</p>");});
+  }).catch(function(err){showBanner("bad","<p><strong>✕ Relink failed:</strong> "+esc(errText(err))+"</p>");
+    renderAll();openAsset(a.id);});
+});
+/* drag & drop into the open category (delegated; dropzone re-renders) */
+document.addEventListener("dragover",function(ev){
+  var dz=ev.target.closest?ev.target.closest("#dropzone"):null;
+  if(dz){ev.preventDefault();dz.classList.add("drag");}
+});
+document.addEventListener("dragleave",function(ev){
+  var dz=ev.target.closest?ev.target.closest("#dropzone"):null;
+  if(dz)dz.classList.remove("drag");
+});
+document.addEventListener("drop",function(ev){
+  var dz=ev.target.closest?ev.target.closest("#dropzone"):null;
+  if(dz){ev.preventDefault();dz.classList.remove("drag");
+    if(ev.dataTransfer&&ev.dataTransfer.files.length)importFiles(ev.dataTransfer.files);}
+});
+
+/* debug/testing handle (state inspection only) */
+window.AnansiGallery={state:state,renderAll:renderAll,newCatalogue:newCatalogue};
+
+renderAll();
+tryAutoReconnect();
 </script>
 </body>
 </html>
