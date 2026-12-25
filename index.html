@@ -196,6 +196,12 @@ main{padding:20px 22px 64px;min-width:0}
 .cat-btns{display:flex;flex-wrap:wrap;gap:6px;margin:0}
 .assign-create{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-top:10px}
 .assign-create .assign-field{flex:1 1 200px}
+.assign-create .assign-universe-field{flex:1.3 1 300px}
+.inline-universe-row{display:flex;gap:6px;align-items:center}
+.inline-universe-row input{flex:1 1 auto;min-width:0}
+.inline-universe-row button{flex:none}
+.inline-error{color:var(--bad);font-weight:600}
+.inline-ok{color:var(--ok);font-weight:600}
 .visually-hidden{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
 .inbox-card{scroll-margin-top:calc(var(--toolbar-h,64px) + 200px)}
 main.main-inbox{padding-bottom:240px}
@@ -265,7 +271,10 @@ var state={
   assetId:null, relinkAssetId:null,
   inbox:{selected:{},lastClickedId:null,sort:"date",mode:"grid",seqIndex:0,
     assign:{characterId:"",categoryId:"",recipeId:null,prompt:"",search:""},
-    showCreate:false,results:null,assignResults:null,undo:null,busy:false}
+    showCreate:false,results:null,assignResults:null,undo:null,busy:false,
+    inlineCharName:"",inlineCharUniverseId:null,statusMessage:"",
+    newUniverseOpen:false,newUniverseName:"",newUniverseError:"",
+    newUniverseStatus:"",newUniverseReturnTo:""}
 };
 var thumbUrls={}; /* assetId -> object URL */
 
@@ -658,11 +667,50 @@ function loadThumbs(){
   });
 }
 
-function universeOptions(selectedId,includeUnassigned){
+function universeOptions(selectedId,includeUnassigned,includeNew){
   var h=includeUnassigned?'<option value="">— Unassigned —</option>':"";
   cat().universes.slice().sort(function(a,b){return a.name.localeCompare(b.name);}).forEach(function(u){
     h+='<option value="'+esc(u.id)+'"'+(u.id===selectedId?" selected":"")+'>'+esc(u.name)+'</option>';});
+  if(includeNew)h+='<option value="__new__"'+(selectedId==="__new__"?" selected":"")+'>+ New universe…</option>';
   return h;
+}
+/* Inline universe creation (mid-sort): one validation/creation path shared by
+   the sidebar dialog, the assignment dock, and the Add Character dialog.
+   The duplicate check covers both the display name and the on-disk folder
+   the universe would file under. Rejects with a user-ready message. */
+function universeNameError(name,excludeId){
+  var trimmed=String(name||"").trim();
+  if(!trimmed)return "✕ Universe name is required.";
+  var folder=sanitizeFolder(trimmed).toLowerCase();
+  if(["_inbox","_unassigned",".anansigallery"].indexOf(folder)>=0)
+    return "✕ “"+trimmed+"” is reserved for the library's own folders — pick another name.";
+  var dup=cat().universes.filter(function(u){return u.id!==excludeId&&
+    (u.name.trim().toLowerCase()===trimmed.toLowerCase()||
+     sanitizeFolder(u.name).toLowerCase()===folder);})[0];
+  if(dup)return "✕ A universe named “"+dup.name+"” already exists.";
+  return null;
+}
+function createUniverse(name){
+  var trimmed=String(name||"").trim();
+  var problem=universeNameError(trimmed,null);
+  if(problem)return Promise.reject(new Error(problem));
+  var u={id:uid(),name:trimmed,sortOrder:cat().universes.length};
+  cat().universes.push(u);
+  return saveCatalogue().then(function(){return u;},function(err){
+    cat().universes=cat().universes.filter(function(x){return x.id!==u.id;});
+    throw new Error("✕ Universe not created — catalogue could not be saved: "+errText(err));
+  });
+}
+/* Surgical refreshes: touch only the sidebar / one select, so triage scroll,
+   selection, and half-typed form state survive universe creation. */
+function refreshSidebar(){
+  var side=document.querySelector(".sidebar");if(!side)return;
+  var top=side.scrollTop;side.innerHTML=sidebarHtml();side.scrollTop=top;
+}
+function refreshUniverseSelectEl(sel,selectedId){
+  if(!sel)return;
+  sel.innerHTML=universeOptions(selectedId,true,true);
+  sel.value=selectedId||"";
 }
 function priorityOptions(sel){return ["High","Normal","Low"].map(function(p){
   return '<option value="'+p+'"'+(p===sel?" selected":"")+'>'+p+'</option>';}).join("");}
@@ -890,7 +938,8 @@ function assignmentBarHtml(list){
      syncAssignBar, hotkeys, and assignment logic are untouched. */
   var h='<section class="panel assign-bar" aria-label="Assignment bar"'+renameHint+'>'+
     '<div class="assign-head"><h2>Assign</h2>'+
-    '<p class="assign-target muted small-text" role="status">'+targetText+
+    '<p class="assign-target muted small-text" role="status" id="assign-target-text">'+targetText+
+    (state.inbox.statusMessage?' <span class="inline-ok">'+esc(state.inbox.statusMessage)+'</span>':"")+
     (dest?' Destination: <code>'+esc(dest)+'</code>':"")+'</p>'+
     '<div class="assign-actions">'+
     (state.inbox.mode==="grid"
@@ -919,14 +968,28 @@ function assignmentBarHtml(list){
     '<textarea id="assign-prompt" rows="1" placeholder="Shared prompt — optional; blank keeps existing…">'+esc(a.prompt)+'</textarea></div>'+
     '</div>';
   if(state.inbox.showCreate){
+    var ib=state.inbox;
+    var uniSel=ib.newUniverseOpen?"__new__":
+      (ib.inlineCharUniverseId!=null?ib.inlineCharUniverseId:
+        ((state.universeFilter!=="all"&&state.universeFilter!=="unassigned")?state.universeFilter:""));
+    var feedback=ib.newUniverseError
+      ?'<span class="small-text inline-error" id="inline-create-feedback" role="alert">'+esc(ib.newUniverseError)+'</span>'
+      :(ib.newUniverseStatus
+        ?'<span class="small-text inline-ok" id="inline-create-feedback" role="status">'+esc(ib.newUniverseStatus)+'</span>'
+        :'<span class="muted small-text" id="inline-create-feedback">Gets the five default categories; details can come later.</span>');
     h+='<div class="assign-create">'+
       '<div class="assign-field"><label class="visually-hidden" for="inline-char-name">New character name</label>'+
-      '<input id="inline-char-name" placeholder="New character name, e.g. Dinah Laurel Lance"></div>'+
-      '<div class="assign-field"><label class="visually-hidden" for="inline-char-universe">Universe</label>'+
-      '<select id="inline-char-universe" aria-label="Universe for new character">'+universeOptions(
-        (state.universeFilter!=="all"&&state.universeFilter!=="unassigned")?state.universeFilter:"",true)+'</select></div>'+
+      '<input id="inline-char-name" placeholder="New character name, e.g. Dinah Laurel Lance" value="'+esc(ib.inlineCharName)+'"></div>'+
+      '<div class="assign-field assign-universe-field">'+
+      '<label class="visually-hidden" for="inline-char-universe">Universe</label>'+
+      '<select id="inline-char-universe" aria-label="Universe for new character"'+(ib.newUniverseOpen?" hidden":"")+'>'+
+        universeOptions(uniSel,true,true)+'</select>'+
+      '<div class="inline-universe-row" id="inline-universe-row"'+(ib.newUniverseOpen?"":" hidden")+'>'+
+      '<input id="inline-universe-name" placeholder="New universe name, e.g. Marvel" aria-label="New universe name" value="'+esc(ib.newUniverseName)+'">'+
+      '<button type="button" class="small" data-action="create-inline-universe" aria-label="Create universe">Create</button>'+
+      '<button type="button" class="ghost small" data-action="cancel-inline-universe">Cancel</button></div></div>'+
       '<button type="button" class="small" data-action="create-inline-character">Create &amp; select</button>'+
-      '<span class="muted small-text">Gets the five default categories; details can come later.</span></div>';
+      feedback+'</div>';
   }
   h+='</section>';
   return h;
@@ -1060,28 +1123,66 @@ function confirmDialog(title,bodyHtml,confirmLabel,danger){
 function addUniverseDialog(){
   openModal(modalHead("Add universe")+
     '<div class="field"><label for="uni-name">Universe name</label>'+
-    '<input id="uni-name" placeholder="e.g. DC Comics"></div>'+
+    '<input id="uni-name" placeholder="e.g. DC Comics">'+
+    '<p class="small-text inline-error" id="uni-error" role="alert" style="margin:6px 0 0" hidden></p></div>'+
     '<p class="muted small-text">Universes are sorting only. The name also becomes the top folder for its artwork.</p>'+
     '<div class="btn-row"><button type="button" data-action="save-universe">Create universe</button></div>');
+}
+function showUniError(msg){
+  var e=$("uni-error");if(e){e.textContent=msg;e.hidden=false;}
+  var n=$("uni-name");if(n){n.focus();n.select();}
 }
 function renameUniverseDialog(u){
   var prefix=sanitizeFolder(u.name)+"/";
   var affected=cat().assets.filter(function(a){return a.localRelativePath&&a.localRelativePath.indexOf(prefix)===0;}).length;
   openModal(modalHead("Rename universe")+
-    '<div class="field"><label for="uni-name">Universe name</label><input id="uni-name" value="'+esc(u.name)+'"></div>'+
+    '<div class="field"><label for="uni-name">Universe name</label><input id="uni-name" value="'+esc(u.name)+'">'+
+    '<p class="small-text inline-error" id="uni-error" role="alert" style="margin:6px 0 0" hidden></p></div>'+
     (affected?'<div class="issue-note"><strong>⚠ Folder not renamed in this slice.</strong> '+affected+
       ' asset file(s) live under <code>'+esc(prefix)+'</code>. Renaming changes the label and where <em>new</em> imports go; '+
       'existing files stay put and keep working. Folder moves arrive with the hardening slice.</div>':"")+
     '<div class="btn-row"><button type="button" data-action="save-rename-universe" data-id="'+esc(u.id)+'">Rename</button></div>');
 }
+/* Add Character dialog's in-place universe creation (same swap as the dock). */
+var dialogUniverse={open:false,name:"",error:"",returnTo:""};
+function setDialogUniverseFeedback(text,kind){
+  var el=$("new-universe-feedback");if(!el)return;
+  el.textContent=text;
+  el.className="small-text"+(kind==="error"?" inline-error":kind==="ok"?" inline-ok":" muted");
+  el.setAttribute("role",kind==="error"?"alert":"status");
+}
+function openDialogUniverse(){
+  dialogUniverse.open=true;dialogUniverse.error="";
+  var sel=$("new-universe"),row=$("new-universe-row"),input=$("new-universe-name");
+  if(sel){sel.value="__new__";sel.hidden=true;}
+  if(row)row.hidden=false;
+  setDialogUniverseFeedback("Name the new universe — Enter creates it, Esc goes back.","");
+  if(input){input.focus();input.select();}
+}
+function closeDialogUniverse(selectedId){
+  dialogUniverse.open=false;dialogUniverse.error="";
+  dialogUniverse.returnTo=selectedId||"";
+  var sel=$("new-universe"),row=$("new-universe-row");
+  refreshUniverseSelectEl(sel,dialogUniverse.returnTo);
+  if(sel){sel.hidden=false;sel.focus();}
+  if(row)row.hidden=true;
+}
 function addCharacterDialog(){
   var sel=(state.universeFilter!=="all"&&state.universeFilter!=="unassigned")?state.universeFilter:"";
+  dialogUniverse={open:false,name:"",error:"",returnTo:sel};
   openModal(modalHead("Add character")+
-    '<div class="field"><label for="new-name">Name</label><input id="new-name" placeholder="e.g. Dinah Laurel Lance"></div>'+
+    '<div class="field"><label for="new-name">Name</label><input id="new-name" placeholder="e.g. Dinah Laurel Lance">'+
+    '<p class="small-text inline-error" id="new-character-feedback" role="alert" style="margin:6px 0 0" hidden></p></div>'+
     '<div class="grid2"><div class="field"><label for="new-alias">Alias / hero name <span class="faint">(optional)</span></label>'+
     '<input id="new-alias" placeholder="e.g. Black Canary"></div>'+
     '<div class="field"><label for="new-priority">Priority</label><select id="new-priority">'+priorityOptions("Normal")+'</select></div></div>'+
-    '<div class="field"><label for="new-universe">Universe</label><select id="new-universe">'+universeOptions(sel,true)+'</select></div>'+
+    '<div class="field"><label for="new-universe">Universe</label>'+
+    '<select id="new-universe">'+universeOptions(sel,true,true)+'</select>'+
+    '<div class="inline-universe-row" id="new-universe-row" hidden>'+
+    '<input id="new-universe-name" placeholder="New universe name, e.g. Marvel" aria-label="New universe name">'+
+    '<button type="button" class="small" data-action="create-dialog-universe" aria-label="Create universe">Create</button>'+
+    '<button type="button" class="ghost small" data-action="cancel-dialog-universe">Cancel</button></div>'+
+    '<p class="small-text muted" id="new-universe-feedback" role="status" style="margin:6px 0 0"></p></div>'+
     '<p class="muted small-text">New characters get Costume, Action, Casual, Dinner and Beach/Pool automatically. '+
     'Base Description and artwork can come later.</p>'+
     '<div class="btn-row"><button type="button" data-action="save-character-new" data-again="0">Save character</button>'+
@@ -1446,6 +1547,42 @@ function syncAssignBar(){
   if(pr)a.prompt=pr.value;
   if(sr)a.search=sr.value;
 }
+function syncInlineCreate(){
+  var n=$("inline-char-name"),u=$("inline-char-universe"),un=$("inline-universe-name");
+  if(n)state.inbox.inlineCharName=n.value;
+  if(u&&u.value!=="__new__"&&!state.inbox.newUniverseOpen)
+    state.inbox.inlineCharUniverseId=u.value;
+  if(un)state.inbox.newUniverseName=un.value;
+}
+function setInlineCreateFeedback(text,kind){
+  var el=$("inline-create-feedback");if(!el)return;
+  el.textContent=text;
+  el.className="small-text"+(kind==="error"?" inline-error":kind==="ok"?" inline-ok":" muted");
+  el.setAttribute("role",kind==="error"?"alert":"status");
+}
+/* The universe selector swaps in place for a name input — same dock height,
+   so the grid underneath does not shift while sorting. */
+function openInlineUniverse(){
+  var ib=state.inbox;syncInlineCreate();
+  ib.newUniverseReturnTo=ib.inlineCharUniverseId!=null?ib.inlineCharUniverseId:"";
+  ib.newUniverseOpen=true;ib.newUniverseError="";ib.newUniverseStatus="";
+  var sel=$("inline-char-universe"),row=$("inline-universe-row"),input=$("inline-universe-name");
+  if(sel){sel.value="__new__";sel.hidden=true;}
+  if(row)row.hidden=false;
+  setInlineCreateFeedback("Name the new universe — Enter creates it, Esc goes back.","");
+  if(input){input.focus();input.select();}
+}
+function closeInlineUniverse(selectedId,focusTarget){
+  var ib=state.inbox;
+  ib.newUniverseOpen=false;ib.newUniverseError="";
+  ib.inlineCharUniverseId=selectedId||"";
+  var sel=$("inline-char-universe"),row=$("inline-universe-row");
+  refreshUniverseSelectEl(sel,ib.inlineCharUniverseId);
+  if(sel)sel.hidden=false;
+  if(row)row.hidden=true;
+  if(focusTarget==="name"){var n=$("inline-char-name");if(n)n.focus();}
+  else if(sel)sel.focus();
+}
 function moveLibraryFile(fromParts,toParts){
   return readFileAt(state.root,fromParts).then(function(f){
     return f.arrayBuffer().then(function(buf){
@@ -1492,6 +1629,7 @@ function assignOne(asset,ch,catDef,bar,results,undoItems){
 }
 function doAssign(){
   if(state.inbox.busy)return Promise.resolve();
+  state.inbox.statusMessage="";
   syncAssignBar();
   var bar=state.inbox.assign;
   var ch=bar.characterId?characterById(bar.characterId):null;
@@ -1583,6 +1721,7 @@ function undoAssign(){
   });
 }
 function toggleInboxSelection(id,shiftKey){
+  state.inbox.statusMessage="";
   var list=sortedInboxAssets();
   if(shiftKey&&state.inbox.lastClickedId&&state.inbox.lastClickedId!==id){
     var ids=list.map(function(a){return a.id;});
@@ -1693,8 +1832,14 @@ function restoreCatalogue(file){
 
 /* ================= actions ================= */
 function createCharacterFromDialog(again){
+  if(dialogUniverse.open||$("new-universe").value==="__new__"){
+    dialogUniverse.error="✕ Create the new universe first, or Cancel/Esc to pick an existing one.";
+    setDialogUniverseFeedback(dialogUniverse.error,"error");
+    var un=$("new-universe-name");if(un)un.focus();return;}
   var name=$("new-name").value.trim();
-  if(!name){$("new-name").focus();showBanner("bad","<p><strong>✕ Name is required</strong> to create a character.</p>");return;}
+  if(!name){var f=$("new-character-feedback");
+    if(f){f.textContent="✕ Name is required to create a character.";f.hidden=false;}
+    $("new-name").focus();return;}
   var universeId=$("new-universe").value||null;
   var ch={id:uid(),universeId:universeId,name:name,alias:$("new-alias").value.trim(),
     baseDescription:"",knownGenerationIssues:false,generationIssueNotes:"",
@@ -1738,16 +1883,31 @@ var actions={
     });},
   "filter-universe":function(el){state.universeFilter=el.getAttribute("data-id");state.view="roster";renderAll();},
   "add-universe":function(){addUniverseDialog();},
-  "save-universe":function(){
-    var name=$("uni-name").value.trim();
-    if(!name){$("uni-name").focus();return;}
-    var u={id:uid(),name:name,sortOrder:cat().universes.length};
-    mutate(function(){cat().universes.push(u);},function(){
-      closeModal();state.universeFilter=u.id;state.view="roster";renderAll();});},
+  "save-universe":function(el){
+    el.disabled=true;
+    createUniverse($("uni-name").value).then(function(u){
+      closeModal();
+      if(state.view==="inbox"){
+        /* Created mid-sort from the sidebar: stay in triage — selection,
+           scroll, and assignment state are untouched. */
+        refreshSidebar();
+        if(state.inbox.showCreate&&!state.inbox.newUniverseOpen){
+          state.inbox.inlineCharUniverseId=u.id;
+          refreshUniverseSelectEl($("inline-char-universe"),u.id);
+          state.inbox.newUniverseStatus="✓ Universe “"+u.name+"” created and selected.";
+          setInlineCreateFeedback(state.inbox.newUniverseStatus,"ok");
+        }
+        return;
+      }
+      state.universeFilter=u.id;state.view="roster";renderAll();
+    }).catch(function(err){
+      el.disabled=false;showUniError(err.message||errText(err));});},
   "rename-universe":function(el){var u=universeById(el.getAttribute("data-id"));if(u)renameUniverseDialog(u);},
   "save-rename-universe":function(el){
-    var u=universeById(el.getAttribute("data-id"));var name=$("uni-name").value.trim();
-    if(!u||!name){$("uni-name").focus();return;}
+    var u=universeById(el.getAttribute("data-id"));if(!u)return;
+    var name=$("uni-name").value.trim();
+    var problem=universeNameError(name,u.id);
+    if(problem){showUniError(problem);return;}
     mutate(function(){u.name=name;},function(){closeModal();renderAll();});},
   "add-character":function(){addCharacterDialog();},
   "save-character-new":function(el){createCharacterFromDialog(el.getAttribute("data-again")==="1");},
@@ -1923,15 +2083,66 @@ var actions={
     state.inbox.seqIndex=Math.min(sortedInboxAssets().length-1,state.inbox.seqIndex+1);renderAll();},
   "assign-category":function(el){syncAssignBar();
     state.inbox.assign.categoryId=el.getAttribute("data-id");renderAll();},
-  "toggle-inline-create":function(){syncAssignBar();
-    state.inbox.showCreate=!state.inbox.showCreate;renderAll();
-    var n=$("inline-char-name");if(n)n.focus();},
+  "toggle-inline-create":function(){syncAssignBar();syncInlineCreate();
+    state.inbox.showCreate=!state.inbox.showCreate;
+    if(state.inbox.showCreate){
+      if(state.inbox.inlineCharUniverseId==null)
+        state.inbox.inlineCharUniverseId=
+          (state.universeFilter!=="all"&&state.universeFilter!=="unassigned")?state.universeFilter:"";
+      state.inbox.newUniverseStatus="";
+    }
+    renderAll();
+    var n=state.inbox.newUniverseOpen?$("inline-universe-name"):$("inline-char-name");
+    if(n)n.focus();},
+  "create-inline-universe":function(el){
+    var input=$("inline-universe-name");if(!input)return;
+    state.inbox.newUniverseName=input.value;
+    el.disabled=true;
+    createUniverse(input.value).then(function(u){
+      state.inbox.newUniverseName="";
+      state.inbox.newUniverseStatus="✓ Universe “"+u.name+"” created and selected.";
+      refreshSidebar();
+      closeInlineUniverse(u.id,"name");
+      setInlineCreateFeedback(state.inbox.newUniverseStatus,"ok");
+    }).catch(function(err){
+      el.disabled=false;
+      state.inbox.newUniverseError=err.message||errText(err);
+      setInlineCreateFeedback(state.inbox.newUniverseError,"error");
+      input.focus();input.select();
+    });},
+  "cancel-inline-universe":function(){
+    state.inbox.newUniverseStatus="";
+    closeInlineUniverse(state.inbox.newUniverseReturnTo||"","select");
+    setInlineCreateFeedback("Gets the five default categories; details can come later.","");},
+  "create-dialog-universe":function(el){
+    var input=$("new-universe-name");if(!input)return;
+    dialogUniverse.name=input.value;
+    el.disabled=true;
+    createUniverse(input.value).then(function(u){
+      dialogUniverse.name="";
+      refreshSidebar();
+      closeDialogUniverse(u.id);
+      setDialogUniverseFeedback("✓ Universe “"+u.name+"” created and selected.","ok");
+    }).catch(function(err){
+      el.disabled=false;
+      dialogUniverse.error=err.message||errText(err);
+      setDialogUniverseFeedback(dialogUniverse.error,"error");
+      input.focus();input.select();
+    });},
+  "cancel-dialog-universe":function(){
+    closeDialogUniverse(dialogUniverse.returnTo||"");
+    setDialogUniverseFeedback("","");},
   "create-inline-character":function(){
-    syncAssignBar();
+    syncAssignBar();syncInlineCreate();
+    if(state.inbox.newUniverseOpen){
+      state.inbox.newUniverseError="✕ Create the new universe first, or Cancel/Esc to pick an existing one.";
+      setInlineCreateFeedback(state.inbox.newUniverseError,"error");
+      var un=$("inline-universe-name");if(un)un.focus();return;}
     var name=$("inline-char-name").value.trim();
     if(!name){$("inline-char-name").focus();
-      showBanner("bad","<p><strong>✕ Name is required</strong> to create a character.</p>");return;}
-    var universeId=$("inline-char-universe").value||null;
+      setInlineCreateFeedback("✕ Name is required to create a character.","error");return;}
+    var universeId=state.inbox.inlineCharUniverseId||null;
+    var scrollY=window.scrollY;
     var ch={id:uid(),universeId:universeId,name:name,alias:"",
       baseDescription:"",knownGenerationIssues:false,generationIssueNotes:"",
       priority:"Normal",coverAssetId:null,sortOrder:cat().characters.length};
@@ -1941,8 +2152,10 @@ var actions={
         cat().characterCategories.push({characterId:ch.id,categoryId:c.id,sortOrder:i});});
     },function(){
       state.inbox.assign.characterId=ch.id;state.inbox.assign.search="";
-      state.inbox.showCreate=false;renderAll();
-      showBanner("ok","<p><strong>✓ "+esc(name)+" created and selected.</strong> Still in triage — assign away.</p>");});},
+      state.inbox.showCreate=false;state.inbox.inlineCharName="";
+      state.inbox.newUniverseStatus="";
+      state.inbox.statusMessage="✓ "+name+" created and selected — assign away.";
+      renderAll();window.scrollTo(0,scrollY);});},
   "do-assign":function(){doAssign();},
   "undo-assign":function(){undoAssign();},
   "export-catalogue":function(){exportCatalogue();},
@@ -1969,6 +2182,9 @@ document.addEventListener("input",function(ev){
     var sel=$("assign-character");
     if(sel)sel.innerHTML=assignCharacterOptionsHtml();}
   if(["assign-recipe","assign-prompt"].indexOf(ev.target.id)>=0)syncAssignBar();
+  if(ev.target.id==="inline-char-name")state.inbox.inlineCharName=ev.target.value;
+  if(ev.target.id==="inline-universe-name")state.inbox.newUniverseName=ev.target.value;
+  if(ev.target.id==="new-universe-name")dialogUniverse.name=ev.target.value;
 });
 document.addEventListener("change",function(ev){
   if(ev.target.id==="roster-sort"){state.sort=ev.target.value;renderAll();}
@@ -1976,8 +2192,22 @@ document.addEventListener("change",function(ev){
   if(ev.target.id==="inbox-sort"){syncAssignBar();state.inbox.sort=ev.target.value;renderAll();}
   if(ev.target.id==="assign-character"){syncAssignBar();renderAll();}
   if(["assign-recipe","assign-prompt"].indexOf(ev.target.id)>=0)syncAssignBar();
+  if(ev.target.id==="inline-char-universe"){
+    if(ev.target.value==="__new__")openInlineUniverse();
+    else state.inbox.inlineCharUniverseId=ev.target.value;}
+  if(ev.target.id==="new-universe"){
+    if(ev.target.value==="__new__")openDialogUniverse();
+    else dialogUniverse.returnTo=ev.target.value;}
 });
 document.addEventListener("keydown",function(ev){
+  if(ev.key==="Enter"&&ev.target.id==="inline-universe-name"){ev.preventDefault();
+    var bu=document.querySelector("[data-action='create-inline-universe']");if(bu)bu.click();return;}
+  if(ev.key==="Escape"&&ev.target.id==="inline-universe-name"){ev.preventDefault();
+    var bx=document.querySelector("[data-action='cancel-inline-universe']");if(bx)bx.click();return;}
+  if(ev.key==="Enter"&&ev.target.id==="new-universe-name"){ev.preventDefault();
+    var bd=document.querySelector("[data-action='create-dialog-universe']");if(bd)bd.click();return;}
+  if(ev.key==="Escape"&&ev.target.id==="new-universe-name"){ev.preventDefault();
+    var bc2=document.querySelector("[data-action='cancel-dialog-universe']");if(bc2)bc2.click();return;}
   if(ev.key==="Escape"&&$("modal-back").classList.contains("open"))closeModal();
   if(state.view==="inbox"&&state.cat&&!$("modal-back").classList.contains("open")&&
      !ev.ctrlKey&&!ev.metaKey&&!ev.altKey&&/^[1-5]$/.test(ev.key)&&
@@ -2034,7 +2264,8 @@ document.addEventListener("drop",function(ev){
 window.AnansiGallery={state:state,renderAll:renderAll,newCatalogue:newCatalogue,
   loadCatalogueFromRoot:loadCatalogueFromRoot,saveCatalogue:saveCatalogue,
   importFiles:importFiles,stageFiles:stageFiles,doAssign:doAssign,undoAssign:undoAssign,
-  inboxAssets:inboxAssets,sortedInboxAssets:sortedInboxAssets};
+  inboxAssets:inboxAssets,sortedInboxAssets:sortedInboxAssets,
+  createUniverse:createUniverse,universeNameError:universeNameError};
 
 window.addEventListener("resize",syncToolbarHeight);
 renderAll();
