@@ -253,6 +253,11 @@ main.main-inbox{padding-bottom:240px}
 .mode-toggle{display:flex;gap:8px;flex-wrap:wrap}
 
 /* ensembles / projects / placements (slice 3) */
+.collection-card-wrap{position:relative}
+.collection-card-wrap.selected .card{border-color:var(--gold);box-shadow:0 0 0 2px var(--gold) inset}
+.collection-select{position:absolute;top:8px;left:8px;z-index:2;min-height:36px;padding:4px 11px;
+  font-size:.86rem;background:rgba(16,12,26,.92);color:var(--ink);border:1.5px solid var(--line2)}
+.collection-card-wrap.selected .collection-select{background:var(--panel3);border-color:var(--gold);font-weight:700}
 .member-chips{display:flex;flex-wrap:wrap;gap:8px;margin:10px 0}
 .member-chip{display:inline-flex;align-items:center;gap:2px;border:1.5px solid var(--line2);
   border-radius:999px;padding:2px 4px 2px 12px;background:var(--panel2)}
@@ -482,8 +487,8 @@ function makeLastUndo(kind,label,items,entryId,iso){
    rather than breaking an otherwise valid catalogue. */
 function normalizeLastUndoShape(u){
   if(!u||typeof u!=="object"||Array.isArray(u))return null;
-  if(["assign","reassign","delete-record"].indexOf(u.kind)<0)return null;
-  if(u.kind==="delete-record"){
+  if(["assign","reassign","delete-record","delete-projects"].indexOf(u.kind)<0)return null;
+  if(u.kind==="delete-record"||u.kind==="delete-projects"){
     if(typeof u.entryId!=="string"||!u.entryId)return null;
   }else{
     if(!Array.isArray(u.items)||!u.items.length)return null;
@@ -501,7 +506,7 @@ function validateCatalogue(c){
   for(var i=0;i<keys.length;i++){if(!Array.isArray(c[keys[i]]))return "Missing or invalid array: "+keys[i];}
   /* Optional-on-disk arrays (older catalogues load as-is); if present they
      must be arrays. normalizeCatalogue fills the defaults. */
-  var optKeys=["ensembles","projects","ensembleMembers","projectMembers","recentCharacterIds","recentEnsembleIds","recentProjectIds","trashedAssets","nearDupIgnore","deletedRecords"];
+  var optKeys=["ensembles","projects","ensembleMembers","projectMembers","recentCharacterIds","recentEnsembleIds","recentProjectIds","trashedAssets","nearDupIgnore","deletedRecords","deletedProjects"];
   for(var j=0;j<optKeys.length;j++){
     if(c[optKeys[j]]!=null&&!Array.isArray(c[optKeys[j]]))return "Invalid array: "+optKeys[j];}
   if(typeof c.revision!=="number"||!isFinite(c.revision)||c.revision<0)
@@ -621,6 +626,14 @@ function integrityIssuesFor(c){
       else if(assets[e.asset.id])
         add("restore-entry-duplicate",pair[1]+" entry “"+e.asset.title+
           "” duplicates a live asset id.",false);});});
+  (c.deletedProjects||[]).forEach(function(e){
+    if(!e||!Array.isArray(e.projects)||!e.projects.length||
+       e.projects.some(function(pr){return !pr||typeof pr.id!=="string";}))
+      add("broken-deleted-projects-entry",
+        "Deleted-projects entry has no usable project records.",false);
+    else e.projects.forEach(function(pr){
+      if(projects[pr.id])add("deleted-project-duplicate",
+        "Deleted-projects entry “"+pr.name+"” duplicates a live project id.",false);});});
   if(c.lastUndo!=null&&!normalizeLastUndoShape(c.lastUndo))
     add("broken-last-undo","Persisted last-undo field is malformed and will be dropped on load.",true);
   return {issues:issues,
@@ -652,7 +665,8 @@ var state={
   root:null, cat:null, loadedRevision:null, connected:false, needsReconnect:false,
   spikeWarning:false, stale:false, lastSaveAt:null, saveError:null,
   fileOpLabel:"", fileOpQueued:0, permissionLost:false, corruptManifest:null,
-  pendingEmptyTrash:null, pendingOverrides:{}, backupWarning:null,
+  pendingEmptyTrash:null, pendingProjectDelete:null, pendingOverrides:{}, backupWarning:null,
+  projectSelection:{selected:{},lastClickedId:null,visibleIds:[],busy:false},
   universeFilter:"all", universeTab:loadUniverseTab(), view:"roster", characterId:null, categoryId:null,
   ensembleId:null, projectId:null, collSearch:"", memberSearch:"", castSearch:"",
   search:"", sort:"name", importResults:null, banner:null,
@@ -740,11 +754,11 @@ function newCatalogue(){var t=nowIso();return {schemaVersion:1,revision:0,create
   universes:[],categoryDefs:defaultCategoryDefs(),characters:[],characterCategories:[],
   recipes:[defaultRecipe()],assets:[],placements:[],assetCharacters:[],recentCharacterIds:[],
   ensembles:[],projects:[],ensembleMembers:[],projectMembers:[],recentEnsembleIds:[],recentProjectIds:[],
-  trashedAssets:[],nearDupIgnore:[],deletedRecords:[],lastUndo:null};}
+  trashedAssets:[],nearDupIgnore:[],deletedRecords:[],deletedProjects:[],lastUndo:null};}
 /* validateCatalogue lives in the SAFETY-PURE section above. */
 /* Backward-compatible/* Backward-compatible defaults, applied on every load/restore. */
 function normalizeCatalogue(c){
-  ["ensembles","projects","ensembleMembers","projectMembers","recentCharacterIds","recentEnsembleIds","recentProjectIds","trashedAssets","nearDupIgnore","deletedRecords"]
+  ["ensembles","projects","ensembleMembers","projectMembers","recentCharacterIds","recentEnsembleIds","recentProjectIds","trashedAssets","nearDupIgnore","deletedRecords","deletedProjects"]
     .forEach(function(k){if(!Array.isArray(c[k]))c[k]=[];});
   c.ensembles.concat(c.projects).forEach(function(r){
     if(r.universeId===undefined)r.universeId=null;
@@ -2004,6 +2018,50 @@ function visibleCollections(kind){
     return (r.name+" "+(r.description||"")).toLowerCase().indexOf(q)>=0;});
   return list.sort(function(a,b){return a.name.localeCompare(b.name);});
 }
+/* Multi-select on the Projects list (purge duplicate/empty shells in
+   bulk). Selection is scoped to the visible list, like the bulk grids:
+   checkboxes, Select all visible, Shift-click ranges, Ctrl/⌘-click a
+   card to toggle without opening it. */
+function ensureProjectSelection(list){
+  var sel=state.projectSelection;
+  sel.visibleIds=list.map(function(r){return r.id;});
+  var visible={};sel.visibleIds.forEach(function(id){visible[id]=true;});
+  Object.keys(sel.selected).forEach(function(id){
+    if(!visible[id]||!projectById(id))delete sel.selected[id];});
+  if(sel.lastClickedId&&!visible[sel.lastClickedId])sel.lastClickedId=null;
+  return sel;}
+function selectedProjectIds(){
+  return state.projectSelection.visibleIds.filter(function(id){
+    return state.projectSelection.selected[id]&&projectById(id);});}
+function toggleProjectSelection(id,shiftKey){
+  var sel=state.projectSelection;
+  if(shiftKey&&sel.lastClickedId&&sel.lastClickedId!==id){
+    var i1=sel.visibleIds.indexOf(sel.lastClickedId),
+        i2=sel.visibleIds.indexOf(id);
+    if(i1>=0&&i2>=0){
+      var lo=Math.min(i1,i2),hi=Math.max(i1,i2);
+      for(var i=lo;i<=hi;i++)sel.selected[sel.visibleIds[i]]=true;
+      sel.lastClickedId=id;renderAll();return;}}
+  if(sel.selected[id])delete sel.selected[id];
+  else sel.selected[id]=true;
+  sel.lastClickedId=id;
+  renderAll();}
+function projectSelectionBarHtml(list){
+  var sel=ensureProjectSelection(list);
+  var n=selectedProjectIds().length;
+  return '<section class="panel assign-bar" aria-label="Project selection bar">'+
+    '<div class="assign-head"><h2>Select projects</h2>'+
+    '<p class="assign-target muted small-text" role="status">'+
+    (n?n+' project(s) selected.':'Nothing selected — tick projects below to delete them together.')+
+    ' <span class="faint">Shift-click for a range; Ctrl/⌘-click a card to toggle.</span></p>'+
+    '<div class="assign-actions">'+
+    '<button type="button" class="ghost small" data-action="project-select-all"'+
+      (list.length&&!sel.busy?"":" disabled")+'>Select all visible ('+list.length+')</button>'+
+    '<button type="button" class="ghost small" data-action="project-clear-selection"'+
+      (n&&!sel.busy?"":" disabled")+'>Clear selection</button>'+
+    '<button type="button" class="danger" data-action="project-delete-selected"'+
+      (n&&!sel.busy?"":" disabled")+'>Delete selected ('+n+')…</button>'+
+    '</div></div></section>';}
 function collectionListTitle(kind){
   var base=kind==="ensemble"?"Ensembles":"Projects";
   if(state.universeFilter==="all")return base;
@@ -2031,6 +2089,7 @@ function collectionListHtml(kind){
       '<button type="button" data-action="add-collection" data-kind="'+kind+'">+ Create your first '+
       kindNoun(kind).toLowerCase()+'</button></div>';
     return h;}
+  if(kind==="project")ensureProjectSelection(list);
   if(!list.length){
     h+='<div class="empty-state"><p>No '+kind+'s match this view/search.</p>'+
       '<div class="btn-row" style="justify-content:center">'+
@@ -2040,13 +2099,23 @@ function collectionListHtml(kind){
       (state.universeFilter!=="all"
         ?'<button type="button" class="secondary" data-action="clear-universe-filter">Show all '+kind+'s</button>':"")+
       '</div></div>';return h;}
+  if(kind==="project")h+=projectSelectionBarHtml(list);
   h+='<div class="cards">'+list.map(function(r){return collectionCardHtml(kind,r);}).join("")+'</div>';
   return h;}
 function collectionCardHtml(kind,rec){
   var cover=collectionCover(rec,kind);
   var u=rec.universeId?universeById(rec.universeId):null;
   var nAssets=collectionAssets(kind,rec.id).length;
-  var h='<button type="button" class="card" data-action="open-'+kind+'" data-id="'+esc(rec.id)+'">';
+  var selected=kind==="project"&&!!state.projectSelection.selected[rec.id];
+  var h=(kind==="project"
+    ?'<div class="collection-card-wrap'+(selected?" selected":"")+'">'+
+     '<button type="button" class="collection-select" data-action="project-toggle" data-id="'+
+     esc(rec.id)+'" aria-pressed="'+selected+'" aria-label="'+
+     (selected?"Deselect ":"Select ")+esc(rec.name)+' for bulk delete"'+
+     (state.projectSelection.busy?" disabled":"")+'>'+
+     (selected?"☑ Selected":"☐ Select")+'</button>'
+    :"")+
+    '<button type="button" class="card" data-action="open-'+kind+'" data-id="'+esc(rec.id)+'">';
   h+='<span class="cover" style="display:flex">'+
     (cover?thumbImgHtml(cover,rec.name+" cover"):"No cover art yet")+'</span>';
   h+='<span class="body" style="display:block">';
@@ -2060,7 +2129,7 @@ function collectionCardHtml(kind,rec){
   if(kind==="project"&&projectMembersOf(rec.id).length)
     h+='<span class="chip">👥 '+projectMembersOf(rec.id).length+' cast</span>';
   h+='<span class="chip'+(nAssets?"":" empty")+'">🖼 '+nAssets+' asset(s)</span>';
-  h+='</span></span></button>';
+  h+='</span></span></button>'+(kind==="project"?"</div>":"");
   return h;}
 function characterOptionsHtml(excludeIds,search,placeholder){
   var q=String(search||"").trim().toLowerCase();
@@ -4882,6 +4951,239 @@ function deleteCollectionInternal(kind,id){
     cat()[rkey]=(cat()[rkey]||[]).filter(function(x){return x!==id;});
     return saveWithRollback(before,moved).then(function(){return results;});
   });}
+/* Multi-project delete: same semantics as single project delete, for a
+   whole selected set in ONE gated, rollback-protected save. Primary
+   assets return to _Inbox/ as unassigned, reference placements and cast
+   links are removed, no asset record or file is deleted. A restore
+   entry (deletedProjects, trashedAssets pattern) plus the persisted
+   last undo make the batch restorable from the banner or Maintenance. */
+function projectDeleteSummary(ids){
+  var seen={},projects=[];
+  (ids||[]).forEach(function(id){
+    if(seen[id])return;seen[id]=true;
+    var rec=projectById(id);if(rec)projects.push(rec);});
+  var idSet={};projects.forEach(function(r){idSet[r.id]=true;});
+  var placements=cat().placements.filter(function(pl){
+    return pl.collectionType==="project"&&idSet[pl.collectionId];});
+  var primaryRows=placements.filter(function(pl){return pl.isPrimary;});
+  var primaryAssetIds={},primaryAssets=[];
+  primaryRows.forEach(function(pl){
+    if(primaryAssetIds[pl.assetId])return;
+    var a=assetById(pl.assetId);if(!a)return;
+    primaryAssetIds[pl.assetId]=true;primaryAssets.push(a);});
+  var emptyShells=projects.filter(function(r){
+    return !placements.some(function(pl){return pl.collectionId===r.id;});});
+  var withAssets=projects.filter(function(r){
+    return placements.some(function(pl){return pl.collectionId===r.id;});});
+  return {projects:projects,ids:projects.map(function(r){return r.id;}),
+    emptyShells:emptyShells,withAssets:withAssets,
+    placements:placements,primaryRows:primaryRows,
+    primaryAssets:primaryAssets,
+    referencePlacements:placements.length-primaryRows.length,
+    castLinks:(cat().projectMembers||[]).filter(function(m){
+      return idSet[m.projectId];}).length};}
+function projectDeleteDialogHtml(summary){
+  function nameList(list){
+    if(!list.length)return "";
+    return '<div class="forge-scroll"><ul>'+list.slice(0,20).map(function(r){
+      var u=r.universeId?universeById(r.universeId):null;
+      return "<li>🗂 <strong>"+esc(r.name)+"</strong> "+
+        '<span class="muted">— '+esc(u?u.name:"Unassigned universe")+"</span></li>";}).join("")+
+      (list.length>20?'<li class="muted">…and '+(list.length-20)+" more</li>":"")+
+      "</ul></div>";}
+  return modalHead("Delete "+summary.projects.length+" project(s)?")+
+    '<p>This deletes <strong>'+summary.projects.length+' project record(s)</strong>: '+
+    '<strong>'+summary.emptyShells.length+' empty shell(s)</strong> and '+
+    '<strong>'+summary.withAssets.length+' project(s) with assets</strong>.</p>'+
+    (summary.emptyShells.length?'<p class="muted small-text" style="margin-bottom:4px">'+
+      'Empty shells:</p>'+nameList(summary.emptyShells):"")+
+    (summary.withAssets.length?'<p class="muted small-text" style="margin-bottom:4px">'+
+      'Projects with assets:</p>'+nameList(summary.withAssets):"")+
+    '<p><strong>'+summary.primaryAssets.length+' asset(s)</strong> whose primary placement '+
+    'is in these projects return to <code>_Inbox/</code> as unassigned (their files move there, '+
+    'collision-free). <strong>'+summary.referencePlacements+' reference placement(s)</strong> and '+
+    '<strong>'+summary.castLinks+' cast link(s)</strong> are removed.</p>'+
+    '<p><strong>No asset records or files are deleted.</strong> A restore entry is kept — '+
+    'undo from the banner after deleting, or restore later from Maintenance → Trash.</p>'+
+    '<p>Type <code>DELETE</code> to confirm.</p>'+
+    '<div class="field"><label for="project-delete-confirm">Type DELETE</label>'+
+    '<input id="project-delete-confirm" autocomplete="off" placeholder="DELETE"></div>'+
+    '<div class="btn-row">'+
+    '<button type="button" class="danger" id="project-delete-btn" '+
+    'data-action="project-delete-confirm" disabled>'+
+    'Delete '+summary.projects.length+' project(s)</button>'+
+    '<button type="button" class="ghost confirm-cancel" data-action="close-modal">Cancel</button></div>';}
+function deleteProjects(ids){
+  return withFileOp("Deleting projects",function(){
+    return deleteProjectsInternal(ids);});}
+function deleteProjectsInternal(ids){
+  var summary=projectDeleteSummary(ids);
+  if(!summary.projects.length)
+    return Promise.reject(new Error("No selected projects still exist."));
+  var before=deepClone(cat()),moved=[];
+  var idSet={};summary.ids.forEach(function(id){idSet[id]=true;});
+  var entry={id:uid(),deletedAt:nowIso(),
+    projects:deepClone(summary.projects),
+    placements:deepClone(summary.placements),
+    projectMembers:deepClone((cat().projectMembers||[]).filter(function(m){
+      return idSet[m.projectId];})),
+    recentProjectIds:(cat().recentProjectIds||[]).filter(function(id){
+      return idSet[id];}),
+    returnedAssets:[]};
+  var results={deleted:summary.projects.length,
+    emptyShells:summary.emptyShells.length,
+    withAssets:summary.withAssets.length,
+    names:summary.projects.map(function(r){return r.name;}),
+    returned:[],failed:[],
+    removedPlacements:summary.referencePlacements,
+    castLinksRemoved:summary.castLinks,entryId:entry.id};
+  var chain=Promise.resolve();
+  summary.primaryAssets.forEach(function(a){
+    chain=chain.then(function(){
+      var wanted=a.originalFilename||pathParts(a.localRelativePath).pop()||
+        (a.title+".png");
+      return collisionFreeName(["_Inbox"],sanitizeFolder(wanted)).then(function(name){
+        var destParts=["_Inbox",name],destRel=destParts.join("/");
+        var fromRel=a.localRelativePath;
+        var finish=function(failedMove){
+          a.localRelativePath=destRel;a.updatedAt=nowIso();
+          entry.returnedAssets.push({assetId:a.id,fromPath:fromRel,
+            toPath:destRel,fileTrashed:!!a.fileTrashed,
+            failedMove:!!failedMove});
+          results.returned.push({title:a.title,path:destRel});};
+        if(a.fileTrashed||destRel===fromRel){finish(false);return null;}
+        var fromParts=pathParts(fromRel);
+        return moveLibraryFile(fromParts,destParts).then(function(warning){
+          moved.push({from:fromParts,to:destParts});
+          finish(false);
+          if(warning)results.failed.push({fileName:a.title,reason:warning});
+        },function(err){
+          /* Same semantics as single delete: placement becomes Inbox,
+             file stays put, assignment can move it later. */
+          finish(true);
+          results.failed.push({fileName:a.title,
+            reason:"file could not be moved back to _Inbox/ ("+errText(err)+
+              ") — it stays at "+fromRel+
+              " and assignment will move it from there."});});});});});
+  return chain.then(function(){
+    var returnedIds={};
+    entry.returnedAssets.forEach(function(r){returnedIds[r.assetId]=true;});
+    var converted={};
+    cat().placements=cat().placements.filter(function(pl){
+      if(pl.collectionType==="project"&&idSet[pl.collectionId]){
+        if(pl.isPrimary&&returnedIds[pl.assetId]&&!converted[pl.assetId]){
+          converted[pl.assetId]=true;
+          pl.collectionType="inbox";pl.collectionId="inbox";
+          pl.categoryId=null;pl.isPrimary=true;
+          return true;}
+        return false;}
+      return true;});
+    cat().projectMembers=(cat().projectMembers||[]).filter(function(m){
+      return !idSet[m.projectId];});
+    cat().projects=cat().projects.filter(function(r){return !idSet[r.id];});
+    cat().recentProjectIds=(cat().recentProjectIds||[]).filter(function(id){
+      return !idSet[id];});
+    if(!Array.isArray(cat().deletedProjects))cat().deletedProjects=[];
+    cat().deletedProjects.push(entry);
+    setLastUndo("delete-projects",
+      "Deleted "+summary.projects.length+" project(s)",null,entry.id);
+    return saveWithRollback(before,moved).then(function(){return results;});
+  });}
+function restoreDeletedProjects(entryId){
+  return withFileOp("Restoring deleted projects",function(){
+    var entry=(cat().deletedProjects||[]).filter(function(e){
+      return e.id===entryId;})[0];
+    if(!entry)throw new Error("That deleted-projects entry no longer exists.");
+    var conflicts=entry.projects.filter(function(pr){
+      return projectById(pr.id)||cat().projects.some(function(x){
+        return (x.universeId||null)===(pr.universeId||null)&&
+          sanitizeFolder(x.name).toLowerCase()===
+            sanitizeFolder(pr.name).toLowerCase();});});
+    if(conflicts.length)
+      throw new Error("Restore refused — project(s) with the same name already "+
+        "exist in that universe: "+
+        conflicts.map(function(r){return r.name;}).join(", ")+
+        ". Rename or delete the twin first; the restore entry is kept.");
+    var before=deepClone(cat()),moved=[],notes=[],skippedPlacements=0;
+    var chain=Promise.resolve();
+    (entry.returnedAssets||[]).forEach(function(r){
+      chain=chain.then(function(){
+        var a=assetById(r.assetId);
+        if(!a||r.failedMove||r.fileTrashed||a.fileTrashed)return null;
+        if(a.localRelativePath!==r.toPath||r.fromPath===r.toPath)return null;
+        return existsAt(state.root,pathParts(r.fromPath)).then(function(ex){
+          if(ex){notes.push("“"+a.title+"” file left at "+a.localRelativePath+
+            " — something already exists at "+r.fromPath+".");return null;}
+          var fromParts=pathParts(r.toPath),toParts=pathParts(r.fromPath);
+          return moveLibraryFile(fromParts,toParts).then(function(warning){
+            moved.push({from:fromParts,to:toParts});
+            a.localRelativePath=r.fromPath;a.updatedAt=nowIso();
+            if(warning)notes.push("“"+a.title+"”: "+warning);
+          },function(err){
+            notes.push("“"+a.title+"” file could not move back to "+
+              r.fromPath+" ("+errText(err)+") — it stays at "+
+              a.localRelativePath+"; assignment can move it later.");});
+        });});});
+    return chain.then(function(){
+      var restoredIds={};
+      entry.projects.forEach(function(pr){
+        var rec=deepClone(pr);
+        if(rec.universeId&&!universeById(rec.universeId)){
+          notes.push("“"+rec.name+"” universe no longer exists — restored unassigned.");
+          rec.universeId=null;}
+        if(rec.coverAssetId&&!assetById(rec.coverAssetId))rec.coverAssetId=null;
+        cat().projects.push(rec);restoredIds[rec.id]=true;});
+      var returnedIds={};
+      (entry.returnedAssets||[]).forEach(function(r){returnedIds[r.assetId]=true;});
+      var primaryRestored={};
+      (entry.placements||[]).forEach(function(saved){
+        var a=assetById(saved.assetId);
+        if(!a||!restoredIds[saved.collectionId]){skippedPlacements++;return;}
+        if(cat().placements.some(function(pl){
+            return pl.assetId===saved.assetId&&
+              pl.collectionType===saved.collectionType&&
+              pl.collectionId===saved.collectionId&&
+              (pl.categoryId||null)===(saved.categoryId||null);})){
+          skippedPlacements++;return;}
+        var pl=deepClone(saved);
+        if(pl.isPrimary){
+          var current=primaryPlacement(pl.assetId);
+          var currentIsReturnInbox=current&&
+            current.collectionType==="inbox"&&returnedIds[pl.assetId];
+          if(current&&!currentIsReturnInbox){
+            /* Asset was re-filed since the delete — never steal it back. */
+            pl.isPrimary=false;skippedPlacements++;
+            notes.push("“"+a.title+"” was re-filed since the delete — "+
+              "restored as a reference, its current primary home kept.");
+          }else{
+            if(current)cat().placements=cat().placements.filter(function(x){
+              return x.id!==current.id;});
+            if(primaryRestored[pl.assetId])pl.isPrimary=false;
+            else primaryRestored[pl.assetId]=true;}}
+        cat().placements.push(pl);});
+      var castRestored=0;
+      (entry.projectMembers||[]).forEach(function(m){
+        if(!restoredIds[m.projectId]||!characterById(m.characterId))return;
+        if(cat().projectMembers.some(function(x){
+            return x.projectId===m.projectId&&x.characterId===m.characterId;}))
+          return;
+        cat().projectMembers.push(deepClone(m));castRestored++;});
+      (entry.recentProjectIds||[]).slice().reverse().forEach(function(id){
+        if(restoredIds[id]&&cat().recentProjectIds.indexOf(id)<0)
+          cat().recentProjectIds.unshift(id);});
+      cat().deletedProjects=cat().deletedProjects.filter(function(e){
+        return e.id!==entry.id;});
+      clearLastUndoIf("delete-projects",entry.id);
+      return saveWithRollback(before,moved).then(function(){
+        return {restored:entry.projects.length,
+          names:entry.projects.map(function(r){return r.name;}),
+          castRestored:castRestored,skippedPlacements:skippedPlacements,
+          notes:notes};});
+    }).catch(function(err){
+      return rollbackMoves(moved).then(function(){
+        if(state.cat!==before){state.cat=before;buildSearchIndex();}
+        throw err;});});
+  });}
 /* ================= character / universe / category / recipe delete =================
    Deletion never cascades silently and never deletes asset records or
    files. Primary-placed assets return to _Inbox/ as unassigned (collision-
@@ -6122,7 +6424,8 @@ function catalogueSummary(c){
     ensembles:(c.ensembles||[]).length,projects:(c.projects||[]).length,
     assets:c.assets.length,placements:c.placements.length,
     recipes:c.recipes.length,trashedAssets:(c.trashedAssets||[]).length,
-    deletedRecords:(c.deletedRecords||[]).length};
+    deletedRecords:(c.deletedRecords||[]).length,
+    deletedProjects:(c.deletedProjects||[]).length};
 }
 function verifyBackupFile(file){
   return file.text().then(function(text){
@@ -6212,6 +6515,25 @@ function maintenanceHtml(){
       }).join("");
     if(deletedRecords.length>50)h+='<p class="muted small-text">Showing first 50 of '+
       deletedRecords.length+' deleted records.</p>';
+  }
+  var deletedProjects=cat().deletedProjects||[];
+  if(deletedProjects.length){
+    h+='<h3 style="margin-top:16px">Deleted projects (restorable)</h3>'+
+      '<p class="muted small-text" style="margin-top:0">'+deletedProjects.length+
+      ' project-deletion batch(es) kept with restore entries. Restore brings back the '+
+      'project records, placements and cast links; assets re-filed since the delete keep '+
+      'their current primary home.</p>'+
+      deletedProjects.slice(0,50).map(function(e){
+        return '<div class="maint-row"><span class="grow"><strong>'+
+          e.projects.length+' project(s)</strong>: '+
+          esc(e.projects.slice(0,6).map(function(r){return r.name;}).join(", "))+
+          (e.projects.length>6?" …":"")+'<br>'+
+          '<span class="muted small-text">deleted '+esc(fmtTime(e.deletedAt))+'</span></span>'+
+          '<button type="button" class="secondary small" data-action="restore-deleted-projects" data-id="'+
+          esc(e.id)+'"'+maintBusyAttr()+'>Restore projects</button></div>';
+      }).join("");
+    if(deletedProjects.length>50)h+='<p class="muted small-text">Showing first 50 of '+
+      deletedProjects.length+' deleted-project batches.</p>';
   }
   if(singleTrashed.length){
     h+='<h3 style="margin-top:16px">Files in trash (record kept)</h3>'+
@@ -6793,6 +7115,12 @@ var FORGE_BASE_CAP=2000;
 function forgeNormKey(s){
   return String(s==null?"":s).normalize("NFKD").replace(/[\u0300-\u036f]/g,"")
     .toLowerCase().replace(/[^a-z0-9]+/g," ").trim();}
+/* Launch Pad iteration suffix: "X (Release #1)" (also "X — Release 2").
+   Returns the base name X, or null when there is no such suffix. */
+function forgeReleaseBaseName(name){
+  var m=/^(.*?)\s*(?:\(\s*release\s*#?\s*\d+\s*\)|[-\u2013\u2014:]\s*release\s*#?\s*\d+)\s*$/i
+    .exec(String(name||"").trim());
+  return (m&&m[1].trim())?m[1].trim():null;}
 function forgeSplitName(rawName){
   var name=String(rawName||"").trim().replace(/\s+/g," ");
   var parts=name.split(" / ");
@@ -6899,7 +7227,9 @@ function parseForgeBackup(text,fileName,fileSize){
   /* Project shells: Stories (assetType story) + Launch Pad releases
      (assetType release) from trackerRecords. SHELLS ONLY — name, universe,
      notes as description, cast names from linkedVaultIds. No covers, no
-     assets, no files: artwork keeps its one proven import path. */
+     assets, no files: artwork keeps its one proven import path. Release
+     iterations ("X (Release #1)") are filtered at preview time when X
+     already has a Story/Project shell (see computeForgePreview). */
   var shells=[],shellByKey={},shellDupCount=0;
   (Array.isArray(parsed.trackerRecords)?parsed.trackerRecords:[]).forEach(function(rec){
     if(!rec||(rec.assetType!=="story"&&rec.assetType!=="release"))return;
@@ -6928,6 +7258,7 @@ function parseForgeBackup(text,fileName,fileSize){
       if(!prev.description&&notes)prev.description=notes;
       return;}
     var shell={forgeId:rec.id||null,kind:rec.assetType,name:name,
+      baseName:rec.assetType==="release"?forgeReleaseBaseName(name):null,
       universeName:universeName,description:notes,
       series:String(rec.series||"").trim(),status:String(rec.status||"").trim(),
       castNames:castNames};
@@ -6973,7 +7304,7 @@ function parseForgeBackup(text,fileName,fileSize){
     shellDupCount:shellDupCount,otherCount:otherCount,
     noNameCount:noNameCount,registryNames:registryNames,rows:rows,mapping:mapping,
     options:{includeTemplates:true,fillBase:true,importOrgs:false,includeRegistry:false,
-      importShells:true}};}
+      importShells:true,includeReleaseShells:false}};}
 function forgeTargetFor(entry){
   var f=state.forge;
   var choice=f.mapping[forgeNormKey(entry.universeName)]||"unassigned";
@@ -6998,6 +7329,7 @@ function computeForgePreview(){
     newOrgs:[],existingOrgs:0,skippedOrgs:0,orgDuplicates:0,folderCollisions:[],
     newShells:[],existingShells:[],skippedShells:0,shellCastLinks:0,
     shellCastUnmatched:[],shellCastAmbiguous:[],shellDescFills:0,
+    filteredReleaseShells:[],existingDuplicateProjects:[],
     registryCreates:[],registryAlready:0,registrySkipped:[],
     rowCounts:{},nothingToApply:false};
   var included=f.characters.filter(function(e){
@@ -7005,13 +7337,103 @@ function computeForgePreview(){
     if(e.isTemplate&&!opts.includeTemplates){p.templateExcluded++;return false;}
     return true;});
   p.includedCount=included.length;
+  /* Release-iteration filter (default on): a Launch Pad release named
+     "X (Release #N)" does not create its own shell when X already has a
+     Story in this backup or a Project in the Gallery in the same mapped
+     universe — it is listed as a skipped duplicate and its cast /
+     description merge into that shell instead. A release with no such
+     match still imports, under its base name X, so a later Story import
+     matches it instead of duplicating it. The includeReleaseShells
+     option restores the old import-everything behavior. */
+  var shellPlan={effective:[],filtered:[]};
+  if(opts.importShells){
+    var shellTargetKey=function(target){
+      return target.kind==="existing"?target.universeId
+        :target.kind==="create"?target.key:"__none__";};
+    var projectExact={},projectByBase={};
+    cat().projects.forEach(function(pr){
+      var uk=pr.universeId||"__none__";
+      var exactKey=forgeNormKey(pr.name)+"|"+uk;
+      if(!projectExact[exactKey])projectExact[exactKey]=pr;
+      var base=forgeReleaseBaseName(pr.name);
+      if(!base){var bk=forgeNormKey(pr.name)+"|"+uk;
+        if(!projectByBase[bk])projectByBase[bk]=pr;}});
+    cat().projects.forEach(function(pr){
+      var base=forgeReleaseBaseName(pr.name);
+      if(!base)return;
+      var bk=forgeNormKey(base)+"|"+(pr.universeId||"__none__");
+      if(!projectByBase[bk])projectByBase[bk]=pr;});
+    var dupGroups={};
+    cat().projects.forEach(function(pr){
+      var base=forgeReleaseBaseName(pr.name)||pr.name;
+      var key=forgeNormKey(base)+"|"+(pr.universeId||"__none__");
+      if(!dupGroups[key])dupGroups[key]=[];
+      dupGroups[key].push(pr.name);});
+    Object.keys(dupGroups).forEach(function(k){
+      if(dupGroups[k].length>1)p.existingDuplicateProjects.push(dupGroups[k]);});
+    p.existingDuplicateProjects.sort(function(a,b){
+      return a[0].localeCompare(b[0]);});
+    var cloneShell=function(e,nameOverride,order){
+      var c={};Object.keys(e).forEach(function(k){c[k]=e[k];});
+      if(nameOverride)c.name=nameOverride;
+      c.castNames=(e.castNames||[]).slice();
+      c._order=order;return c;};
+    var mergeShellInto=function(dst,src){
+      (src.castNames||[]).forEach(function(cn){
+        if(!dst.castNames.some(function(x){
+            return forgeNormKey(x.name)===forgeNormKey(cn.name);}))
+          dst.castNames.push(cn);});
+      if(!dst.description&&src.description)dst.description=src.description;};
+    var storyEffective={},releaseEffective={},syntheticEffective={};
+    (f.shells||[]).forEach(function(e,order){
+      if(e.kind==="release"&&e.baseName&&!opts.includeReleaseShells)return;
+      var eff=cloneShell(e,null,order);
+      shellPlan.effective.push(eff);
+      var target=forgeTargetFor(e);
+      if(target.kind==="skip")return;
+      if(target.kind==="create")p.usedCreates[target.key]=target.createName;
+      if(e.kind==="story"){
+        var tk=shellTargetKey(target);
+        var keys=[forgeNormKey(e.name)+"|"+tk];
+        var sb=forgeReleaseBaseName(e.name);
+        if(sb)keys.push(forgeNormKey(sb)+"|"+tk);
+        keys.forEach(function(k){if(!storyEffective[k])storyEffective[k]=eff;});}});
+    (f.shells||[]).forEach(function(e,order){
+      if(!(e.kind==="release"&&e.baseName&&!opts.includeReleaseShells))return;
+      var target=forgeTargetFor(e);
+      if(target.kind==="skip"){shellPlan.effective.push(cloneShell(e,null,order));return;}
+      var baseKey=forgeNormKey(e.baseName)+"|"+shellTargetKey(target);
+      var matchedStory=storyEffective[baseKey]||null;
+      var matchedExisting=projectExact[baseKey]||null;
+      var matchedRelease=releaseEffective[baseKey]||null;
+      if(matchedStory||matchedExisting||matchedRelease){
+        var dst=matchedStory||matchedRelease||syntheticEffective[baseKey];
+        if(!dst){
+          dst=cloneShell(e,e.baseName,order);
+          dst.castNames=[];dst.description="";
+          syntheticEffective[baseKey]=dst;
+          shellPlan.effective.push(dst);}
+        mergeShellInto(dst,e);
+        shellPlan.filtered.push({entry:e,baseName:e.baseName,target:target,
+          matchedName:matchedStory?matchedStory.name
+            :matchedExisting?matchedExisting.name:dst.name,
+          matchedKind:matchedStory?"Story in this backup"
+            :matchedExisting?"existing Project":"earlier Release in this backup"});
+        return;}
+      var eff=cloneShell(e,e.baseName,order);
+      releaseEffective[baseKey]=eff;
+      shellPlan.effective.push(eff);
+      if(target.kind==="create")p.usedCreates[target.key]=target.createName;});
+    shellPlan.effective.sort(function(a,b){return a._order-b._order;});
+    p.filteredReleaseShells=shellPlan.filtered;
+  }
   f.rows.forEach(function(r){p.rowCounts[r.key]={chars:0,templatesExcluded:0,orgs:0,shells:0};});
   f.characters.forEach(function(e){
     var rc=p.rowCounts[forgeNormKey(e.universeName)];if(!rc)return;
     if(e.isTemplate&&!opts.includeTemplates)rc.templatesExcluded++;else rc.chars++;});
   if(opts.importOrgs)f.organizations.forEach(function(e){
     var rc=p.rowCounts[forgeNormKey(e.universeName)];if(rc)rc.orgs++;});
-  if(opts.importShells)(f.shells||[]).forEach(function(e){
+  if(opts.importShells)shellPlan.effective.forEach(function(e){
     var rc=p.rowCounts[forgeNormKey(e.universeName)];if(rc)rc.shells++;});
   var galleryIndex={},fillState={};
   cat().characters.forEach(function(c){
@@ -7114,10 +7536,17 @@ function computeForgePreview(){
      will create; same-universe match wins, else a unique name match;
      ambiguous/unmatched are reported, never guessed, never created. */
   if(opts.importShells){
-    var projectIndex={};
+    var projectIndex={},projectBaseIndex={};
     cat().projects.forEach(function(pr){
       var key=forgeNormKey(pr.name)+"|"+(pr.universeId||"__none__");
-      if(!projectIndex[key])projectIndex[key]=pr;});
+      if(!projectIndex[key])projectIndex[key]=pr;
+      if(!forgeReleaseBaseName(pr.name)&&!projectBaseIndex[key])
+        projectBaseIndex[key]=pr;});
+    cat().projects.forEach(function(pr){
+      var base=forgeReleaseBaseName(pr.name);
+      if(!base)return;
+      var key=forgeNormKey(base)+"|"+(pr.universeId||"__none__");
+      if(!projectBaseIndex[key])projectBaseIndex[key]=pr;});
     var castPool={};
     function poolAdd(name,universeKey,ref){
       var k=forgeNormKey(name);
@@ -7133,14 +7562,19 @@ function computeForgePreview(){
     var existingLinks={};
     (cat().projectMembers||[]).forEach(function(m){
       existingLinks[m.projectId+"|"+m.characterId]=true;});
-    (f.shells||[]).forEach(function(e){
+    shellPlan.effective.forEach(function(e){
       var target=forgeTargetFor(e);
       if(target.kind==="skip"){p.skippedShells++;return;}
       if(target.kind==="create")p.usedCreates[target.key]=target.createName;
       var targetKey=target.kind==="existing"?target.universeId
         :target.kind==="create"?target.key:"__none__";
       var key=forgeNormKey(e.name)+"|"+targetKey;
-      var existing=projectIndex[key]||null;
+      /* Exact match wins; otherwise a Story (or a base-named unmatched
+         Release) matches an existing "(Release #N)" Project by base
+         name instead of creating its duplicate twin. */
+      var existing=projectIndex[key]||
+        (opts.includeReleaseShells&&e.kind==="release"&&e.baseName
+          ?null:projectBaseIndex[key])||null;
       var cast=[];
       e.castNames.forEach(function(cn){
         var candidates=castPool[forgeNormKey(cn.name)]||[];
@@ -7261,6 +7695,13 @@ function forgePreviewHtml(p){
     'Create Project shells from Stories + Launch Pad <span class="faint">('+(f.shells||[]).length+
     ' shell(s) in the backup — name, universe, notes as description, cast links; '+
     '<strong>no images are imported</strong>, artwork keeps its normal import path)</span></label></div>'+
+    '<div class="check-row" style="margin-left:32px"><input type="checkbox" id="forge-opt-release-shells"'+
+    (opts.includeReleaseShells?" checked":"")+(opts.importShells?"":" disabled")+
+    '><label for="forge-opt-release-shells">'+
+    'Include Launch Pad Release iterations as separate shells <span class="faint">(off by default: '+
+    '“X (Release #1)” is filtered as a duplicate when X already has a Story or Project in the same '+
+    'universe, and its cast merges into that shell; a Release with no match still imports under '+
+    'its base name)</span></label></div>'+
     '<div class="check-row"><input type="checkbox" id="forge-opt-registry"'+
     (opts.includeRegistry?" checked":"")+'><label for="forge-opt-registry">'+
     'Also create registry universes with no characters <span class="faint">('+f.registryNames.length+
@@ -7288,7 +7729,24 @@ function forgePreviewHtml(p){
       p.skippedShells+' skipped by mapping · '+p.shellCastLinks+' cast link(s) to add'+
       (p.shellDescFills?" · "+p.shellDescFills+" blank description(s) filled":"")+
       (f.shellDupCount?" · "+f.shellDupCount+" duplicate(s) in backup merged":"")+
+      (p.filteredReleaseShells.length?" · "+p.filteredReleaseShells.length+
+        " Release duplicate(s) filtered":"")+
       '. Shells start empty — no artwork is imported.</p>';
+    if(p.filteredReleaseShells.length)
+      h+='<p class="muted small-text" style="margin-top:0"><strong>Filtered Release duplicates</strong> '+
+        '(not created; cast merged into the matching shell):</p><div class="forge-scroll"><ul>'+
+        p.filteredReleaseShells.slice(0,20).map(function(x){
+          return "<li>🚀 "+esc(x.entry.name)+' <span class="muted">— duplicates '+
+            esc(x.matchedKind)+' “'+esc(x.matchedName)+'” in '+esc(x.target.label)+"</span></li>";}).join("")+
+        (p.filteredReleaseShells.length>20?'<li class="muted">…and '+
+          (p.filteredReleaseShells.length-20)+" more</li>":"")+"</ul></div>";
+    if(p.existingDuplicateProjects.length)
+      h+='<div class="forge-warn"><strong>⚠ '+p.existingDuplicateProjects.length+
+        ' duplicate Project name group(s) already in the Gallery</strong> — this import does not '+
+        'delete or merge them; purge the empty twin from Projects (multi-select Delete) when ready:<ul '+
+        'style="margin:6px 0 0;padding-left:20px">'+
+        p.existingDuplicateProjects.slice(0,10).map(function(g){
+          return "<li>"+esc(g.join("  ·  "))+"</li>";}).join("")+'</ul></div>';
     if(p.newShells.length)h+='<div class="forge-scroll"><ul>'+
       p.newShells.slice(0,20).map(function(x){
         return "<li>🗂 <strong>"+esc(x.entry.name)+"</strong> "+
@@ -7431,6 +7889,9 @@ function applyForgeImportInternal(){
     reservedSkipped:p.reservedSkipped.length,orgsCreated:0,orgsExisting:p.existingOrgs,
     orgsSkipped:p.skippedOrgs,registryCreated:0,
     shellsCreated:0,shellsExisting:p.existingShells.length,shellsSkipped:p.skippedShells,
+    shellsFilteredRelease:p.filteredReleaseShells.length,
+    shellsFilteredNames:p.filteredReleaseShells.map(function(x){return x.entry.name;}),
+    existingDuplicateProjects:p.existingDuplicateProjects,
     shellCastLinks:0,shellDescFills:0,
     shellCastUnmatched:p.shellCastUnmatched.slice(),
     shellCastAmbiguous:p.shellCastAmbiguous.slice()};
@@ -7585,7 +8046,15 @@ function applyForgeImportInternal(){
         results.shellsExisting+" already present, "+results.shellsSkipped+" skipped, "+
         results.shellCastLinks+" cast link(s) added"+
         (results.shellDescFills?", "+results.shellDescFills+" description(s) filled":"")+
+        (results.shellsFilteredRelease?", "+results.shellsFilteredRelease+
+          " Release duplicate(s) filtered ("+
+          esc(results.shellsFilteredNames.slice(0,6).join(", "))+
+          (results.shellsFilteredNames.length>6?" …":"")+")":"")+
         " — shells start empty, no artwork imported</li>":"")+
+      (f.options.importShells&&results.existingDuplicateProjects.length
+        ?"<li>⚠ "+results.existingDuplicateProjects.length+
+          " duplicate Project name group(s) already in the Gallery were left untouched — "+
+          "purge empty twins from Projects when ready.</li>":"")+
       (results.shellCastUnmatched.length?"<li>Cast not in Gallery (not created): "+
         esc(results.shellCastUnmatched.slice(0,12).join(", "))+"</li>":"")+
       (results.shellCastAmbiguous.length?"<li>Ambiguous cast (not guessed): "+
@@ -7769,7 +8238,10 @@ var actions={
   "open-ensemble":function(el){state.ensembleId=el.getAttribute("data-id");state.view="ensemble";
     setUniverseTab("ensembles");
     state.importResults=null;state.memberSearch="";closeModal();renderAll();window.scrollTo(0,0);},
-  "open-project":function(el){state.projectId=el.getAttribute("data-id");state.view="project";
+  "open-project":function(el,ev){
+    if(ev&&(ev.shiftKey||ev.ctrlKey||ev.metaKey)){
+      toggleProjectSelection(el.getAttribute("data-id"),!!ev.shiftKey);return;}
+    state.projectId=el.getAttribute("data-id");state.view="project";
     setUniverseTab("projects");
     state.importResults=null;closeModal();renderAll();window.scrollTo(0,0);},
   "back-ensembles":function(){setUniverseTab("ensembles");state.view="ensembles";renderAll();},
@@ -7852,6 +8324,83 @@ var actions={
       }).catch(function(err){
         showBanner("bad","<p><strong>✕ Delete failed:</strong> "+esc(errText(err))+"</p>");renderAll();});
     });},
+  "project-toggle":function(el,ev){
+    toggleProjectSelection(el.getAttribute("data-id"),!!(ev&&ev.shiftKey));},
+  "project-select-all":function(){
+    var sel=state.projectSelection;
+    sel.visibleIds.forEach(function(id){sel.selected[id]=true;});
+    renderAll();},
+  "project-clear-selection":function(){
+    state.projectSelection.selected={};
+    state.projectSelection.lastClickedId=null;renderAll();},
+  "project-delete-selected":function(){
+    var ids=selectedProjectIds();
+    if(!ids.length)return;
+    var summary=projectDeleteSummary(ids);
+    state.pendingProjectDelete=summary.ids;
+    openModal(projectDeleteDialogHtml(summary),true,{focus:"cancel"});
+    var input=$("project-delete-confirm");
+    if(input)input.focus();},
+  "project-delete-confirm":function(){
+    if(($("project-delete-confirm").value||"").trim()!=="DELETE")return;
+    var ids=state.pendingProjectDelete;
+    state.pendingProjectDelete=null;
+    closeModal();
+    if(!ids||!ids.length){
+      showBanner("bad","<p><strong>✕ Delete cancelled:</strong> the selected "+
+        "project set was lost — select the projects again so the exact set "+
+        "is listed before confirming.</p>");
+      renderAll();return;}
+    state.projectSelection.busy=true;renderAll();
+    deleteProjects(ids).then(function(results){
+      state.projectSelection.busy=false;
+      state.projectSelection.selected={};
+      state.projectSelection.lastClickedId=null;
+      state.view="projects";state.importResults=null;renderAll();
+      var msg="<p><strong>✓ "+results.deleted+" project(s) deleted</strong> ("+
+        results.emptyShells+" empty shell(s), "+results.withAssets+
+        " with assets). "+results.returned.length+
+        " asset(s) returned to the Inbox"+
+        (results.removedPlacements?", "+results.removedPlacements+
+          " reference placement(s) removed":"")+
+        (results.castLinksRemoved?", "+results.castLinksRemoved+
+          " cast link(s) removed":"")+
+        ". No asset records or files were deleted.</p>"+
+        '<div class="btn-row"><button type="button" class="secondary small" '+
+        'data-action="undo-delete-projects" data-id="'+esc(results.entryId)+
+        '">↩ Undo — restore '+results.deleted+' project(s)</button></div>';
+      if(results.failed.length)msg+="<p><strong>⚠ "+results.failed.length+
+        " file(s) could not be moved:</strong></p><ul>"+
+        results.failed.map(function(f){
+          return "<li>"+esc(f.fileName)+" — "+esc(f.reason)+"</li>";}).join("")+"</ul>";
+      showBanner(results.failed.length?"":"ok",msg);
+    }).catch(function(err){
+      state.projectSelection.busy=false;
+      showBanner("bad","<p><strong>✕ Delete failed — nothing was deleted:</strong> "+
+        esc(errText(err))+"</p>");renderAll();});},
+  "undo-delete-projects":function(el){
+    restoreDeletedProjects(el.getAttribute("data-id")).then(function(r){
+      state.view="projects";renderAll();
+      showBanner("ok","<p><strong>✓ "+r.restored+" project(s) restored:</strong> "+
+        esc(r.names.slice(0,8).join(", "))+(r.names.length>8?" …":"")+
+        (r.castRestored?". "+r.castRestored+" cast link(s) restored":"")+
+        (r.skippedPlacements?". "+r.skippedPlacements+
+          " placement(s) skipped or demoted to reference":"")+".</p>"+
+        (r.notes.length?"<ul>"+r.notes.map(function(n){
+          return "<li>"+esc(n)+"</li>";}).join("")+"</ul>":""));
+    }).catch(function(err){
+      showBanner("bad","<p><strong>✕ Restore failed:</strong> "+
+        esc(errText(err))+"</p>");renderAll();});},
+  "restore-deleted-projects":function(el){
+    var entryId=el.getAttribute("data-id");
+    maintRun("Restore deleted projects",function(){
+      return restoreDeletedProjects(entryId).then(function(r){
+        var lines=[r.restored+" project(s) restored: "+r.names.join(", ")+".",
+          r.castRestored+" cast link(s) restored."];
+        if(r.skippedPlacements)lines.push(r.skippedPlacements+
+          " placement(s) skipped or demoted to reference.");
+        r.notes.forEach(function(n){lines.push(n);});
+        setMaintReport("↩ Deleted projects restored",lines,[]);});});},
   "delete-character":function(el){confirmCharacterDelete(el.getAttribute("data-id"));},
   "delete-universe":function(el){
     confirmUniverseDelete(el.getAttribute("data-id"),
@@ -8908,6 +9457,9 @@ document.addEventListener("input",function(ev){
   if(ev.target.id==="empty-trash-confirm"){
     var eb=$("empty-trash-btn");
     if(eb)eb.disabled=ev.target.value.trim()!=="EMPTY";}
+  if(ev.target.id==="project-delete-confirm"){
+    var pb=$("project-delete-btn");
+    if(pb)pb.disabled=ev.target.value.trim()!=="DELETE";}
   if(ev.target.id==="inline-char-name")state.inbox.inlineCharName=ev.target.value;
   if(ev.target.id==="inline-universe-name")state.inbox.newUniverseName=ev.target.value;
   if(ev.target.id==="new-universe-name")dialogUniverse.name=ev.target.value;
@@ -8990,7 +9542,8 @@ document.addEventListener("change",function(ev){
       renderForgePreview(ev.target.id);}
     var forgeOpts={"forge-opt-templates":"includeTemplates","forge-opt-base":"fillBase",
       "forge-opt-orgs":"importOrgs","forge-opt-registry":"includeRegistry",
-      "forge-opt-shells":"importShells"};
+      "forge-opt-shells":"importShells",
+      "forge-opt-release-shells":"includeReleaseShells"};
     if(forgeOpts[ev.target.id]){
       state.forge.options[forgeOpts[ev.target.id]]=!!ev.target.checked;
       state.forge.error="";
@@ -9145,6 +9698,11 @@ window.AnansiGallery={state:state,renderAll:renderAll,newCatalogue:newCatalogue,
   createUniverse:createUniverse,universeNameError:universeNameError,
   normalizeCatalogue:normalizeCatalogue,validateCatalogue:validateCatalogue,
   createCollection:createCollection,deleteCollection:deleteCollection,
+  toggleProjectSelection:toggleProjectSelection,
+  selectedProjectIds:selectedProjectIds,
+  projectDeleteSummary:projectDeleteSummary,
+  projectDeleteDialogHtml:projectDeleteDialogHtml,
+  deleteProjects:deleteProjects,restoreDeletedProjects:restoreDeletedProjects,
   collectionAssets:collectionAssets,membersOf:membersOf,projectMembersOf:projectMembersOf,castOf:castOf,
   characterAppearances:characterAppearances,placementsOf:placementsOf,
   primaryPlacement:primaryPlacement,placementLabel:placementLabel,
@@ -9169,6 +9727,7 @@ window.AnansiGallery={state:state,renderAll:renderAll,newCatalogue:newCatalogue,
   copyText:copyText,actions:actions,
   parseForgeBackup:parseForgeBackup,extractAppearance:extractAppearance,
   forgeSplitName:forgeSplitName,forgeNormKey:forgeNormKey,
+  forgeReleaseBaseName:forgeReleaseBaseName,
   computeForgePreview:computeForgePreview,applyForgeImport:applyForgeImport,
   handleForgeFile:handleForgeFile,forgeImportDialog:forgeImportDialog,
   forgePreviewHtml:forgePreviewHtml,

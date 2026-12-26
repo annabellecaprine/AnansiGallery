@@ -26,7 +26,14 @@ backup verification). The Section 7 safety slice adds serialized saves and a glo
 mapping, Appearance → Base Description) seeds characters from a Forge backup;
 Stories and Launch Pad releases can also become empty Project shells (name,
 universe, description, cast links — no images; artwork keeps its normal
-import path). Navigation puts Characters, Coverage, and Collections
+import path). Launch Pad Release iterations ("X (Release #1)") are filtered
+as duplicates when X already has a Story or Project in the same universe
+(cast merges into that shell; an unmatched Release imports under its base
+name), with an opt-in to import them separately. The Projects list supports
+multi-select (checkboxes, select-all-visible, Shift ranges) and batch delete
+behind a typed `DELETE` confirmation with exact counts; primary assets
+return to the Inbox, and a restore entry plus persisted undo can bring the
+batch back. Navigation puts Characters, Coverage, and Collections
 (Ensembles/Projects) at the top of the sidebar; picking a universe opens
 its Characters / Ensembles / Projects tab view with counts, remembering
 the last-used tab.
@@ -45,7 +52,7 @@ No dependencies; Node only:
 ```sh
 node tests/safety.test.js        # pure safety logic extracted from index.html
 node tests/simulated-fs.test.js  # real script vs simulated File System Access
-node tests/project-shells.test.js # Forge Stories/Launch Pad project shells
+node tests/project-shells.test.js # shells, Release filter, multi-project delete
 node tests/quick-wins.test.js    # ergonomics: coverage/grid sorts, no-mutate nav
 node tests/nav.test.js           # sidebar order, universe tabs + memory
 ```

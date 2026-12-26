@@ -1,9 +1,9 @@
-/* Section 7 safety-slice integration tests against a simulated File
-   System Access directory + minimal DOM. Exercises the real index.html
-   script: serialized saves, backup generations/prune, the file-op gate,
-   verified moves, rollback, persisted undo, delete-record restore,
-   corrupt-manifest recovery, empty-trash listed set, permission loss,
-   and modal focus. Run: node tests/simulated-fs.test.js */
+/* Project-shells importer + multi-project delete integration tests
+   against a simulated File System Access directory + minimal DOM.
+   Exercises the real index.html script: Story/Launch Pad shells,
+   Release-iteration duplicate filtering, cast linking, idempotent
+   re-import, project multi-select, typed-DELETE batch delete with
+   restore entry, and undo/restore. Run: node tests/project-shells.test.js */
 const fs = require("fs");
 const path = require("path");
 const vm = require("vm");
@@ -247,6 +247,11 @@ async function test(name, fn) { await fn(); passed++; console.log("ok - " + name
       "Dinah Lance,New Hero,Ghost Nobody");
     assert.strictEqual(session.shells.find(s => s.kind === "release").name,
       "Daedalus Story (Release #1)");
+    assert.strictEqual(session.shells.find(s => s.kind === "release").baseName,
+      "Daedalus Story");
+    assert.strictEqual(AG.forgeReleaseBaseName("X — Release 2"), "X");
+    assert.strictEqual(AG.forgeReleaseBaseName("Release the Kraken"), null);
+    assert.strictEqual(session.options.includeReleaseShells, false);
   });
 
   await test("absent trackerRecords tolerated (older backup)", () => {
@@ -260,8 +265,13 @@ async function test(name, fn) { await fn(); passed++; console.log("ok - " + name
     state.forge = AG.parseForgeBackup(forgeBackup(), "backup.json", 123);
     state.forge.mapping[AG.forgeNormKey("Elsewhere")] = "skip";
     preview = AG.computeForgePreview();
-    assert.strictEqual(preview.newShells.length, 3);
+    // "Daedalus Story (Release #1)" duplicates the Story: filtered, cast merged.
+    assert.strictEqual(preview.newShells.length, 2);
     assert.strictEqual(preview.existingShells.length, 1);
+    assert.strictEqual(preview.filteredReleaseShells.length, 1);
+    assert.strictEqual(preview.filteredReleaseShells[0].entry.name,
+      "Daedalus Story (Release #1)");
+    assert.strictEqual(preview.filteredReleaseShells[0].matchedName, "Daedalus Story");
     assert.strictEqual(preview.shellDescFills, 1);
     // Dinah(existing shell) + Dinah + New Hero(planned) + Sam(same-universe)
     assert.strictEqual(preview.shellCastLinks, 4);
@@ -271,23 +281,32 @@ async function test(name, fn) { await fn(); passed++; console.log("ok - " + name
     const html = AG.forgePreviewHtml(preview);
     assert(html.includes("Project shells"), "preview section renders");
     assert(html.includes("no artwork is imported"), "shells-only copy renders");
+    assert(html.includes("Filtered Release duplicates"), "filtered list renders");
+    assert(html.includes("Daedalus Story (Release #1)"), "filtered name listed");
+    assert(html.includes('id="forge-opt-release-shells"'), "override checkbox renders");
+    assert(!html.includes('id="forge-opt-release-shells" checked'),
+      "override defaults off");
   });
 
   await test("apply creates empty shells + cast links, zero assets/placements", async () => {
     const results = await AG.applyForgeImport();
     assert(results, "apply returned results");
-    assert.strictEqual(results.shellsCreated, 3);
+    assert.strictEqual(results.shellsCreated, 2);
+    assert.strictEqual(results.shellsFilteredRelease, 1);
     assert.strictEqual(results.shellCastLinks, 4);
-    assert.strictEqual(state.cat.projects.length, 4);
+    assert.strictEqual(state.cat.projects.length, 3);
+    assert(!state.cat.projects.some(p => p.name.includes("(Release")),
+      "no Release duplicate shell created");
     assert.strictEqual(state.cat.assets.length, 0);
     assert.strictEqual(state.cat.placements.length, 0);
     const story = state.cat.projects.find(p => p.name === "Daedalus Story");
     assert(story && story.coverAssetId === null);
-    assert.strictEqual(AG.projectMembersOf(story.id).length, 2);
+    // Dinah + New Hero from the Story, Sam merged in from the filtered Release.
+    assert.strictEqual(AG.projectMembersOf(story.id).length, 3);
     assert.strictEqual(state.cat.projects.find(p => p.name === "Existing Bot")
       .description, "Filled description.");
     const saved = JSON.parse(await readPath(root, ".anansigallery/catalogue.json"));
-    assert.strictEqual(saved.projects.length, 4);
+    assert.strictEqual(saved.projects.length, 3);
     assert.strictEqual(saved.projectMembers.length, 4);
   });
 
@@ -297,6 +316,7 @@ async function test(name, fn) { await fn(); passed++; console.log("ok - " + name
     const p2 = AG.computeForgePreview();
     assert.strictEqual(p2.newShells.length, 0);
     assert.strictEqual(p2.shellCastLinks, 0);
+    assert.strictEqual(p2.filteredReleaseShells.length, 1);
     assert.strictEqual(p2.nothingToApply, true);
   });
 
@@ -314,6 +334,182 @@ async function test(name, fn) { await fn(); passed++; console.log("ok - " + name
     state.cat.projectMembers.push({ projectId: "nope", characterId: "ch1", sortOrder: 9 });
     assert(AG.integrityCheck().issues.some(i => i.kind === "dangling-project-member"));
     state.cat.projectMembers.pop();
+  });
+
+  await test("include-releases override imports Release as separate shell", () => {
+    state.forge = AG.parseForgeBackup(forgeBackup(), "backup.json", 123);
+    state.forge.options.includeReleaseShells = true;
+    const p = AG.computeForgePreview();
+    assert.strictEqual(p.filteredReleaseShells.length, 0);
+    assert(p.newShells.some(x => x.entry.name === "Daedalus Story (Release #1)"),
+      "release shell present under override");
+  });
+
+  await test("unmatched Release imports under base name; repeats filtered", () => {
+    const b = JSON.parse(forgeBackup());
+    b.trackerRecords = [
+      { id: "r1", assetType: "release", name: "Solo Tale (Release #1)",
+        universe: "Marvel", notes: "", linkedVaultIds: ["fc1"] },
+      { id: "r2", assetType: "release", name: "Solo Tale (Release #2)",
+        universe: "Marvel", notes: "", linkedVaultIds: ["fc2"] }
+    ];
+    state.forge = AG.parseForgeBackup(JSON.stringify(b), "solo.json", 1);
+    const p = AG.computeForgePreview();
+    assert.strictEqual(p.newShells.length, 1);
+    assert.strictEqual(p.newShells[0].entry.name, "Solo Tale");
+    assert.strictEqual(p.newShells[0].entry.kind, "release");
+    assert.strictEqual(p.filteredReleaseShells.length, 1);
+    assert.strictEqual(p.filteredReleaseShells[0].entry.name, "Solo Tale (Release #2)");
+    // Cast from both releases merged into the one shell.
+    assert.strictEqual(p.newShells[0].cast.length, 2);
+  });
+
+  await test("Release matching only an existing Project is filtered, cast merged", () => {
+    const b = JSON.parse(forgeBackup());
+    b.trackerRecords = [
+      { id: "r9", assetType: "release", name: "Existing Bot (Release #1)",
+        universe: "Marvel", notes: "", linkedVaultIds: ["fc3"] }
+    ];
+    state.forge = AG.parseForgeBackup(JSON.stringify(b), "rel.json", 1);
+    const p = AG.computeForgePreview();
+    assert.strictEqual(p.newShells.length, 0);
+    assert.strictEqual(p.filteredReleaseShells.length, 1);
+    assert.strictEqual(p.filteredReleaseShells[0].matchedKind, "existing Project");
+    assert.strictEqual(p.existingShells.length, 1);
+    assert.strictEqual(p.shellCastLinks, 1, "Sam cast link merges into Existing Bot");
+  });
+
+  await test("existing duplicate Project groups surfaced, never auto-deleted", () => {
+    state.cat.projects.push({ id: "dup1", name: "Daedalus Story (Release #1)",
+      universeId: "u1", description: "", coverAssetId: null, sortOrder: 99 });
+    state.forge = AG.parseForgeBackup(forgeBackup(), "backup.json", 123);
+    const p = AG.computeForgePreview();
+    assert.strictEqual(p.existingDuplicateProjects.length, 1);
+    assert(p.existingDuplicateProjects[0].includes("Daedalus Story"));
+    assert(AG.forgePreviewHtml(p).includes("duplicate Project name group"));
+    state.cat.projects = state.cat.projects.filter(x => x.id !== "dup1");
+  });
+
+  /* ---------- multi-project select + delete ---------- */
+  // Seed: two empty shells + one project with primary/reference assets.
+  state.cat.projects.push(
+    { id: "shell1", name: "Empty Shell A", universeId: "u1", description: "",
+      coverAssetId: null, sortOrder: 10 },
+    { id: "shell2", name: "Empty Shell B", universeId: "u1", description: "",
+      coverAssetId: null, sortOrder: 11 },
+    { id: "full1", name: "Full Project", universeId: "u1", description: "",
+      coverAssetId: "a1", sortOrder: 12 });
+  state.cat.assets.push(
+    { id: "a1", title: "Cover One", originalFilename: "cover-one.png",
+      localRelativePath: "Marvel/Full Project/cover-one.png", hostedUrl: "",
+      prompt: "", recipeId: "r1", tags: [], notes: "", contentHash: "h1",
+      format: "png", width: 10, height: 10, fileSize: 3, favorite: false,
+      reviewState: "unreviewed", importedAt: "2026-12-25T00:00:00Z",
+      updatedAt: "2026-12-25T00:00:00Z", fileTrashed: false,
+      trashRelativePath: "" },
+    { id: "a2", title: "Ref Two", originalFilename: "ref-two.png",
+      localRelativePath: "Marvel/Dinah Lance/Costume/ref-two.png", hostedUrl: "",
+      prompt: "", recipeId: "r1", tags: [], notes: "", contentHash: "h2",
+      format: "png", width: 10, height: 10, fileSize: 3, favorite: false,
+      reviewState: "unreviewed", importedAt: "2026-12-25T00:00:00Z",
+      updatedAt: "2026-12-25T00:00:00Z", fileTrashed: false,
+      trashRelativePath: "" });
+  state.cat.placements.push(
+    { id: "pl1", assetId: "a1", collectionType: "project",
+      collectionId: "full1", categoryId: null, isPrimary: true },
+    { id: "pl2", assetId: "a2", collectionType: "project",
+      collectionId: "full1", categoryId: null, isPrimary: false },
+    { id: "pl3", assetId: "a2", collectionType: "character",
+      collectionId: "ch1", categoryId: "cat-costume", isPrimary: true });
+  state.cat.projectMembers.push({ projectId: "full1", characterId: "ch1",
+    sortOrder: 0 });
+  await writePath(root, "Marvel/Full Project/cover-one.png", "PNG");
+  await writePath(root, "Marvel/Dinah Lance/Costume/ref-two.png", "PNG");
+  state.view = "projects"; state.universeFilter = "all"; state.collSearch = "";
+
+  await test("project list: select bar, checkboxes, shift-range, select-all", () => {
+    const html = AG.collectionListHtml("project");
+    assert(html.includes("Select projects"), "selection bar renders");
+    assert(html.includes("Select all visible"), "select-all renders");
+    assert(html.includes('data-action="project-toggle"'), "checkboxes render");
+    assert(html.includes("Delete selected (0)"), "delete starts disabled-count");
+    const ids = state.projectSelection.visibleIds;
+    assert(ids.length >= 3, "visible ids tracked");
+    const iShell = ids.indexOf("shell1"), iFull = ids.indexOf("full1");
+    AG.toggleProjectSelection(ids[Math.min(iShell, iFull)], false);
+    AG.toggleProjectSelection(ids[Math.max(iShell, iFull)], true);
+    const lo = Math.min(iShell, iFull), hi = Math.max(iShell, iFull);
+    assert.strictEqual(AG.selectedProjectIds().length, hi - lo + 1,
+      "shift-click selects the whole range");
+    AG.actions["project-clear-selection"]();
+    assert.strictEqual(AG.selectedProjectIds().length, 0);
+    AG.actions["project-select-all"]();
+    assert.strictEqual(AG.selectedProjectIds().length, ids.length);
+    AG.actions["project-clear-selection"]();
+  });
+
+  let deleteEntryId;
+  await test("delete summary + typed-DELETE dialog exact counts", () => {
+    const summary = AG.projectDeleteSummary(["shell1", "shell2", "full1"]);
+    assert.strictEqual(summary.projects.length, 3);
+    assert.strictEqual(summary.emptyShells.length, 2);
+    assert.strictEqual(summary.withAssets.length, 1);
+    assert.strictEqual(summary.primaryAssets.length, 1);
+    assert.strictEqual(summary.referencePlacements, 1);
+    assert.strictEqual(summary.castLinks, 1);
+    const html = AG.projectDeleteDialogHtml(summary);
+    assert(html.includes("2 empty shell(s)"), "empty shells distinguished");
+    assert(html.includes("1 project(s) with assets"), "full projects distinguished");
+    assert(html.includes("Type <code>DELETE</code>"), "typed confirmation");
+    assert(html.includes('id="project-delete-btn"'), "confirm button");
+    assert(/id="project-delete-btn"[^>]*disabled/.test(html),
+      "confirm disabled until DELETE typed");
+    assert(html.includes("No asset records or files are deleted"));
+  });
+
+  await test("batch delete: inbox return, restore entry, persisted undo", async () => {
+    const results = await AG.deleteProjects(["shell1", "shell2", "full1"]);
+    deleteEntryId = results.entryId;
+    assert.strictEqual(results.deleted, 3);
+    assert.strictEqual(results.returned.length, 1);
+    assert(!state.cat.projects.some(p => ["shell1", "shell2", "full1"].includes(p.id)));
+    const a1 = state.cat.assets.find(a => a.id === "a1");
+    assert(a1.localRelativePath.startsWith("_Inbox/"), "primary file returned to Inbox");
+    assert(await existsPath(root, a1.localRelativePath), "file exists in Inbox");
+    assert(!(await existsPath(root, "Marvel/Full Project/cover-one.png")),
+      "file moved, not copied");
+    const prim = AG.primaryPlacement("a1");
+    assert.strictEqual(prim.collectionType, "inbox");
+    assert(!state.cat.placements.some(p => p.collectionType === "project" &&
+      p.collectionId === "full1"), "project placements removed");
+    assert.strictEqual(AG.primaryPlacement("a2").collectionType, "character",
+      "reference asset keeps its primary home");
+    assert(!state.cat.projectMembers.some(m => m.projectId === "full1"),
+      "cast links removed");
+    assert.strictEqual(state.cat.deletedProjects.length, 1);
+    assert.strictEqual(state.cat.lastUndo.kind, "delete-projects");
+    assert.strictEqual(state.cat.lastUndo.entryId, deleteEntryId);
+    const saved = JSON.parse(await readPath(root, ".anansigallery/catalogue.json"));
+    assert.strictEqual(saved.deletedProjects.length, 1, "restore entry persisted");
+    assert.strictEqual(saved.lastUndo.kind, "delete-projects");
+    assert(AG.maintenanceHtml().includes("Deleted projects"),
+      "maintenance lists restore entry");
+  });
+
+  await test("undo/restore brings projects, placements, cast, file back", async () => {
+    const r = await AG.restoreDeletedProjects(deleteEntryId);
+    assert.strictEqual(r.restored, 3);
+    assert(state.cat.projects.some(p => p.id === "full1"));
+    assert(state.cat.projects.some(p => p.id === "shell1"));
+    const a1 = state.cat.assets.find(a => a.id === "a1");
+    assert.strictEqual(a1.localRelativePath, "Marvel/Full Project/cover-one.png");
+    assert(await existsPath(root, a1.localRelativePath), "file moved back");
+    assert.strictEqual(AG.primaryPlacement("a1").collectionId, "full1");
+    assert(state.cat.placements.some(p => p.id === "pl2"),
+      "reference placement restored");
+    assert.strictEqual(AG.projectMembersOf("full1").length, 1);
+    assert.strictEqual(state.cat.deletedProjects.length, 0);
+    assert.strictEqual(state.cat.lastUndo, null);
   });
 
   console.log("\n" + passed + " passed");
