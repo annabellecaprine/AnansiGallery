@@ -26,7 +26,7 @@ button.secondary{background:transparent;color:var(--gold)}
 button.ghost{background:transparent;border-color:var(--line2);color:var(--muted)}
 button.danger{background:transparent;border-color:var(--bad);color:var(--bad)}
 button.small{min-height:36px;padding:5px 11px;font-size:.88rem}
-button:disabled{opacity:.38;cursor:not-allowed}
+button:disabled{background:var(--panel2);border-color:var(--line);color:var(--faint);cursor:not-allowed}
 button:not(:disabled):hover{filter:brightness(1.12)}
 button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-visible{outline:3px solid var(--ink);outline-offset:1px}
 input,select,textarea{background:#100c1a;color:var(--ink);border:1px solid var(--line2);border-radius:8px;
@@ -43,7 +43,7 @@ h3{font-size:1.02rem;margin:0 0 8px}
 
 /* toolbar */
 .toolbar{position:sticky;top:0;z-index:30;background:rgba(20,16,29,.97);border-bottom:1px solid var(--line);
-  padding:10px 18px;display:flex;flex-wrap:wrap;gap:10px;align-items:center}
+  padding:6px 18px;display:flex;flex-wrap:wrap;gap:10px;align-items:center}
 .toolbar .root-info{flex:1 1 260px;min-width:0}
 .toolbar .root-name{font-weight:700}
 #save-status{font-size:.86rem;color:var(--muted)}
@@ -60,16 +60,18 @@ h3{font-size:1.02rem;margin:0 0 8px}
 .btn-row{display:flex;flex-wrap:wrap;gap:9px;align-items:center}
 
 /* layout */
-.layout{display:grid;grid-template-columns:250px 1fr;gap:0;align-items:start;max-width:1440px;margin:0 auto}
-.sidebar{padding:18px 14px;border-right:1px solid var(--line);position:sticky;top:var(--toolbar-h,64px);max-height:calc(100vh - var(--toolbar-h,64px));overflow:auto}
+.layout{display:grid;grid-template-columns:220px 1fr;gap:0;align-items:start;max-width:min(1760px,97vw);margin:0 auto}
+.sidebar{padding:18px 12px;border-right:1px solid var(--line);position:sticky;top:var(--toolbar-h,64px);max-height:calc(100vh - var(--toolbar-h,64px));overflow-y:auto;overflow-x:hidden}
 .sidebar h2{font-size:.92rem;letter-spacing:.04em;text-transform:uppercase;color:var(--faint)}
-.uni-item{display:flex;align-items:center;gap:6px;width:100%;text-align:left;background:transparent;border:1px solid transparent;
+.uni-row{display:flex;align-items:center;gap:2px;min-width:0}
+.uni-item{display:flex;align-items:center;gap:6px;flex:1 1 auto;min-width:0;text-align:left;background:transparent;border:1px solid transparent;
   color:var(--ink);font-weight:500;padding:8px 10px;border-radius:9px;min-height:40px}
 .uni-item:hover{background:var(--panel)}
-.uni-item.active{background:var(--panel3);border-color:var(--line2)}
+.uni-item.active{background:var(--panel3);border-color:var(--line2);font-weight:700;box-shadow:inset 3px 0 0 var(--gold)}
 .uni-item .grow{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .uni-item .count{color:var(--faint);font-size:.85rem}
-.uni-edit{background:transparent;border:none;color:var(--faint);min-height:36px;min-width:36px;padding:4px;font-size:.95rem}
+.uni-edit{background:transparent;border:none;color:var(--faint);min-height:36px;min-width:36px;padding:4px;font-size:.95rem;opacity:0}
+.uni-row:hover .uni-edit,.uni-row:focus-within .uni-edit,.uni-edit:focus-visible{opacity:1}
 main{padding:20px 22px 64px;min-width:0}
 @media(max-width:820px){
   .layout{grid-template-columns:1fr}
@@ -84,7 +86,16 @@ main{padding:20px 22px 64px;min-width:0}
 .connect p{color:var(--muted)}
 
 /* roster */
-.roster-head{display:flex;flex-wrap:wrap;gap:12px;align-items:center;margin-bottom:16px}
+.roster-head{display:flex;flex-wrap:wrap;gap:9px 12px;align-items:center;margin-bottom:14px}
+.roster-filters{display:flex;flex-wrap:wrap;gap:9px;align-items:center;width:100%}
+.roster-filters select{width:auto}
+.toolbar-menu{position:relative}
+.toolbar-menu summary{list-style:none;cursor:pointer;min-height:36px;padding:5px 11px;font-size:.88rem;font-weight:600;
+  border:1.5px solid var(--line2);border-radius:9px;color:var(--muted);display:inline-flex;align-items:center}
+.toolbar-menu summary::-webkit-details-marker{display:none}
+.toolbar-menu .menu-panel{position:absolute;right:0;top:calc(100% + 6px);z-index:40;display:flex;flex-direction:column;gap:6px;
+  background:var(--panel);border:1px solid var(--line2);border-radius:12px;padding:10px;box-shadow:0 14px 30px rgba(0,0,0,.5)}
+.toolbar-menu .menu-panel button{white-space:nowrap;text-align:left}
 .roster-head h1{flex:1 1 200px}
 .roster-tools{display:flex;flex-wrap:wrap;gap:9px;align-items:center}
 .roster-tools input[type=search]{width:220px}
@@ -93,13 +104,16 @@ main{padding:20px 22px 64px;min-width:0}
 .card{background:var(--panel);border:1px solid var(--line);border-radius:14px;overflow:hidden;text-align:left;
   padding:0;color:var(--ink);font-weight:400;width:100%}
 .card:hover{border-color:var(--line2);filter:none}
-.card .cover{aspect-ratio:4/3;background:#100c1a;display:flex;align-items:center;justify-content:center;color:var(--faint);
+.card .cover{position:relative;aspect-ratio:1/1;background:#100c1a;display:flex;align-items:center;justify-content:center;color:var(--faint);
   font-size:.9rem;text-align:center;padding:12px;overflow:hidden}
+.card .cover::after{content:"";position:absolute;inset:0;pointer-events:none;
+  box-shadow:inset 0 0 0 1px rgba(242,236,223,.22),inset 0 0 28px rgba(0,0,0,.38)}
 .card .cover img{width:100%;height:100%;object-fit:cover;object-position:center top;display:block}
-.card .body{padding:13px 15px 15px}
+.card .body{padding:10px 12px 12px}
 .card .name{font-weight:700;font-size:1.05rem;line-height:1.3}
 .card .alias{color:var(--muted);font-size:.92rem}
-.chips{display:flex;flex-wrap:wrap;gap:6px;margin-top:10px}
+.chips{display:flex;flex-wrap:wrap;gap:6px;margin-top:7px}
+.cat-line{display:block;margin-top:5px;font-size:.86rem;color:var(--muted);line-height:1.4}
 .chip{font-size:.8rem;border:1px solid var(--line2);border-radius:999px;padding:2px 9px;color:var(--muted);white-space:nowrap}
 .chip.empty{color:var(--faint);border-style:dashed}
 .badge{display:inline-flex;align-items:center;gap:5px;font-size:.8rem;font-weight:700;border:1.5px solid var(--line2);
@@ -124,7 +138,7 @@ main{padding:20px 22px 64px;min-width:0}
 .issue-note{border:1.5px solid var(--warn);background:var(--warn-bg);border-radius:10px;padding:11px 14px;margin:10px 0}
 .tabs{display:flex;flex-wrap:wrap;gap:8px;margin:18px 0 0}
 .tab{background:transparent;border:1.5px solid var(--line2);color:var(--muted)}
-.tab.active{background:var(--gold);border-color:var(--gold);color:var(--gold-ink)}
+.tab.active{background:var(--panel3);border-color:var(--gold);color:var(--ink);font-weight:700;box-shadow:inset 0 -3px 0 var(--gold)}
 .tab .n{font-weight:400;opacity:.85}
 .dropzone{border:2px dashed var(--line2);border-radius:14px;padding:20px;text-align:center;color:var(--muted);margin:14px 0;background:var(--panel)}
 .dropzone.drag{border-color:var(--gold);background:var(--panel3);color:var(--ink)}
@@ -172,7 +186,7 @@ main{padding:20px 22px 64px;min-width:0}
 .inbox-card .thumb{border:none;border-radius:0}
 .inbox-select{position:absolute;top:8px;left:8px;z-index:2;min-height:36px;padding:4px 11px;font-size:.86rem;
   background:rgba(16,12,26,.92);color:var(--ink);border:1.5px solid var(--line2)}
-.inbox-card.selected .inbox-select{background:var(--gold);color:var(--gold-ink);border-color:var(--gold)}
+.inbox-card.selected .inbox-select{background:var(--panel3);color:var(--ink);border-color:var(--gold);font-weight:700}
 .inbox-thumb .imgbox img{object-position:center top}
 /* Locked assignment dock: sticks under the toolbar so Assign/Undo stay
    reachable however deep into the triage grid the user has scrolled.
@@ -262,32 +276,35 @@ main.main-inbox{padding-bottom:240px}
 .search-row{display:flex;flex-wrap:wrap;gap:9px;align-items:stretch;margin-bottom:8px}
 .search-row input{flex:1 1 260px;font-size:1.06rem;min-height:48px}
 .filter-bar{display:flex;flex-wrap:wrap;gap:9px;align-items:center;background:var(--panel);
-  border:1px solid var(--line);border-radius:12px;padding:12px 14px;margin:0 0 16px}
+  border:1px solid var(--line);border-radius:12px;padding:8px 12px;margin:0 0 12px}
 .filter-bar select{width:auto}
 .filter-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:0 14px}
 .filter-grid .field{margin-bottom:12px}
 .chip-btn{display:inline-flex;align-items:center;gap:7px;min-height:36px;padding:4px 8px 4px 12px;
-  border-radius:999px;border:1.5px solid var(--gold);background:transparent;color:var(--gold);
+  border-radius:999px;border:1.5px solid var(--gold);background:var(--panel3);color:var(--ink);
   font-size:.86rem;font-weight:600}
 .chip-btn .x{font-weight:700}
 .active-chips{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-top:4px}
-.toggle-on{background:var(--gold) !important;color:var(--gold-ink) !important;border-color:var(--gold) !important}
+.toggle-on{background:var(--panel3) !important;color:var(--ink) !important;border-color:var(--gold) !important;font-weight:700}
 .thumb .cap .sub{display:block;margin-top:2px;overflow-wrap:anywhere}
 .copy-row{margin:12px 0 4px}
 .copy-feedback{color:var(--ok);font-weight:700}
-.coverage-wrap{overflow:auto;max-width:100%;max-height:calc(100vh - var(--toolbar-h,64px) - 32px);
+.coverage-wrap{overflow:auto;max-width:100%;max-height:calc(100vh - var(--toolbar-h,64px) - 196px);
   border:1px solid var(--line);border-radius:12px;background:var(--panel)}
-table.coverage{border-collapse:separate;border-spacing:0;min-width:780px;width:100%}
+table.coverage{border-collapse:separate;border-spacing:0;min-width:780px;width:100%;table-layout:fixed}
 .coverage th,.coverage td{border-bottom:1px solid var(--line);border-right:1px solid var(--line);
   padding:8px;text-align:center;vertical-align:middle;background:var(--panel)}
 .coverage thead th{position:sticky;top:0;z-index:3;background:var(--panel3)}
 .coverage th:first-child,.coverage td:first-child{position:sticky;left:0;z-index:2;text-align:left;
-  min-width:196px;max-width:250px;background:var(--panel2)}
+  width:220px;background:var(--panel2)}
 .coverage thead th:first-child{z-index:4;background:var(--panel3)}
 .coverage .char-name{background:transparent;border:none;color:var(--ink);font-weight:700;
   min-height:36px;padding:2px 0;text-align:left}
 .coverage .char-meta{font-size:.84rem;color:var(--muted);line-height:1.4}
-.cell-btn{min-width:76px;min-height:40px;padding:6px 10px;font-size:.9rem}
+.cell-btn{width:100%;min-width:0;min-height:40px;padding:6px 10px;font-size:.9rem}
+.coverage-intro{margin:0 0 10px}
+.coverage-intro summary{cursor:pointer;color:var(--muted);font-size:.9rem}
+#category-section{scroll-margin-top:calc(var(--toolbar-h,64px) + 12px)}
 .cell-ok{background:var(--panel3);border:1.5px solid var(--line2);color:var(--ink)}
 .cell-missing{background:transparent;border:1.5px dashed var(--warn);color:var(--warn)}
 .cell-na{background:transparent;border:1.5px dotted var(--line2);color:var(--faint)}
@@ -336,8 +353,8 @@ table.coverage{border-collapse:separate;border-spacing:0;min-width:780px;width:1
   display:flex;align-items:center;justify-content:center;color:var(--faint);text-align:center}
 .neardup-item .imgbox img{width:100%;height:100%;object-fit:cover;display:block}
 .neardup-item .cap{margin-top:9px;overflow-wrap:anywhere}
-.universe-actions{display:flex;flex-wrap:wrap;gap:9px;align-items:center;background:var(--panel);
-  border:1px solid var(--line);border-radius:12px;padding:12px 14px;margin:0 0 16px}
+.universe-actions{display:flex;flex-wrap:wrap;gap:9px;align-items:center;background:var(--panel);width:100%;
+  border:1px solid var(--line);border-radius:12px;padding:10px 12px;margin:0}
 .universe-actions .grow{flex:1 1 200px;min-width:0}
 </style>
 </head>
@@ -600,6 +617,13 @@ function integrityIssuesFor(c){
 /* SAFETY-PURE-END */
 
 
+/* Per-grid asset sort choices persist across sessions (UI only). */
+function loadGridSorts(){
+  try{var v=JSON.parse(localStorage.getItem("anansigallery.gridSorts")||"{}");
+    return (v&&typeof v==="object"&&!Array.isArray(v))?v:{};}catch(e){return {};}}
+function saveGridSorts(){
+  try{localStorage.setItem("anansigallery.gridSorts",JSON.stringify(state.gridSorts));}catch(e){}}
+
 /* ================= state ================= */
 var META_DIR=".anansigallery", MANIFEST="catalogue.json", BACKUP="catalogue.bak1.json";
 var state={
@@ -610,6 +634,7 @@ var state={
   universeFilter:"all", view:"roster", characterId:null, categoryId:null,
   ensembleId:null, projectId:null, collSearch:"", memberSearch:"", castSearch:"",
   search:"", sort:"name", importResults:null, banner:null,
+  gridSorts:loadGridSorts(), placementSearch:"",
   roster:{priority:"all",issuesOnly:false,missingCategoryId:""},
   retrieval:{query:"",universe:"all",placementType:"all",categoryId:"",
     reviewState:"all",favoriteOnly:false,hosted:"all",recipeId:"",
@@ -937,14 +962,25 @@ function assetMatchesFilters(a){
       return x.assetId===a.id&&x.characterId===r.castCharacterId;}))return false;
   return true;}
 function sortAssets(list,sort){
+  function byTitle(a,b){return String(a.title).localeCompare(String(b.title),undefined,{numeric:true});}
   return list.sort(function(a,b){
-    if(sort==="oldest")return String(a.importedAt).localeCompare(String(b.importedAt))||
-      String(a.title).localeCompare(String(b.title));
-    if(sort==="title")return String(a.title).localeCompare(String(b.title));
-    if(sort==="size")return (b.fileSize||0)-(a.fileSize||0)||
-      String(a.title).localeCompare(String(b.title));
-    return String(b.importedAt).localeCompare(String(a.importedAt))||
-      String(a.title).localeCompare(String(b.title));});}
+    if(sort==="oldest")return String(a.importedAt).localeCompare(String(b.importedAt))||byTitle(a,b);
+    if(sort==="title")return byTitle(a,b);
+    if(sort==="filename")return String(a.originalFilename||a.title)
+      .localeCompare(String(b.originalFilename||b.title),undefined,{numeric:true})||byTitle(a,b);
+    if(sort==="size")return (b.fileSize||0)-(a.fileSize||0)||byTitle(a,b);
+    return String(b.importedAt).localeCompare(String(a.importedAt))||byTitle(a,b);});}
+/* Bulk-grid sort (project/ensemble/character-category): default title so
+   numbered sets read 001, 002, 043 in order; choice persists per grid. */
+function gridSortFor(key){return state.gridSorts[key]||"title";}
+function sortGridAssets(list,key){return sortAssets(list.slice(),gridSortFor(key));}
+function gridSortHtml(key){
+  var cur=gridSortFor(key);
+  return '<label class="small-text muted" style="display:inline-flex;gap:7px;align-items:center;margin:0">Sort grid '+
+    '<select data-grid-sort="'+esc(key)+'" aria-label="Sort this grid" style="width:auto;min-height:36px;padding:5px 9px">'+
+    [["title","Title"],["filename","Filename"],["newest","Newest"],["oldest","Oldest"],["size","Largest"]]
+      .map(function(t){return '<option value="'+t[0]+'"'+(cur===t[0]?" selected":"")+'>'+t[1]+'</option>';}).join("")+
+    '</select></label>';}
 function searchLibrary(){
   ensureSearchIndex();
   var terms=queryTerms(state.retrieval.query);
@@ -1371,11 +1407,13 @@ function renderToolbar(){
   var a=$("toolbar-actions");
   if(!state.cat){a.innerHTML="";return;}
   a.innerHTML=
-    '<button type="button" class="ghost small" data-action="forge-open">Import from AnansiForge…</button>'+
+    '<button type="button" class="ghost small" data-action="forge-open">⚒ Import from AnansiForge…</button>'+
     '<button type="button" class="ghost small" data-action="open-recipes">Recipes</button>'+
+    '<details class="toolbar-menu"><summary>Library ▾</summary><div class="menu-panel">'+
     '<button type="button" class="ghost small" data-action="export-catalogue">Export backup</button>'+
     '<button type="button" class="ghost small" data-action="restore-catalogue">Restore…</button>'+
-    '<button type="button" class="ghost small" data-action="pick-root">Change folder…</button>';
+    '<button type="button" class="ghost small" data-action="pick-root">Change folder…</button>'+
+    '</div></details>';
 }
 /* Sticky offsets (sidebar, assignment dock) sit flush under the toolbar,
    whose height varies with wrapping — measure it instead of assuming. */
@@ -1460,9 +1498,9 @@ function sidebarHtml(){
     '</button></div>'+
     '<h2 style="margin-top:18px">Inbox</h2><div style="display:flex;align-items:center;gap:2px">'+
     '<button type="button" class="uni-item'+(state.view==="inbox"?" active":"")+'" data-action="open-inbox">'+
-    '<span class="grow">📥 Bulk import</span>'+
-    (nInbox?'<span class="inbox-badge">📥 '+nInbox+' unassigned</span>':'<span class="count">empty</span>')+
-    '</button></div><h2 style="margin-top:18px">Universes</h2>';
+    '<span class="grow">📥 Inbox</span>'+
+    (nInbox?'<span class="inbox-badge" title="'+nInbox+' unassigned">📥 '+nInbox+'</span>':'<span class="count">empty</span>')+
+    '</button></div><h2 style="margin-top:18px">Universe filter</h2>';
   h+=uniItemHtml("all","All characters",countFor("all"),false);
   cat().universes.slice().sort(function(a,b){return (a.sortOrder||0)-(b.sortOrder||0)||a.name.localeCompare(b.name);})
     .forEach(function(u){h+=uniItemHtml(u.id,u.name,countFor(u.id),true);});
@@ -1484,10 +1522,6 @@ function sidebarHtml(){
     '<span class="grow">🛠 Maintenance</span>'+
     (nTrashed?'<span class="badge">🗑 '+nTrashed+' in trash</span>':'<span class="count">trash · health</span>')+
     '</button></div>';
-  h+='<h2 style="margin-top:18px">Roster import</h2>'+
-    '<div style="display:flex;align-items:center;gap:2px">'+
-    '<button type="button" class="uni-item" data-action="forge-open">'+
-    '<span class="grow">⚒ Import from AnansiForge</span><span class="count">preview first</span></button></div>';
   h+='<p class="faint small-text" style="margin-top:18px">'+cat().characters.length+' character(s) · '+
     cat().ensembles.length+' ensemble(s) · '+cat().projects.length+' project(s) · '+
     cat().assets.length+' asset(s) · '+cat().recipes.length+' recipe(s)</p>';
@@ -1495,8 +1529,8 @@ function sidebarHtml(){
 }
 function uniItemHtml(id,name,count,editable){
   var active=state.universeFilter===id?" active":"";
-  var h='<div style="display:flex;align-items:center;gap:2px">'+
-    '<button type="button" class="uni-item'+active+'" data-action="filter-universe" data-id="'+esc(id)+'">'+
+  var h='<div class="uni-row">'+
+    '<button type="button" class="uni-item'+active+'" data-action="filter-universe" aria-pressed="'+(active?"true":"false")+'" data-id="'+esc(id)+'">'+
     '<span class="grow">'+esc(name)+'</span><span class="count">'+count+'</span></button>';
   if(editable)h+='<button type="button" class="uni-edit" title="Rename universe" aria-label="Rename '+esc(name)+
     '" data-action="rename-universe" data-id="'+esc(id)+'">✎</button>';
@@ -1545,8 +1579,7 @@ function rosterHtml(){
       '<option value="priority"'+(state.sort==="priority"?" selected":"")+'>Sort: Priority</option>'+
       '<option value="recent"'+(state.sort==="recent"?" selected":"")+'>Sort: Recently updated</option>'+
       '<option value="assets"'+(state.sort==="assets"?" selected":"")+'>Sort: Total assets</option></select>'+
-    '<button type="button" class="secondary" data-action="forge-open">⚒ Import from AnansiForge</button>'+
-    '<button type="button" data-action="add-character">+ Add Character</button></div></div>';
+    '<button type="button" data-action="add-character">+ Add Character</button></div>';
   if(state.universeFilter!=="all"&&state.universeFilter!=="unassigned"){
     var uRec=universeById(state.universeFilter);
     if(uRec){
@@ -1566,7 +1599,7 @@ function rosterHtml(){
     .sort(function(a,b){return (a.sortOrder||0)-(b.sortOrder||0)||a.label.localeCompare(b.label);})
     .map(function(c){return '<option value="'+esc(c.id)+'"'+
       (r.missingCategoryId===c.id?" selected":"")+'>Missing: '+esc(c.label)+' (0)</option>';}).join("");
-  h+='<div class="filter-bar" aria-label="Character filters">'+
+  h+='<div class="roster-filters" aria-label="Character filters">'+
     '<select id="roster-priority" aria-label="Filter by priority">'+
       '<option value="all"'+(r.priority==="all"?" selected":"")+'>Priority: all</option>'+
       ["High","Normal","Low"].map(function(p){
@@ -1579,7 +1612,7 @@ function rosterHtml(){
     (rosterFiltersActive()
       ?'<button type="button" class="secondary small" data-action="roster-clear-filters">Clear character filters</button>':"")+
     '<span class="muted small-text" role="status">Showing '+list.length+' of '+
-      cat().characters.length+' character(s)</span></div>';
+      cat().characters.length+' characters</span></div></div>';
   if(!cat().characters.length){
     h+='<div class="empty-state"><p>No characters yet. '+(cat().universes.length?"":"Create a universe in the sidebar, then ")+
       'add characters one by one, audit-style — name and universe are enough to start; artwork can come later.</p>'+
@@ -1604,17 +1637,23 @@ function characterCardHtml(ch){
   h+='<span class="body" style="display:block">';
   h+='<span class="name">'+esc(ch.name)+'</span>';
   if(ch.alias)h+='<span class="alias" style="display:block">'+esc(ch.alias)+'</span>';
-  h+='<span class="small-text muted" style="display:block;margin-top:3px">'+esc(u?u.name:"Unassigned")+'</span>';
-  h+='<span class="chips">';
+  h+='<span class="small-text muted" style="display:block;margin-top:3px">'+
+    esc(u?u.name:"Unassigned")+' · 🖼 '+characterAssetCount(ch.id)+' total</span>';
   var pri=ch.priority||"Normal";
-  h+='<span class="badge'+(pri==="High"?" high":"")+'">'+
-    (pri==="High"?"▲":pri==="Low"?"▼":"●")+" "+esc(pri)+" priority</span>";
-  h+='<span class="chip">🖼 '+characterAssetCount(ch.id)+' total</span>';
-  if(ch.knownGenerationIssues)h+='<span class="badge issue">⚠ Known generation issues</span>';
+  var filled=[],missing=0;
   assignedCategories(ch.id).forEach(function(c){
     var n=countIn(ch.id,c.id);
-    h+='<span class="chip'+(n?"":" empty")+'">'+esc(c.label)+": "+n+'</span>';});
-  h+='</span></span></button>';
+    if(n)filled.push(esc(c.label)+" "+n);else missing++;});
+  var line=filled.join(" · ");
+  if(missing)line+=(line?" · ":"")+"○ "+missing+" missing";
+  if(line)h+='<span class="cat-line">'+line+'</span>';
+  if(pri!=="Normal"||ch.knownGenerationIssues){
+    h+='<span class="chips">';
+    if(pri!=="Normal")h+='<span class="badge'+(pri==="High"?" high":"")+'">'+
+      (pri==="High"?"▲":"▼")+" "+esc(pri)+" priority</span>";
+    if(ch.knownGenerationIssues)h+='<span class="badge issue">⚠ Known generation issues</span>';
+    h+='</span>';}
+  h+='</span></button>';
   return h;
 }
 function thumbImgHtml(asset,alt){
@@ -1721,8 +1760,12 @@ function recipeOptions(sel,includeNone){
 function characterHtml(){
   var ch=characterById(state.characterId);
   var cats=assignedCategories(ch.id);
-  if(!state.categoryId||!cats.filter(function(c){return c.id===state.categoryId;}).length)
+  /* An unassigned category may be the active tab (arrived from Coverage):
+     navigation never assigns it — the first placement/import does. */
+  if(!state.categoryId||!categoryById(state.categoryId))
     state.categoryId=cats.length?cats[0].id:null;
+  var activeAssigned=cats.some(function(c){return c.id===state.categoryId;});
+  var tabCats=activeAssigned||!state.categoryId?cats:cats.concat([categoryById(state.categoryId)]);
   var activeCat=state.categoryId?categoryById(state.categoryId):null;
   var u=ch.universeId?universeById(ch.universeId):null;
   var h='<div class="detail-head"><button type="button" class="ghost small" data-action="back-roster">← Characters</button>'+
@@ -1758,11 +1801,13 @@ function characterHtml(){
     '"'+(state.maintenance.busy?" disabled":"")+'>🗑 Delete character…</button></div></section>';
 
   /* category tabs */
-  h+='<div class="tabs" role="tablist" aria-label="Artwork categories">';
-  cats.forEach(function(c){
+  h+='<div class="tabs" id="category-section" role="tablist" aria-label="Artwork categories">';
+  tabCats.forEach(function(c){
+    var unassigned=!cats.some(function(x){return x.id===c.id;});
     h+='<button type="button" role="tab" aria-selected="'+(c.id===state.categoryId)+'" class="tab'+
       (c.id===state.categoryId?" active":"")+'" data-action="select-category" data-id="'+esc(c.id)+'">'+
-      esc(c.label)+' <span class="n">('+countIn(ch.id,c.id)+')</span></button>';});
+      (c.id===state.categoryId?"✓ ":"")+esc(c.label)+' <span class="n">('+countIn(ch.id,c.id)+
+      (unassigned?" · ○ not assigned yet":"")+')</span></button>';});
   h+='<button type="button" class="tab" data-action="add-category">+ Category</button>'+
     (activeCat?'<button type="button" class="tab" data-action="rename-category" data-id="'+esc(activeCat.id)+
       '">✎ Rename '+esc(activeCat.label)+'…</button>':"")+
@@ -1774,24 +1819,27 @@ function characterHtml(){
   if(activeCat){
     h+=importPanelHtml(destDescriptor("character",ch.id,activeCat.id));
     h+=importResultsHtml();
-    var assets=assetsIn(ch.id,activeCat.id);
     var bulkCtx={key:"character:"+ch.id+":"+activeCat.id,
       label:ch.name+" / "+activeCat.label,sourceType:"character",
       sourceId:ch.id,sourceCategoryId:activeCat.id,
       universeId:ch.universeId||null};
+    var assets=sortGridAssets(assetsIn(ch.id,activeCat.id),bulkCtx.key);
     h+=reassignResultsHtml();
     h+=reassignBarHtml(bulkCtx,assets);
     if(!assets.length){
       h+='<div class="empty-state"><p>No '+esc(activeCat.label)+' art yet for '+esc(ch.name)+
-        '. Empty categories are fine — import when you have a batch.</p></div>';
+        '. Empty categories are fine — import when you have a batch.'+
+        (activeAssigned?"":" This category is not assigned yet; the first import or placement assigns it.")+
+        '</p></div>';
     }else{
       h+='<p class="muted small-text">☐ Select ticks an item for bulk reassign '+
-        '(Shift-click for a range, Ctrl/⌘-click to toggle). Clicking the image opens its preview.</p>'+
+        '(Shift-click for a range, Ctrl/⌘-click to toggle). Clicking the image opens its preview. '+
+        gridSortHtml(bulkCtx.key)+'</p>'+
         '<div class="thumb-grid">'+assets.map(function(a){
           var p=primaryPlacement(a.id);
           var sub=(p&&p.collectionType==="character"&&p.collectionId===ch.id&&
               p.categoryId===activeCat.id)
-            ?"★ Primary here":"↗ Reference — primary: "+(p?placementLabel(p):"none");
+            ?"◆ Primary here":"↗ Reference — primary: "+(p?placementLabel(p):"none");
           return bulkCardHtml(a,ch.coverAssetId,sub);}).join("")+'</div>';
     }
   }
@@ -2016,6 +2064,7 @@ function collectionDetailHtml(kind,rec){
   var bulkCtx={key:kind+":"+rec.id,label:kindNoun(kind)+": "+rec.name,
     sourceType:kind,sourceId:rec.id,sourceCategoryId:null,
     universeId:rec.universeId||null};
+  assets=sortGridAssets(assets,bulkCtx.key);
   h+=reassignResultsHtml();
   h+=reassignBarHtml(bulkCtx,assets);
   if(!assets.length){
@@ -2023,11 +2072,12 @@ function collectionDetailHtml(kind,rec){
       '. Import above, or assign covers/cards/backgrounds from the Inbox triage dock.</p></div>';
   }else{
     h+='<p class="muted small-text">☐ Select ticks an item for bulk reassign '+
-      '(Shift-click for a range, Ctrl/⌘-click to toggle). Clicking the image opens its preview.</p>'+
+      '(Shift-click for a range, Ctrl/⌘-click to toggle). Clicking the image opens its preview. '+
+      gridSortHtml(bulkCtx.key)+'</p>'+
       '<div class="thumb-grid">'+assets.map(function(a){
       var p=primaryPlacement(a.id);
       var sub=(p&&p.collectionType===kind&&p.collectionId===rec.id)
-        ?"★ Primary here":"↗ Reference — primary: "+(p?placementLabel(p):"none");
+        ?"◆ Primary here":"↗ Reference — primary: "+(p?placementLabel(p):"none");
       return bulkCardHtml(a,rec.coverAssetId,sub);}).join("")+'</div>';
   }
   return h;}
@@ -2261,15 +2311,31 @@ function coverageRows(){
           assigned:!!assigned[c.id+"|"+col.id]};});
       var missingDefaults=defaults.filter(function(d){
         return !(counts[c.id+"|"+d.id]>0);}).length;
+      var coveredDefaults=defaults.length-missingDefaults;
+      var coveredAll=cells.filter(function(cell){return cell.count>0;}).length;
       return {character:c,cells:cells,missingDefaults:missingDefaults,
+        coveredDefaults:coveredDefaults,coveredAll:coveredAll,
         complete:missingDefaults===0};});
+  function priDiff(a,b){
+    return (pr[a.character.priority]==null?1:pr[a.character.priority])-
+           (pr[b.character.priority]==null?1:pr[b.character.priority]);}
   rows.sort(function(a,b){
-    if(cov.sort==="missing"&&b.missingDefaults!==a.missingDefaults)
-      return b.missingDefaults-a.missingDefaults;
-    if(cov.sort==="priority"||cov.sort==="missing"){
-      var d=(pr[a.character.priority]==null?1:pr[a.character.priority])-
-            (pr[b.character.priority]==null?1:pr[b.character.priority]);
-      if(d)return d;}
+    if(cov.sort==="closest"){
+      if(a.missingDefaults!==b.missingDefaults)
+        return a.missingDefaults-b.missingDefaults;
+      if(b.coveredAll!==a.coveredAll)return b.coveredAll-a.coveredAll;
+      var d1=priDiff(a,b);if(d1)return d1;}
+    else if(cov.sort==="covered"){
+      if(b.coveredAll!==a.coveredAll)return b.coveredAll-a.coveredAll;
+      if(a.missingDefaults!==b.missingDefaults)
+        return a.missingDefaults-b.missingDefaults;
+      var d2=priDiff(a,b);if(d2)return d2;}
+    else if(cov.sort==="missing"){
+      if(b.missingDefaults!==a.missingDefaults)
+        return b.missingDefaults-a.missingDefaults;
+      var d3=priDiff(a,b);if(d3)return d3;}
+    else if(cov.sort==="priority"){
+      var d4=priDiff(a,b);if(d4)return d4;}
     return a.character.name.localeCompare(b.character.name);});
   return {columns:columns,rows:rows,defaults:defaults};}
 function coverageHtml(){
@@ -2283,14 +2349,15 @@ function coverageHtml(){
     '<option value="unassigned"'+(cov.universe==="unassigned"?" selected":"")+'>Unassigned</option>';
   var h='<div class="roster-head"><h1>▦ Coverage</h1>'+
     '<span class="badge">✓ '+complete+' complete</span>'+
-    '<span class="badge issue">○ '+missingSlots+' missing slot(s)</span></div>';
-  h+='<p class="muted small-text" style="margin-top:0">Characters × categories, for planning the next '+
-    'generation session. Counts include primary <em>and</em> secondary/reference placements — art counts where '+
+    '<span class="badge issue">○ '+missingSlots+' missing slots</span></div>';
+  h+='<details class="coverage-intro"><summary>Characters × categories — empty categories are a '+
+    'to-do list for the next generation session, not a failure. How coverage counts…</summary>'+
+    '<p class="muted small-text">Counts include primary <em>and</em> secondary/reference placements — art counts where '+
     'it is usable, not only where its file lives. A character is <strong>✓ complete</strong> when all five '+
-    'default categories hold at least one asset; empty categories are a to-do list, not a failure. '+
-    'Click any cell to open that character at that category (assigning the category first if needed).</p>';
+    'default categories hold at least one asset. Click any cell to open that character at that category; '+
+    'an unassigned category is only assigned when art is first placed there.</p></details>';
   h+='<div class="filter-bar" aria-label="Coverage filters">'+
-    '<select id="cov-universe" aria-label="Filter coverage by universe">'+uniOpts+'</select>'+
+    '<select id="cov-universe" aria-label="Filter coverage by character universe">'+uniOpts+'</select>'+
     '<select id="cov-priority" aria-label="Filter coverage by priority">'+
       '<option value="all"'+(cov.priority==="all"?" selected":"")+'>Priority: all</option>'+
       ["High","Normal","Low"].map(function(p){
@@ -2300,12 +2367,13 @@ function coverageHtml(){
       '" data-action="coverage-issues-toggle" aria-pressed="'+cov.issuesOnly+'">'+
       (cov.issuesOnly?"☑":"☐")+' ⚠ Known Generation Issues only</button>'+
     '<select id="cov-sort" aria-label="Sort coverage rows">'+
-      [["missing","Sort: Most missing"],["priority","Sort: Priority"],["name","Sort: Name"]]
+      [["closest","Sort: Closest to complete"],["covered","Sort: Most categories covered"],
+       ["missing","Sort: Most missing"],["priority","Sort: Priority"],["name","Sort: Name"]]
         .map(function(t){return '<option value="'+t[0]+'"'+(cov.sort===t[0]?" selected":"")+'>'+t[1]+'</option>';}).join("")+
     '</select>'+
     '<span class="muted small-text" role="status">'+data.rows.length+' character(s) · '+
       complete+' complete (all '+data.defaults.length+' defaults ≥ 1) · '+
-      missingSlots+' missing default slot(s)</span></div>';
+      missingSlots+' missing default slots</span></div>';
   if(!cat().characters.length){
     h+='<div class="empty-state"><p>No characters yet — add some from the roster and coverage appears here.</p></div>';
     return h;}
@@ -2912,11 +2980,17 @@ function syncAssetDraft(){
    only: the preview never re-renders, so scroll and unsaved edits survive.
    Creating selects the new record in its picker; Bradley still confirms
    with + Add placement / + Add to cast. */
-function placementCharOptionsHtml(){
+function placementCharOptionsHtml(search,keepId){
   if(!cat().characters.length)
     return '<option value="">— No characters yet — create one —</option>';
+  var q=String(search==null?state.placementSearch:search).trim().toLowerCase();
   return '<option value="">— Choose character —</option>'+cat().characters.slice()
-    .sort(function(x,y){return x.name.localeCompare(y.name);}).map(function(c){
+    .sort(function(x,y){return x.name.localeCompare(y.name);})
+    .filter(function(c){
+      if(!q||c.id===keepId)return true;
+      var u=c.universeId?universeById(c.universeId):null;
+      return (c.name+" "+(c.alias||"")+" "+(u?u.name:"")).toLowerCase().indexOf(q)>=0;})
+    .map(function(c){
       var u=c.universeId?universeById(c.universeId):null;
       return '<option value="'+esc(c.id)+'">'+esc(c.name+(c.alias?" / "+c.alias:"")+
         (u?" — "+u.name:" — Unassigned"))+'</option>';}).join("");}
@@ -3004,7 +3078,8 @@ function refreshPreviewPickers(context,kind,newId){
     var keep=value!=null?value:sel.value;
     sel.innerHTML=html;sel.value=keep;
     if(sel.value!==keep)sel.value="";}
-  refill("pl-character-id",placementCharOptionsHtml(),
+  refill("pl-character-id",placementCharOptionsHtml(state.placementSearch,
+      context==="placement"&&kind==="character"?newId:($("pl-character-id")||{}).value),
     context==="placement"&&kind==="character"?newId:null);
   refill("pl-ensemble-id",placementCollOptionsHtml("ensemble"),
     kind==="ensemble"?newId:null);
@@ -3032,7 +3107,7 @@ function placementsHtml(a){
       (dest?'<br><span class="muted small-text"><code>'+esc(dest.dirParts.join("/"))+'/</code></span>':"")+
       '</span>'+
       (p.isPrimary
-        ?'<span class="badge primary">★ Primary — file lives here</span>'
+        ?'<span class="badge primary">◆ Primary — file lives here</span>'
         :'<button type="button" class="secondary small" data-action="placement-make-primary" data-id="'+
           esc(p.id)+'">Make primary</button>'+
           '<button type="button" class="ghost small" data-action="placement-remove" data-id="'+
@@ -3052,6 +3127,8 @@ function placementsHtml(a){
     '<option value="ensemble">👥 Ensemble</option><option value="project">🗂 Project</option></select></div>'+
     '<div id="pl-character"><div class="grid2">'+
     '<div class="field"><label for="pl-character-id">Character</label>'+
+    '<input type="search" id="pl-char-search" placeholder="Search characters…" value="'+
+    esc(state.placementSearch)+'" aria-label="Search characters for placement" style="margin-bottom:7px">'+
     '<div class="picker-row"><select id="pl-character-id">'+placementCharOptionsHtml()+'</select>'+
     newBtn("character")+'</div></div>'+
     '<div class="field"><label for="pl-category-id">Category</label><select id="pl-category-id">'+catOpts+'</select></div>'+
@@ -3125,7 +3202,7 @@ function openAsset(assetId){
   if(a.decodeError)h+='<p><span class="badge issue">⚠ Corrupt / undecodable image — flagged at import; check or relink this file</span></p>';
   if(inInbox)h+='<p><span class="inbox-badge">📥 Unassigned — in Inbox</span> '+
     '<button type="button" class="secondary small" data-action="goto-inbox-asset" data-id="'+esc(a.id)+'">Assign in triage</button></p>';
-  else if(primary)h+='<p><span class="badge primary">★ Primary: '+esc(placementLabel(primary))+'</span></p>';
+  else if(primary)h+='<p><span class="badge primary">◆ Primary: '+esc(placementLabel(primary))+'</span></p>';
   h+='<div class="asset-layout"><div>'+
     '<div class="asset-img" id="asset-img-box">Loading original…</div>'+
     '<div class="btn-row copy-row" aria-label="Copy actions">'+
@@ -7541,12 +7618,16 @@ var actions={
           state.cat=prevCat;state.loadedRevision=prevRevision;state.spikeWarning=prevSpike;
           showBanner("bad","<p><strong>✕ Could not start fresh — previous state kept:</strong> "+esc(errText(err))+"</p>");renderAll();});
     });},
-  "filter-universe":function(el){state.universeFilter=el.getAttribute("data-id");
-    if(state.view==="search"){
-      state.retrieval.universe=state.universeFilter==="unassigned"?"__none__":state.universeFilter;
-      state.retrieval.limit=120;}
-    if(state.view==="coverage")state.coverage.universe=state.universeFilter;
-    if(["ensembles","projects","search","coverage","issues"].indexOf(state.view)<0)
+  "filter-universe":function(el){
+    /* One universe filter everywhere: sidebar, Search, and Coverage stay
+       in sync, and picking a universe from a detail page filters in
+       place instead of ejecting to the roster. */
+    state.universeFilter=el.getAttribute("data-id");
+    state.retrieval.universe=state.universeFilter==="unassigned"?"__none__":state.universeFilter;
+    state.retrieval.limit=120;
+    state.coverage.universe=state.universeFilter;
+    if(["ensembles","projects","search","coverage","issues",
+        "character","ensemble","project","inbox","maintenance"].indexOf(state.view)<0)
       state.view="roster";
     renderAll();},
   "nav-search":function(){state.view="search";state.importResults=null;renderAll();window.scrollTo(0,0);
@@ -7587,14 +7668,14 @@ var actions={
   "coverage-issues-toggle":function(){
     state.coverage.issuesOnly=!state.coverage.issuesOnly;renderAll();},
   "coverage-cell":function(el){
-    var charId=el.getAttribute("data-char"),catId=el.getAttribute("data-cat");
-    function go(){state.characterId=charId;state.categoryId=catId;state.view="character";
-      state.importResults=null;renderAll();window.scrollTo(0,0);}
-    if(cat().characterCategories.some(function(x){
-        return x.characterId===charId&&x.categoryId===catId;})){go();return;}
-    mutate(function(){
-      cat().characterCategories.push({characterId:charId,categoryId:catId,
-        sortOrder:assignedCategories(charId).length});},go);},
+    /* Navigation only — never assigns the category. The first import or
+       placement into it does (ensureDestCategory / addPlacement). */
+    state.characterId=el.getAttribute("data-char");
+    state.categoryId=el.getAttribute("data-cat");
+    state.view="character";state.importResults=null;renderAll();
+    var sec=$("category-section");
+    if(sec&&sec.scrollIntoView)sec.scrollIntoView({block:"start"});
+    else window.scrollTo(0,0);},
   "nav-ensembles":function(){state.view="ensembles";state.collSearch="";state.importResults=null;renderAll();window.scrollTo(0,0);},
   "nav-projects":function(){state.view="projects";state.collSearch="";state.importResults=null;renderAll();window.scrollTo(0,0);},
   "open-ensemble":function(el){state.ensembleId=el.getAttribute("data-id");state.view="ensemble";
@@ -8634,7 +8715,8 @@ var actions={
   "forge-pick":function(){$("file-forge").click();},
   "forge-apply":function(){applyForgeImport();},
   "forge-results-coverage":function(){
-    closeModal();state.coverage.universe="all";state.view="coverage";
+    closeModal();state.coverage.universe="all";state.universeFilter="all";
+    state.retrieval.universe="all";state.view="coverage";
     state.importResults=null;renderAll();window.scrollTo(0,0);}
 };
 
@@ -8643,7 +8725,10 @@ document.addEventListener("click",function(ev){
   var el=ev.target.closest?ev.target.closest("[data-action]"):null;
   if(!el)return;
   var fn=actions[el.getAttribute("data-action")];
-  if(fn){ev.preventDefault();fn(el,ev);}
+  if(fn){ev.preventDefault();
+    var menu=el.closest?el.closest(".toolbar-menu"):null;
+    if(menu)menu.removeAttribute("open");
+    fn(el,ev);}
 });
 var searchTimer=null,rosterTimer=null,collTimer=null;
 document.addEventListener("input",function(ev){
@@ -8716,6 +8801,12 @@ document.addEventListener("input",function(ev){
     if(selm)selm.innerHTML=characterOptionsHtml(
       membersOf(state.ensembleId).map(function(c){return c.id;}),
       state.memberSearch,"— Choose character —");}
+  if(ev.target.id==="pl-char-search"){
+    state.placementSearch=ev.target.value;
+    var selp2=$("pl-character-id");
+    if(selp2){var keep=selp2.value;
+      selp2.innerHTML=placementCharOptionsHtml(state.placementSearch,keep);
+      selp2.value=keep;}}
   if(ev.target.id==="cast-search"){
     state.castSearch=ev.target.value;
     var selc=$("cast-character");
@@ -8731,17 +8822,29 @@ document.addEventListener("input",function(ev){
   if(ev.target.id==="new-universe-name")dialogUniverse.name=ev.target.value;
 });
 document.addEventListener("change",function(ev){
+  var gsKey=ev.target.getAttribute?ev.target.getAttribute("data-grid-sort"):null;
+  if(gsKey){state.gridSorts[gsKey]=ev.target.value;saveGridSorts();renderAll();return;}
   if(ev.target.id==="roster-sort"){state.sort=ev.target.value;renderAll();}
   if(ev.target.id==="roster-priority"){state.roster.priority=ev.target.value;renderAll();}
   if(ev.target.id==="roster-missing"){state.roster.missingCategoryId=ev.target.value;renderAll();}
-  if(ev.target.id==="cov-universe"){state.coverage.universe=ev.target.value;renderAll();}
-  if(ev.target.id==="cov-priority"){state.coverage.priority=ev.target.value;renderAll();}
+  if(ev.target.id==="cov-universe"){state.coverage.universe=ev.target.value;
+    state.universeFilter=ev.target.value;
+    state.retrieval.universe=ev.target.value==="unassigned"?"__none__":ev.target.value;
+    renderAll();}
+  if(ev.target.id==="cov-priority"){state.coverage.priority=ev.target.value;
+    if(ev.target.value!=="all"&&state.coverage.sort==="missing")
+      state.coverage.sort="closest";
+    renderAll();}
   if(ev.target.id==="cov-sort"){state.coverage.sort=ev.target.value;renderAll();}
   var sfMap={"sf-universe":"universe","sf-type":"placementType","sf-category":"categoryId",
     "sf-review":"reviewState","sf-hosted":"hosted","sf-recipe":"recipeId",
     "sf-cast":"castCharacterId","sf-sort":"sort"};
   if(sfMap[ev.target.id]){
     state.retrieval[sfMap[ev.target.id]]=ev.target.value;
+    if(ev.target.id==="sf-universe"){
+      state.universeFilter=ev.target.value==="__none__"?"unassigned":ev.target.value;
+      state.coverage.universe=state.universeFilter;
+      renderAll();return;}
     state.retrieval.limit=120;
     updateSearchResults();}
   if(["imp-recipe","imp-url","imp-prompt","imp-rename"].indexOf(ev.target.id)>=0)syncImportPanel();
@@ -8964,9 +9067,11 @@ window.AnansiGallery={state:state,renderAll:renderAll,newCatalogue:newCatalogue,
   buildSearchIndex:buildSearchIndex,searchLibrary:searchLibrary,
   assetMatchesFilters:assetMatchesFilters,assetBreadcrumb:assetBreadcrumb,
   coverageColumns:coverageColumns,coverageCounts:coverageCounts,coverageRows:coverageRows,
+  sortAssets:sortAssets,sortGridAssets:sortGridAssets,gridSortFor:gridSortFor,
+  characterCardHtml:characterCardHtml,rosterHtml:rosterHtml,
   visibleCharacters:visibleCharacters,flaggedCharacters:flaggedCharacters,
   characterAssetCount:characterAssetCount,searchHtml:searchHtml,
-  coverageHtml:coverageHtml,issuesHtml:issuesHtml,rosterHtml:rosterHtml,
+  coverageHtml:coverageHtml,issuesHtml:issuesHtml,
   copyText:copyText,actions:actions,
   parseForgeBackup:parseForgeBackup,extractAppearance:extractAppearance,
   forgeSplitName:forgeSplitName,forgeNormKey:forgeNormKey,

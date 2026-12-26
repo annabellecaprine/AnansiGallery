@@ -42,4 +42,6 @@ No dependencies; Node only:
 ```sh
 node tests/safety.test.js        # pure safety logic extracted from index.html
 node tests/simulated-fs.test.js  # real script vs simulated File System Access
+node tests/project-shells.test.js # Forge Stories/Launch Pad project shells
+node tests/quick-wins.test.js    # ergonomics: coverage/grid sorts, no-mutate nav
 ```
