@@ -23,7 +23,10 @@ and Known Generation Issues list. Slice 5 hardening completes V1: trash
 purge/restore, folder-moving renames, universe merge, and a Maintenance view
 (missing-file relink, orphans, thumbnail repair, near-duplicates, integrity,
 backup verification). The Section 7 safety slice adds serialized saves and a global file-operation gate, rollback on every file-moving path, the last 10 timestamped catalogue backups (plus `catalogue.bak1.json`), corrupt-manifest recovery, verified file moves, persisted undo, and modal focus safety. A one-way AnansiForge roster importer (preview, universe
-mapping, Appearance → Base Description) seeds characters from a Forge backup.
+mapping, Appearance → Base Description) seeds characters from a Forge backup;
+Stories and Launch Pad releases can also become empty Project shells (name,
+universe, description, cast links — no images; artwork keeps its normal
+import path).
 
 - Specification: [docs/AnansiGallery-V1.2-Project-Specification.md](docs/AnansiGallery-V1.2-Project-Specification.md)
 - App: `index.html` (serve from HTTPS or `http://localhost` in Chrome/Edge;

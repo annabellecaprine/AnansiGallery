@@ -472,7 +472,7 @@ function validateCatalogue(c){
   for(var i=0;i<keys.length;i++){if(!Array.isArray(c[keys[i]]))return "Missing or invalid array: "+keys[i];}
   /* Optional-on-disk arrays (older catalogues load as-is); if present they
      must be arrays. normalizeCatalogue fills the defaults. */
-  var optKeys=["ensembles","projects","ensembleMembers","recentCharacterIds","recentEnsembleIds","recentProjectIds","trashedAssets","nearDupIgnore","deletedRecords"];
+  var optKeys=["ensembles","projects","ensembleMembers","projectMembers","recentCharacterIds","recentEnsembleIds","recentProjectIds","trashedAssets","nearDupIgnore","deletedRecords"];
   for(var j=0;j<optKeys.length;j++){
     if(c[optKeys[j]]!=null&&!Array.isArray(c[optKeys[j]]))return "Invalid array: "+optKeys[j];}
   if(typeof c.revision!=="number"||!isFinite(c.revision)||c.revision<0)
@@ -556,6 +556,14 @@ function integrityIssuesFor(c){
     var key=m.ensembleId+"|"+m.characterId;
     if(seenMember[key])add("duplicate-member","Duplicate ensemble member link.",true);
     seenMember[key]=true;
+  });
+  var seenProjectMember={};
+  (c.projectMembers||[]).forEach(function(m){
+    if(!projects[m.projectId]||!characters[m.characterId])
+      add("dangling-project-member","Project cast link references a deleted record.",true);
+    var key=m.projectId+"|"+m.characterId;
+    if(seenProjectMember[key])add("duplicate-project-member","Duplicate project cast link.",true);
+    seenProjectMember[key]=true;
   });
   (c.characters||[]).concat(c.ensembles||[],c.projects||[]).forEach(function(r){
     if(r.universeId&&!universes[r.universeId])
@@ -684,12 +692,12 @@ function defaultRecipe(){return {id:uid(),name:"Tensor comic — Krea-2 + MK Bru
 function newCatalogue(){var t=nowIso();return {schemaVersion:1,revision:0,createdAt:t,updatedAt:t,
   universes:[],categoryDefs:defaultCategoryDefs(),characters:[],characterCategories:[],
   recipes:[defaultRecipe()],assets:[],placements:[],assetCharacters:[],recentCharacterIds:[],
-  ensembles:[],projects:[],ensembleMembers:[],recentEnsembleIds:[],recentProjectIds:[],
+  ensembles:[],projects:[],ensembleMembers:[],projectMembers:[],recentEnsembleIds:[],recentProjectIds:[],
   trashedAssets:[],nearDupIgnore:[],deletedRecords:[],lastUndo:null};}
 /* validateCatalogue lives in the SAFETY-PURE section above. */
 /* Backward-compatible/* Backward-compatible defaults, applied on every load/restore. */
 function normalizeCatalogue(c){
-  ["ensembles","projects","ensembleMembers","recentCharacterIds","recentEnsembleIds","recentProjectIds","trashedAssets","nearDupIgnore","deletedRecords"]
+  ["ensembles","projects","ensembleMembers","projectMembers","recentCharacterIds","recentEnsembleIds","recentProjectIds","trashedAssets","nearDupIgnore","deletedRecords"]
     .forEach(function(k){if(!Array.isArray(c[k]))c[k]=[];});
   c.ensembles.concat(c.projects).forEach(function(r){
     if(r.universeId===undefined)r.universeId=null;
@@ -723,6 +731,10 @@ function collectionById(kind,id){return kind==="ensemble"?ensembleById(id):proje
 function collectionsOf(kind){return kind==="ensemble"?cat().ensembles:cat().projects;}
 function membersOf(ensembleId){
   return cat().ensembleMembers.filter(function(m){return m.ensembleId===ensembleId;})
+    .sort(function(a,b){return (a.sortOrder||0)-(b.sortOrder||0);})
+    .map(function(m){return characterById(m.characterId);}).filter(Boolean);}
+function projectMembersOf(projectId){
+  return (cat().projectMembers||[]).filter(function(m){return m.projectId===projectId;})
     .sort(function(a,b){return (a.sortOrder||0)-(b.sortOrder||0);})
     .map(function(m){return characterById(m.characterId);}).filter(Boolean);}
 function ensemblesForCharacter(charId){
@@ -879,7 +891,8 @@ function buildSearchIndex(){
       membersOf(e.id).map(function(c){return c.name+" "+(c.alias||"");}).join(" ")]
       .filter(Boolean).join("\n").toLowerCase();});
   cat().projects.forEach(function(p){
-    idx.projects[p.id]=[p.name,p.description,universeNameOf(p)]
+    idx.projects[p.id]=[p.name,p.description,universeNameOf(p),
+      projectMembersOf(p.id).map(function(c){return c.name+" "+(c.alias||"");}).join(" ")]
       .filter(Boolean).join("\n").toLowerCase();});
   cat().assets.forEach(function(a){
     idx.assets[a.id]=[a.title,a.originalFilename,a.prompt,a.notes,(a.tags||[]).join(" "),
@@ -1929,6 +1942,8 @@ function collectionCardHtml(kind,rec){
     esc(rec.description.length>110?rec.description.slice(0,110)+"…":rec.description)+'</span>';
   h+='<span class="chips">';
   if(kind==="ensemble")h+='<span class="chip">👥 '+membersOf(rec.id).length+' member(s)</span>';
+  if(kind==="project"&&projectMembersOf(rec.id).length)
+    h+='<span class="chip">👥 '+projectMembersOf(rec.id).length+' cast</span>';
   h+='<span class="chip'+(nAssets?"":" empty")+'">🖼 '+nAssets+' asset(s)</span>';
   h+='</span></span></button>';
   return h;}
@@ -1952,6 +1967,7 @@ function collectionDetailHtml(kind,rec){
     '<h1>'+kindIcon(kind)+' '+esc(rec.name)+'</h1>'+
     '<span class="badge">🖼 '+assets.length+' asset(s)</span>'+
     (kind==="ensemble"?'<span class="badge">👥 '+membersOf(rec.id).length+' member(s)</span>':"")+
+    (kind==="project"&&projectMembersOf(rec.id).length?'<span class="badge">👥 '+projectMembersOf(rec.id).length+' cast</span>':"")+
     '</div><p class="muted" style="margin:0">'+esc(u?u.name:"Unassigned universe")+
     ' · files under <code>'+esc(dest.dirParts.join("/"))+'/</code></p>';
   if(rec.description)h+='<p style="margin:10px 0 0">'+esc(rec.description)+'</p>';
@@ -1984,6 +2000,17 @@ function collectionDetailHtml(kind,rec){
       '</section>';
   }
 
+  if(kind==="project"&&projectMembersOf(rec.id).length){
+    var cast=projectMembersOf(rec.id);
+    h+='<section class="panel"><h2>👥 Cast</h2>'+
+      '<p class="muted small-text" style="margin-top:0">Linked from AnansiForge Stories / Launch Pad. '+
+      'Cast links are organization only — artwork still arrives through the normal import path.</p>'+
+      '<div class="member-chips">'+cast.map(function(c){
+        return '<span class="member-chip"><button type="button" class="chip-open" data-action="open-character" '+
+          'data-id="'+esc(c.id)+'">'+esc(c.name)+(c.alias?' <span class="muted">/ '+esc(c.alias)+'</span>':"")+
+          '</button><button type="button" class="chip-x" data-action="project-member-remove" data-id="'+esc(c.id)+
+          '" aria-label="Remove '+esc(c.name)+' from '+esc(rec.name)+' cast">✕</button></span>';}).join("")+'</div></section>';
+  }
   h+=importPanelHtml(dest);
   h+=importResultsHtml();
   var bulkCtx={key:kind+":"+rec.id,label:kindNoun(kind)+": "+rec.name,
@@ -4703,6 +4730,8 @@ function deleteCollectionInternal(kind,id){
       return !(p.collectionType===kind&&p.collectionId===id);});
     if(kind==="ensemble")
       cat().ensembleMembers=cat().ensembleMembers.filter(function(m){return m.ensembleId!==id;});
+    if(kind==="project")
+      cat().projectMembers=(cat().projectMembers||[]).filter(function(m){return m.projectId!==id;});
     var arr=collectionsOf(kind);
     var i=arr.indexOf(rec);if(i>=0)arr.splice(i,1);
     var rkey=kind==="ensemble"?"recentEnsembleIds":"recentProjectIds";
@@ -4824,6 +4853,8 @@ function deleteCharacterInternal(id){
     cat().characterCategories=cat().characterCategories.filter(function(x){
       return x.characterId!==id;});
     cat().ensembleMembers=cat().ensembleMembers.filter(function(m){
+      return m.characterId!==id;});
+    cat().projectMembers=(cat().projectMembers||[]).filter(function(m){
       return m.characterId!==id;});
     cat().assetCharacters=cat().assetCharacters.filter(function(x){
       return x.characterId!==id;});
@@ -5917,6 +5948,12 @@ function integrityFixInternal(){
     var key=m.ensembleId+"|"+m.characterId;
     if(seen[key])return false;seen[key]=true;return true;
   });
+  seen={};
+  cat().projectMembers=(cat().projectMembers||[]).filter(function(m){
+    if(!projectById(m.projectId)||!characterById(m.characterId))return false;
+    var key=m.projectId+"|"+m.characterId;
+    if(seen[key])return false;seen[key]=true;return true;
+  });
   cat().characters.concat(cat().ensembles,cat().projects).forEach(function(r){
     if(r.universeId&&!universeById(r.universeId))r.universeId=null;
     if(r.coverAssetId&&!assetById(r.coverAssetId))r.coverAssetId=null;
@@ -6713,6 +6750,44 @@ function parseForgeBackup(text,fileName,fileSize){
     throw new Error("That JSON has no components array, so it is not an AnansiForge backup. "+
       "Export a backup from AnansiForge and pick that file.");}
   var characters=[],organizations=[],otherCount=0,noNameCount=0;
+  var compById={};
+  parsed.components.forEach(function(comp){if(comp&&comp.id)compById[comp.id]=comp;});
+  /* Project shells: Stories (assetType story) + Launch Pad releases
+     (assetType release) from trackerRecords. SHELLS ONLY — name, universe,
+     notes as description, cast names from linkedVaultIds. No covers, no
+     assets, no files: artwork keeps its one proven import path. */
+  var shells=[],shellByKey={},shellDupCount=0;
+  (Array.isArray(parsed.trackerRecords)?parsed.trackerRecords:[]).forEach(function(rec){
+    if(!rec||(rec.assetType!=="story"&&rec.assetType!=="release"))return;
+    var name=String(rec.name||"").trim().replace(/\s+/g," ");
+    if(!name)return;
+    var universeName=String(rec.universe==null?"":rec.universe).trim();
+    var castNames=[],seenCast={};
+    (Array.isArray(rec.linkedVaultIds)?rec.linkedVaultIds:[]).forEach(function(cid){
+      var comp=compById[cid];
+      if(!comp||comp.category!=="character")return;
+      var split=forgeSplitName(String(comp.name||"").trim());
+      if(!split.name)return;
+      var ck=forgeNormKey(split.name);
+      if(seenCast[ck])return;seenCast[ck]=true;
+      castNames.push({name:split.name,alias:split.alias,
+        universeName:String((comp.tracker&&comp.tracker.universe)||"").trim()});});
+    var notes=String(rec.notes||"").trim();
+    if(notes.length>2000)notes=notes.slice(0,2000).trim()+" …";
+    var key=forgeNormKey(name)+"|"+forgeNormKey(universeName);
+    if(shellByKey[key]){
+      shellDupCount++;
+      var prev=shellByKey[key];
+      castNames.forEach(function(cn){
+        if(!prev.castNames.some(function(x){return forgeNormKey(x.name)===forgeNormKey(cn.name);}))
+          prev.castNames.push(cn);});
+      if(!prev.description&&notes)prev.description=notes;
+      return;}
+    var shell={forgeId:rec.id||null,kind:rec.assetType,name:name,
+      universeName:universeName,description:notes,
+      series:String(rec.series||"").trim(),status:String(rec.status||"").trim(),
+      castNames:castNames};
+    shellByKey[key]=shell;shells.push(shell);});
   parsed.components.forEach(function(comp){
     var category=comp&&comp.category;
     if(category!=="character"&&category!=="organization"){otherCount++;return;}
@@ -6731,14 +6806,16 @@ function parseForgeBackup(text,fileName,fileSize){
   /* Mapping rows: every distinct tracker.universe among characters (plus
      organization-only universes, shown when org import is on). */
   var rowByKey={},rows=[];
-  function rowFor(entry,isOrg){
+  function rowFor(entry,isOrg,isShell){
     var key=forgeNormKey(entry.universeName);
     if(!rowByKey[key]){
-      rowByKey[key]={key:key,name:entry.universeName,charTotal:0,orgTotal:0};
+      rowByKey[key]={key:key,name:entry.universeName,charTotal:0,orgTotal:0,shellTotal:0};
       rows.push(rowByKey[key]);}
-    if(isOrg)rowByKey[key].orgTotal++;else rowByKey[key].charTotal++;}
+    if(isShell)rowByKey[key].shellTotal++;
+    else if(isOrg)rowByKey[key].orgTotal++;else rowByKey[key].charTotal++;}
   characters.forEach(function(e){rowFor(e,false);});
   organizations.forEach(function(e){rowFor(e,true);});
+  shells.forEach(function(e){rowFor(e,false,true);});
   rows.sort(function(a,b){
     if(!a.name&&b.name)return 1;if(a.name&&!b.name)return -1;
     return (b.charTotal+b.orgTotal)-(a.charTotal+a.orgTotal)||a.name.localeCompare(b.name);});
@@ -6748,9 +6825,11 @@ function parseForgeBackup(text,fileName,fileSize){
     fileName:fileName||"Forge backup",fileSize:(fileSize==null?null:fileSize),
     version:(parsed._version==null?null:parsed._version),
     exportedAt:parsed._exportedAt||null,
-    characters:characters,organizations:organizations,otherCount:otherCount,
+    characters:characters,organizations:organizations,shells:shells,
+    shellDupCount:shellDupCount,otherCount:otherCount,
     noNameCount:noNameCount,registryNames:registryNames,rows:rows,mapping:mapping,
-    options:{includeTemplates:true,fillBase:true,importOrgs:false,includeRegistry:false}};}
+    options:{includeTemplates:true,fillBase:true,importOrgs:false,includeRegistry:false,
+      importShells:true}};}
 function forgeTargetFor(entry){
   var f=state.forge;
   var choice=f.mapping[forgeNormKey(entry.universeName)]||"unassigned";
@@ -6773,6 +6852,8 @@ function computeForgePreview(){
     appearanceCount:0,appearanceTruncated:0,p1New:0,templateCount:0,
     clones:[],usedCreates:{},validationErrors:[],
     newOrgs:[],existingOrgs:0,skippedOrgs:0,orgDuplicates:0,folderCollisions:[],
+    newShells:[],existingShells:[],skippedShells:0,shellCastLinks:0,
+    shellCastUnmatched:[],shellCastAmbiguous:[],shellDescFills:0,
     registryCreates:[],registryAlready:0,registrySkipped:[],
     rowCounts:{},nothingToApply:false};
   var included=f.characters.filter(function(e){
@@ -6780,12 +6861,14 @@ function computeForgePreview(){
     if(e.isTemplate&&!opts.includeTemplates){p.templateExcluded++;return false;}
     return true;});
   p.includedCount=included.length;
-  f.rows.forEach(function(r){p.rowCounts[r.key]={chars:0,templatesExcluded:0,orgs:0};});
+  f.rows.forEach(function(r){p.rowCounts[r.key]={chars:0,templatesExcluded:0,orgs:0,shells:0};});
   f.characters.forEach(function(e){
     var rc=p.rowCounts[forgeNormKey(e.universeName)];if(!rc)return;
     if(e.isTemplate&&!opts.includeTemplates)rc.templatesExcluded++;else rc.chars++;});
   if(opts.importOrgs)f.organizations.forEach(function(e){
     var rc=p.rowCounts[forgeNormKey(e.universeName)];if(rc)rc.orgs++;});
+  if(opts.importShells)(f.shells||[]).forEach(function(e){
+    var rc=p.rowCounts[forgeNormKey(e.universeName)];if(rc)rc.shells++;});
   var galleryIndex={},fillState={};
   cat().characters.forEach(function(c){
     var key=forgeNormKey(c.name)+"|"+(c.universeId||"__none__");
@@ -6882,9 +6965,60 @@ function computeForgePreview(){
       var problem=universeNameError(name,null);
       if(problem){p.registrySkipped.push(name);return;}
       p.registryCreates.push(name);});}
+  /* Project shells classification + cast resolution. Cast resolves
+     against existing Gallery characters plus characters this same import
+     will create; same-universe match wins, else a unique name match;
+     ambiguous/unmatched are reported, never guessed, never created. */
+  if(opts.importShells){
+    var projectIndex={};
+    cat().projects.forEach(function(pr){
+      var key=forgeNormKey(pr.name)+"|"+(pr.universeId||"__none__");
+      if(!projectIndex[key])projectIndex[key]=pr;});
+    var castPool={};
+    function poolAdd(name,universeKey,ref){
+      var k=forgeNormKey(name);
+      if(!castPool[k])castPool[k]=[];
+      castPool[k].push({universeKey:universeKey,ref:ref});}
+    cat().characters.forEach(function(c){
+      poolAdd(c.name,c.universeId||"__none__",{existingId:c.id,name:c.name});});
+    p.newChars.forEach(function(x){
+      var uk=x.target.kind==="existing"?x.target.universeId
+        :x.target.kind==="create"?x.target.key:"__none__";
+      poolAdd(x.entry.name,uk,{plannedKey:forgeNormKey(x.entry.name)+"|"+x.target.key,
+        name:x.entry.name});});
+    var existingLinks={};
+    (cat().projectMembers||[]).forEach(function(m){
+      existingLinks[m.projectId+"|"+m.characterId]=true;});
+    (f.shells||[]).forEach(function(e){
+      var target=forgeTargetFor(e);
+      if(target.kind==="skip"){p.skippedShells++;return;}
+      if(target.kind==="create")p.usedCreates[target.key]=target.createName;
+      var targetKey=target.kind==="existing"?target.universeId
+        :target.kind==="create"?target.key:"__none__";
+      var key=forgeNormKey(e.name)+"|"+targetKey;
+      var existing=projectIndex[key]||null;
+      var cast=[];
+      e.castNames.forEach(function(cn){
+        var candidates=castPool[forgeNormKey(cn.name)]||[];
+        var sameUniverse=candidates.filter(function(c){return c.universeKey===targetKey;});
+        var pick=null;
+        if(sameUniverse.length===1)pick=sameUniverse[0];
+        else if(sameUniverse.length>1){p.shellCastAmbiguous.push(cn.name+" ("+e.name+")");return;}
+        else if(candidates.length===1)pick=candidates[0];
+        else if(candidates.length>1){p.shellCastAmbiguous.push(cn.name+" ("+e.name+")");return;}
+        else{p.shellCastUnmatched.push(cn.name+" ("+e.name+")");return;}
+        if(existing&&pick.ref.existingId&&
+           existingLinks[existing.id+"|"+pick.ref.existingId])return;
+        cast.push(pick.ref);p.shellCastLinks++;});
+      var descFill=!!(existing&&e.description&&!(existing.description||"").trim());
+      if(descFill)p.shellDescFills++;
+      var item={entry:e,target:target,existing:existing,cast:cast,descFill:descFill};
+      if(existing)p.existingShells.push(item);else p.newShells.push(item);});
+  }
   p.filledExistingCount=Object.keys(p.filledExistingIds).length;
   p.nothingToApply=!p.newChars.length&&!p.baseFills&&!p.aliasFills&&
-    !p.newOrgs.length&&!p.registryCreates.length;
+    !p.newOrgs.length&&!p.registryCreates.length&&
+    !p.newShells.length&&!p.shellCastLinks&&!p.shellDescFills;
   return p;}
 function forgeStatHtml(n,label){
   return '<div class="forge-stat"><span class="n">'+n+'</span>'+esc(label)+'</div>';}
@@ -6923,6 +7057,7 @@ function forgePreviewHtml(p){
     forgeStatHtml(p.appearanceCount,"with an Appearance section")+
     forgeStatHtml(p.clones.length,"per-universe clone name(s)")+
     forgeStatHtml(p.skippedChars,"skipped by mapping")+
+    (opts.importShells?forgeStatHtml(p.newShells.length,"new project shell(s) to create"):"")+
     '</div>';
   var notes=[];
   if(p.templateExcluded)notes.push(p.templateExcluded+" template-flagged character(s) excluded by the option below.");
@@ -6950,13 +7085,14 @@ function forgePreviewHtml(p){
     'and where its characters land. Defaults match existing universes by name '+
     '(<code>DC</code> → DC Comics, <code>OC</code> → Original Content when those exist; blank → Unassigned).</p>';
   f.rows.forEach(function(row){
-    if(!row.charTotal&&!(opts.importOrgs&&row.orgTotal))return;
-    var rc=p.rowCounts[row.key]||{chars:0,templatesExcluded:0,orgs:0};
+    if(!row.charTotal&&!(opts.importOrgs&&row.orgTotal)&&!(opts.importShells&&row.shellTotal))return;
+    var rc=p.rowCounts[row.key]||{chars:0,templatesExcluded:0,orgs:0,shells:0};
     h+='<div class="forge-map-row"><div><strong>'+
       (row.name?esc(row.name):"(blank in Forge)")+'</strong>'+
       '<div class="muted small-text">'+rc.chars+' character(s)'+
       (rc.templatesExcluded?" · "+rc.templatesExcluded+" template-flagged excluded":"")+
       (opts.importOrgs&&rc.orgs?" · "+rc.orgs+" organization(s)":"")+
+      (opts.importShells&&rc.shells?" · "+rc.shells+" project shell(s)":"")+
       '</div></div>'+
       '<select class="forge-map-select" id="forge-map-'+esc((row.key||"blank").replace(/ /g,"-"))+
       '" data-forge-key="'+esc(row.key)+'" aria-label="Map Forge universe '+
@@ -6976,6 +7112,11 @@ function forgePreviewHtml(p){
     (opts.importOrgs?" checked":"")+'><label for="forge-opt-orgs">'+
     'Import organizations as Ensembles <span class="faint">('+f.organizations.length+
     ' organization(s) in the backup; same universe mapping; no members are added)</span></label></div>'+
+    '<div class="check-row"><input type="checkbox" id="forge-opt-shells"'+
+    (opts.importShells?" checked":"")+'><label for="forge-opt-shells">'+
+    'Create Project shells from Stories + Launch Pad <span class="faint">('+(f.shells||[]).length+
+    ' shell(s) in the backup — name, universe, notes as description, cast links; '+
+    '<strong>no images are imported</strong>, artwork keeps its normal import path)</span></label></div>'+
     '<div class="check-row"><input type="checkbox" id="forge-opt-registry"'+
     (opts.includeRegistry?" checked":"")+'><label for="forge-opt-registry">'+
     'Also create registry universes with no characters <span class="faint">('+f.registryNames.length+
@@ -6995,6 +7136,33 @@ function forgePreviewHtml(p){
         return "<li>👥 "+esc(x.entry.name)+' <span class="muted">— '+esc(x.target.label)+"</span></li>";}).join("")+
       (p.newOrgs.length>20?"<li class=\"muted\">…and "+(p.newOrgs.length-20)+" more</li>":"")+
       "</ul></div>";
+    h+='</div>';}
+  if(opts.importShells){
+    h+='<div class="forge-section"><h3>Project shells — Stories &amp; Launch Pad</h3>'+
+      '<p class="muted small-text" style="margin-top:0">'+
+      p.newShells.length+' new shell(s) · '+p.existingShells.length+' already present · '+
+      p.skippedShells+' skipped by mapping · '+p.shellCastLinks+' cast link(s) to add'+
+      (p.shellDescFills?" · "+p.shellDescFills+" blank description(s) filled":"")+
+      (f.shellDupCount?" · "+f.shellDupCount+" duplicate(s) in backup merged":"")+
+      '. Shells start empty — no artwork is imported.</p>';
+    if(p.newShells.length)h+='<div class="forge-scroll"><ul>'+
+      p.newShells.slice(0,20).map(function(x){
+        return "<li>🗂 <strong>"+esc(x.entry.name)+"</strong> "+
+          '<span class="badge">'+(x.entry.kind==="story"?"📖 Story":"🚀 Launch Pad")+"</span> "+
+          '<span class="muted">— '+esc(x.target.label)+"</span>"+
+          (x.cast.length?' <span class="badge">👥 '+x.cast.length+' cast</span>':"")+"</li>";}).join("")+
+      (p.newShells.length>20?'<li class="muted">…and '+(p.newShells.length-20)+" more</li>":"")+
+      "</ul></div>";
+    if(p.shellCastUnmatched.length)
+      h+='<div class="forge-warn"><strong>⚠ '+p.shellCastUnmatched.length+
+        ' cast name(s) not in the Gallery</strong> — reported, not created: '+
+        esc(p.shellCastUnmatched.slice(0,12).join(", "))+
+        (p.shellCastUnmatched.length>12?" …":"")+'</div>';
+    if(p.shellCastAmbiguous.length)
+      h+='<div class="forge-warn"><strong>⚠ '+p.shellCastAmbiguous.length+
+        ' ambiguous cast name(s)</strong> — more than one Gallery character matches, so no link is guessed: '+
+        esc(p.shellCastAmbiguous.slice(0,12).join(", "))+
+        (p.shellCastAmbiguous.length>12?" …":"")+'</div>';
     h+='</div>';}
   if(opts.includeRegistry){
     h+='<div class="forge-section"><h3>Registry universes</h3><p class="muted small-text" style="margin-top:0">'+
@@ -7062,6 +7230,9 @@ function forgePickHtml(){
   if(f.error)h+='<div class="forge-error" role="alert"><strong>✕ '+esc(f.error)+'</strong></div>';
   h+='<div class="dropzone" id="forge-dropzone"><p>Drag &amp; drop an AnansiForge backup (.json) here, or</p>'+
     '<button type="button" data-action="forge-pick">Pick Forge backup…</button></div>'+
+    '<p class="muted small-text">Stories and Launch Pad releases can also become empty Project '+
+    'shells (name, universe, description, cast links) — <strong>no images are imported</strong>; '+
+    'artwork keeps its normal import path.</p>'+
     '<p class="muted small-text">A slim backup parses fastest — a full backup with covers can run to '+
     '~174 MB and take several seconds. Either works; only the roster is read.</p>';
   return h;}
@@ -7114,7 +7285,11 @@ function applyForgeImportInternal(){
     filledExisting:0,baseFills:0,aliasFills:0,skippedChars:p.skippedChars,
     templateExcluded:p.templateExcluded,duplicatesInBackup:p.duplicatesInBackup,
     reservedSkipped:p.reservedSkipped.length,orgsCreated:0,orgsExisting:p.existingOrgs,
-    orgsSkipped:p.skippedOrgs,registryCreated:0};
+    orgsSkipped:p.skippedOrgs,registryCreated:0,
+    shellsCreated:0,shellsExisting:p.existingShells.length,shellsSkipped:p.skippedShells,
+    shellCastLinks:0,shellDescFills:0,
+    shellCastUnmatched:p.shellCastUnmatched.slice(),
+    shellCastAmbiguous:p.shellCastAmbiguous.slice()};
   var createdUniverseIds={};
   function ensureUniverse(name){
     var u={id:uid(),name:name,sortOrder:cat().universes.length};
@@ -7180,6 +7355,43 @@ function applyForgeImportInternal(){
         cat().ensembles.push(rec);
         ensembleIndex[key]=rec;
         results.orgsCreated++;});}
+    if(f.options.importShells){
+      /* Resolve cast refs: existing ids directly; planned characters by
+         the name+universe key they were just created under (index). */
+      function castCharacterId(ref){
+        if(ref.existingId)return characterById(ref.existingId)?ref.existingId:null;
+        if(ref.plannedKey){
+          var parts=ref.plannedKey.split("|");
+          var targetKey=parts[parts.length-1];
+          var universeId=targetKey.indexOf("create:")===0
+            ?createdUniverseIds[targetKey]
+            :(targetKey==="__none__"?null:targetKey);
+          var ch=index[parts[0]+"|"+(universeId||"__none__")];
+          return ch?ch.id:null;}
+        return null;}
+      if(!Array.isArray(cat().projectMembers))cat().projectMembers=[];
+      var linkSeen={};
+      cat().projectMembers.forEach(function(m){linkSeen[m.projectId+"|"+m.characterId]=true;});
+      p.newShells.concat(p.existingShells).forEach(function(x){
+        var project=x.existing;
+        if(!project){
+          project={id:uid(),name:x.entry.name,
+            universeId:targetUniverseId(x.target),
+            description:x.entry.description||"",coverAssetId:null,
+            sortOrder:cat().projects.length};
+          cat().projects.push(project);
+          results.shellsCreated++;}
+        else if(x.descFill&&!(project.description||"").trim()){
+          project.description=x.entry.description;results.shellDescFills++;}
+        x.cast.forEach(function(ref){
+          var cid=castCharacterId(ref);
+          if(!cid||linkSeen[project.id+"|"+cid])return;
+          linkSeen[project.id+"|"+cid]=true;
+          cat().projectMembers.push({projectId:project.id,characterId:cid,
+            sortOrder:cat().projectMembers.filter(function(m){
+              return m.projectId===project.id;}).length});
+          results.shellCastLinks++;});});
+    }
     p.registryCreates.forEach(function(name){
       ensureUniverse(name);results.registryCreated++;});
   }catch(err){
@@ -7199,6 +7411,8 @@ function applyForgeImportInternal(){
       (results.filledExisting?", blank fields filled on "+results.filledExisting+
         " existing character(s)":"")+
       (results.orgsCreated?", "+results.orgsCreated+" ensemble(s) created from organizations":"")+
+      (results.shellsCreated?", "+results.shellsCreated+" project shell(s) created":"")+
+      (results.shellCastLinks?", "+results.shellCastLinks+" cast link(s) added":"")+
       ". Coverage now shows the full missing-category list.</p>";
     showBanner("ok",summary);
     openModal(modalHead("Forge roster imported")+
@@ -7208,6 +7422,7 @@ function applyForgeImportInternal(){
       forgeStatHtml(results.filledExisting,"existing character(s) filled")+
       forgeStatHtml(results.universesCreated.length,"universe(s) created")+
       (f.options.importOrgs?forgeStatHtml(results.orgsCreated,"ensemble(s) created"):"")+
+      (f.options.importShells?forgeStatHtml(results.shellsCreated,"project shell(s) created"):"")+
       forgeStatHtml(results.skippedChars+results.templateExcluded+
         results.reservedSkipped,"character(s) skipped")+
       '</div>'+
@@ -7222,6 +7437,15 @@ function applyForgeImportInternal(){
       (results.skippedChars?"<li>"+results.skippedChars+" character(s) skipped by universe mapping</li>":"")+
       (f.options.importOrgs?"<li>Organizations: "+results.orgsCreated+" ensemble(s) created, "+
         results.orgsExisting+" already present, "+results.orgsSkipped+" skipped</li>":"")+
+      (f.options.importShells?"<li>Project shells: "+results.shellsCreated+" created, "+
+        results.shellsExisting+" already present, "+results.shellsSkipped+" skipped, "+
+        results.shellCastLinks+" cast link(s) added"+
+        (results.shellDescFills?", "+results.shellDescFills+" description(s) filled":"")+
+        " — shells start empty, no artwork imported</li>":"")+
+      (results.shellCastUnmatched.length?"<li>Cast not in Gallery (not created): "+
+        esc(results.shellCastUnmatched.slice(0,12).join(", "))+"</li>":"")+
+      (results.shellCastAmbiguous.length?"<li>Ambiguous cast (not guessed): "+
+        esc(results.shellCastAmbiguous.slice(0,12).join(", "))+"</li>":"")+
       "</ul>"+
       '<p class="muted">Re-importing this same backup will report “nothing to apply” — '+
       'import a newer backup any time to top up the roster.</p>'+
@@ -7473,6 +7697,11 @@ var actions={
     mutate(function(){
       cat().ensembleMembers.push({ensembleId:ensembleId,characterId:charId,
         sortOrder:membersOf(ensembleId).length});});},
+  "project-member-remove":function(el){
+    var charId=el.getAttribute("data-id"),projectId=state.projectId;
+    mutate(function(){
+      cat().projectMembers=(cat().projectMembers||[]).filter(function(m){
+        return !(m.projectId===projectId&&m.characterId===charId);});});},
   "member-remove":function(el){
     var charId=el.getAttribute("data-id"),ensembleId=state.ensembleId;
     mutate(function(){
@@ -8566,7 +8795,8 @@ document.addEventListener("change",function(ev){
       state.forge.error="";
       renderForgePreview(ev.target.id);}
     var forgeOpts={"forge-opt-templates":"includeTemplates","forge-opt-base":"fillBase",
-      "forge-opt-orgs":"importOrgs","forge-opt-registry":"includeRegistry"};
+      "forge-opt-orgs":"importOrgs","forge-opt-registry":"includeRegistry",
+      "forge-opt-shells":"importShells"};
     if(forgeOpts[ev.target.id]){
       state.forge.options[forgeOpts[ev.target.id]]=!!ev.target.checked;
       state.forge.error="";
@@ -8721,7 +8951,7 @@ window.AnansiGallery={state:state,renderAll:renderAll,newCatalogue:newCatalogue,
   createUniverse:createUniverse,universeNameError:universeNameError,
   normalizeCatalogue:normalizeCatalogue,validateCatalogue:validateCatalogue,
   createCollection:createCollection,deleteCollection:deleteCollection,
-  collectionAssets:collectionAssets,membersOf:membersOf,castOf:castOf,
+  collectionAssets:collectionAssets,membersOf:membersOf,projectMembersOf:projectMembersOf,castOf:castOf,
   characterAppearances:characterAppearances,placementsOf:placementsOf,
   primaryPlacement:primaryPlacement,placementLabel:placementLabel,
   destDescriptor:destDescriptor,addPlacement:addPlacement,
