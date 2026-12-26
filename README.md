@@ -22,7 +22,7 @@ search, combinable asset filters, roster filters, category-coverage matrix,
 and Known Generation Issues list. Slice 5 hardening completes V1: trash
 purge/restore, folder-moving renames, universe merge, and a Maintenance view
 (missing-file relink, orphans, thumbnail repair, near-duplicates, integrity,
-backup verification). A one-way AnansiForge roster importer (preview, universe
+backup verification). The Section 7 safety slice adds serialized saves and a global file-operation gate, rollback on every file-moving path, the last 10 timestamped catalogue backups (plus `catalogue.bak1.json`), corrupt-manifest recovery, verified file moves, persisted undo, and modal focus safety. A one-way AnansiForge roster importer (preview, universe
 mapping, Appearance → Base Description) seeds characters from a Forge backup.
 
 - Specification: [docs/AnansiGallery-V1.2-Project-Specification.md](docs/AnansiGallery-V1.2-Project-Specification.md)
@@ -31,3 +31,12 @@ mapping, Appearance → Base Description) seeds characters from a Forge backup.
 
 Find the right image. Know what artwork exists. Know what still needs
 generating. Preserve the prompt and the lessons learned. Keep the files organized.
+
+## Tests
+
+No dependencies; Node only:
+
+```sh
+node tests/safety.test.js        # pure safety logic extracted from index.html
+node tests/simulated-fs.test.js  # real script vs simulated File System Access
+```
