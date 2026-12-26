@@ -132,6 +132,10 @@ main{padding:20px 22px 64px;min-width:0}
   border-radius:999px;padding:2px 10px;color:var(--muted);white-space:nowrap}
 .badge.high{border-color:var(--gold);color:var(--gold)}
 .badge.issue{border-color:var(--warn);color:var(--warn);background:var(--warn-bg)}
+.badge.dup{border-color:var(--gold);color:var(--gold);border-style:dashed}
+.dup-group{border:1.5px dashed var(--line2);border-radius:12px;padding:12px 14px;margin:0 0 14px}
+.dup-members{display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:10px;margin-top:10px}
+.dup-member{border:1px solid var(--line);border-radius:10px;padding:10px 12px;background:var(--panel2,var(--panel))}
 .badge.fav{border-color:var(--gold);color:var(--gold)}
 .empty-state{background:var(--panel);border:1px dashed var(--line2);border-radius:14px;padding:28px;text-align:center;color:var(--muted)}
 .empty-state p{margin:0 0 14px}
@@ -506,7 +510,7 @@ function validateCatalogue(c){
   for(var i=0;i<keys.length;i++){if(!Array.isArray(c[keys[i]]))return "Missing or invalid array: "+keys[i];}
   /* Optional-on-disk arrays (older catalogues load as-is); if present they
      must be arrays. normalizeCatalogue fills the defaults. */
-  var optKeys=["ensembles","projects","ensembleMembers","projectMembers","recentCharacterIds","recentEnsembleIds","recentProjectIds","trashedAssets","nearDupIgnore","deletedRecords","deletedProjects"];
+  var optKeys=["ensembles","projects","ensembleMembers","projectMembers","recentCharacterIds","recentEnsembleIds","recentProjectIds","trashedAssets","nearDupIgnore","dupNameIgnore","deletedRecords","deletedProjects"];
   for(var j=0;j<optKeys.length;j++){
     if(c[optKeys[j]]!=null&&!Array.isArray(c[optKeys[j]]))return "Invalid array: "+optKeys[j];}
   if(typeof c.revision!=="number"||!isFinite(c.revision)||c.revision<0)
@@ -671,7 +675,8 @@ var state={
   ensembleId:null, projectId:null, collSearch:"", memberSearch:"", castSearch:"",
   search:"", sort:"name", importResults:null, banner:null,
   gridSorts:loadGridSorts(), placementSearch:"",
-  roster:{priority:"all",issuesOnly:false,missingCategoryId:""},
+  roster:{priority:"all",issuesOnly:false,missingCategoryId:"",dupOnly:false},
+  collDupOnly:false,collSort:"name",
   retrieval:{query:"",universe:"all",placementType:"all",categoryId:"",
     reviewState:"all",favoriteOnly:false,hosted:"all",recipeId:"",
     castCharacterId:"",castSearch:"",sort:"newest",limit:120},
@@ -754,11 +759,11 @@ function newCatalogue(){var t=nowIso();return {schemaVersion:1,revision:0,create
   universes:[],categoryDefs:defaultCategoryDefs(),characters:[],characterCategories:[],
   recipes:[defaultRecipe()],assets:[],placements:[],assetCharacters:[],recentCharacterIds:[],
   ensembles:[],projects:[],ensembleMembers:[],projectMembers:[],recentEnsembleIds:[],recentProjectIds:[],
-  trashedAssets:[],nearDupIgnore:[],deletedRecords:[],deletedProjects:[],lastUndo:null};}
+  trashedAssets:[],nearDupIgnore:[],dupNameIgnore:[],deletedRecords:[],deletedProjects:[],lastUndo:null};}
 /* validateCatalogue lives in the SAFETY-PURE section above. */
 /* Backward-compatible/* Backward-compatible defaults, applied on every load/restore. */
 function normalizeCatalogue(c){
-  ["ensembles","projects","ensembleMembers","projectMembers","recentCharacterIds","recentEnsembleIds","recentProjectIds","trashedAssets","nearDupIgnore","deletedRecords","deletedProjects"]
+  ["ensembles","projects","ensembleMembers","projectMembers","recentCharacterIds","recentEnsembleIds","recentProjectIds","trashedAssets","nearDupIgnore","dupNameIgnore","deletedRecords","deletedProjects"]
     .forEach(function(k){if(!Array.isArray(c[k]))c[k]=[];});
   c.ensembles.concat(c.projects).forEach(function(r){
     if(r.universeId===undefined)r.universeId=null;
@@ -1466,6 +1471,7 @@ function renderAll(){renderToolbar();renderBanners();setSaveStatus();syncToolbar
      state.view==="search"?searchHtml():
      state.view==="coverage"?coverageHtml():
      state.view==="issues"?issuesHtml():
+     state.view==="duplicates"?duplicatesHtml():
      state.view==="maintenance"?maintenanceHtml():
      state.view==="character"&&characterById(state.characterId)?characterHtml():
      state.view==="ensembles"?collectionListHtml("ensemble"):
@@ -1546,6 +1552,10 @@ function sidebarHtml(){
       '<span class="kbd" aria-hidden="true">/</span>')+
     navItem("nav-issues","⚠ Known issues",state.view==="issues",
       nIssues?'<span class="badge issue">⚠ '+nIssues+'</span>':'<span class="count">none</span>')+
+    navItem("nav-duplicates","⧉ Duplicate names",state.view==="duplicates",
+      duplicateNameData().counts.groups
+        ?'<span class="badge dup">⧉ '+duplicateNameData().counts.groups+' group(s)</span>'
+        :'<span class="count">none</span>')+
     '<h2 style="margin-top:18px">Inbox</h2>'+
     navItem("open-inbox","📥 Inbox",state.view==="inbox",
       nInbox?'<span class="inbox-badge" title="'+nInbox+' unassigned">📥 '+nInbox+'</span>'
@@ -1578,9 +1588,170 @@ function uniItemHtml(id,name,count,editable){
     '" data-action="rename-universe" data-id="'+esc(id)+'">✎</button>';
   return h+'</div>';
 }
+
+/* ===== duplicate / likely-duplicate names (Bradley Dec 26, 2026) =====
+   Seeding multiple profiles/projects creates name twins that are tedious
+   to hunt by eye. Detection only: flag, group, sort — never auto-merge
+   or delete. Tiers: exact (same name), likely (same after case /
+   punctuation / parenthetical-qualifier normalization), similar
+   (conservative edit-distance / token overlap). Characters and projects
+   are checked separately and cross-kind; cross-kind groups are flagged.
+   "Not duplicates" pairs persist in dupNameIgnore (nearDupIgnore pattern). */
+function dupNormName(name,stripParen){
+  var t=String(name||"");
+  if(stripParen)t=t.replace(/\([^)]*\)/g," ").replace(/\[[^\]]*\]/g," ");
+  try{t=t.normalize("NFKD").replace(/[̀-ͯ]/g,"");}catch(e){}
+  t=t.toLowerCase().replace(/&/g," and ").replace(/['’]/g,"")
+     .replace(/[^a-z0-9]+/g," ").trim().replace(/\s+/g," ");
+  if(t.indexOf("the ")===0)t=t.slice(4);
+  return t;}
+function dupEditDistance(a,b){
+  if(Math.abs(a.length-b.length)>2)return 3;
+  var prev=[],i,j;
+  for(j=0;j<=b.length;j++)prev[j]=j;
+  for(i=1;i<=a.length;i++){var cur=[i];
+    for(j=1;j<=b.length;j++)
+      cur[j]=Math.min(prev[j]+1,cur[j-1]+1,prev[j-1]+(a[i-1]===b[j-1]?0:1));
+    prev=cur;}
+  return prev[b.length];}
+function dupNameTier(nameA,nameB){
+  if(String(nameA||"").trim()===String(nameB||"").trim()&&String(nameA||"").trim())return "exact";
+  var a=dupNormName(nameA,false),b=dupNormName(nameB,false);
+  if(!a||!b)return null;
+  if(a===b)return "likely";
+  var ba=dupNormName(nameA,true),bb=dupNormName(nameB,true);
+  if(ba&&ba===bb)return "likely";
+  var ta=ba.split(" "),tb=bb.split(" ");
+  var setB={};tb.forEach(function(w){setB[w]=true;});
+  var shared=ta.filter(function(w){return setB[w];}).length;
+  var union={};ta.concat(tb).forEach(function(w){union[w]=true;});
+  var jaccard=shared/Object.keys(union).length;
+  if(ta.length>=2&&tb.length>=2&&jaccard>=0.8)return "similar";
+  /* One name's tokens fully inside the other's, differing by one short
+     token (e.g. middle initial): "Jean Grey" / "Jean M Grey". */
+  if(Math.abs(ta.length-tb.length)===1&&shared===Math.min(ta.length,tb.length)&&
+     Math.min(ta.length,tb.length)>=2)return "similar";
+  var d=dupEditDistance(ba,bb);
+  if(d===1&&Math.min(ba.length,bb.length)>=5)return "similar";
+  if(d===2&&Math.min(ba.length,bb.length)>=10&&ba[0]===bb[0])return "similar";
+  return null;}
+function dupPairKey(kindA,idA,kindB,idB){
+  var x=kindA+":"+idA,y=kindB+":"+idB;return x<y?x+"|"+y:y+"|"+x;}
+var dupNameCache={key:"",groups:null,index:null,counts:null};
+function duplicateNameData(){
+  var c=cat();if(!c)return {groups:[],index:{},counts:{groups:0,characters:0,projects:0}};
+  var key=c.revision+"|"+c.characters.length+"|"+c.projects.length+"|"+
+    (c.dupNameIgnore||[]).length+"|"+
+    c.characters.reduce(function(n,r){return n+r.name.length;},0)+"|"+
+    c.projects.reduce(function(n,r){return n+r.name.length;},0);
+  if(dupNameCache.key===key&&dupNameCache.groups)return dupNameCache;
+  var recs=c.characters.map(function(r){return {kind:"character",id:r.id,name:r.name,universeId:r.universeId||null};})
+    .concat(c.projects.map(function(r){return {kind:"project",id:r.id,name:r.name,universeId:r.universeId||null};}));
+  var ignore={};(c.dupNameIgnore||[]).forEach(function(k){ignore[k]=true;});
+  var parent={};recs.forEach(function(r){parent[r.kind+":"+r.id]=r.kind+":"+r.id;});
+  function find(x){while(parent[x]!==x){parent[x]=parent[parent[x]];x=parent[x];}return x;}
+  var rank={exact:0,likely:1,similar:2},edges=[];
+  /* Bucket by first normalized letter to keep pair checks cheap at scale. */
+  var buckets={};
+  recs.forEach(function(r){
+    var n=dupNormName(r.name,true);r._norm=n;
+    var k=n?n[0]:"?";(buckets[k]=buckets[k]||[]).push(r);});
+  Object.keys(buckets).forEach(function(k){
+    var list=buckets[k];
+    for(var i=0;i<list.length;i++)for(var j=i+1;j<list.length;j++){
+      var a=list[i],b=list[j];
+      if(ignore[dupPairKey(a.kind,a.id,b.kind,b.id)])continue;
+      var tier=dupNameTier(a.name,b.name);
+      if(!tier)continue;
+      edges.push({a:a.kind+":"+a.id,b:b.kind+":"+b.id,tier:tier});
+      var ra=find(a.kind+":"+a.id),rb=find(b.kind+":"+b.id);
+      if(ra!==rb)parent[ra]=rb;}});
+  var byRoot={};
+  edges.forEach(function(e){
+    var r=find(e.a);
+    if(!byRoot[r])byRoot[r]={members:{},tier:e.tier};
+    if(rank[e.tier]<rank[byRoot[r].tier])byRoot[r].tier=e.tier;});
+  recs.forEach(function(r){
+    var root=find(r.kind+":"+r.id);
+    if(byRoot[root])byRoot[root].members[r.kind+":"+r.id]=r;});
+  var groups=Object.keys(byRoot).map(function(r){
+    var members=Object.keys(byRoot[r].members).map(function(k){
+      var m=byRoot[r].members[k];
+      return {kind:m.kind,id:m.id,name:m.name,universeId:m.universeId};})
+      .sort(function(x,y){return x.name.localeCompare(y.name)||x.kind.localeCompare(y.kind);});
+    var kinds={};members.forEach(function(m){kinds[m.kind]=true;});
+    return {tier:byRoot[r].tier,members:members,crossKind:Object.keys(kinds).length>1,
+      sortKey:members[0]?dupNormName(members[0].name,true):""};})
+    .filter(function(g){return g.members.length>1;})
+    .sort(function(x,y){return rank[x.tier]-rank[y.tier]||
+      y.members.length-x.members.length||x.sortKey.localeCompare(y.sortKey);});
+  var index={},counts={groups:groups.length,characters:0,projects:0};
+  groups.forEach(function(g,gi){g.members.forEach(function(m){
+    index[m.kind+":"+m.id]={tier:g.tier,group:gi,count:g.members.length,crossKind:g.crossKind};
+    if(m.kind==="character")counts.characters++;else counts.projects++;});});
+  dupNameCache={key:key,groups:groups,index:index,counts:counts};
+  return dupNameCache;}
+function duplicateNameGroups(){return duplicateNameData().groups;}
+function dupFlagFor(kind,id){return duplicateNameData().index[kind+":"+id]||null;}
+function dupBadgeHtml(kind,id){
+  var f=dupFlagFor(kind,id);if(!f)return "";
+  var label=f.tier==="exact"?"⧉ Exact duplicate name":
+    f.tier==="likely"?"⧉ Likely duplicate name":"⧉ Similar name";
+  return '<span class="badge dup" title="'+esc(label+" — "+f.count+
+    " record(s) in this name group"+(f.crossKind?", spanning characters and projects":""))+'">'+
+    label+" ×"+f.count+(f.crossKind?" ⇄":"")+"</span>";}
+function dupTierRank(t){return t==="exact"?0:t==="likely"?1:2;}
+function duplicatesHtml(){
+  var data=duplicateNameData(),groups=data.groups;
+  var h='<h1>⧉ Duplicate names</h1><p class="muted" style="margin-top:0">'+
+    'Records whose names match exactly, after normalization (case, punctuation, '+
+    'parenthetical qualifiers), or closely enough to be worth a look. '+
+    'Characters and projects are checked separately and against each other (⇄). '+
+    'Nothing here merges or deletes anything — open each record, keep the richer '+
+    'one, move artwork with bulk reassign, then delete the empty twin yourself. '+
+    '“Not duplicates” is remembered in the catalogue.</p>';
+  if(!groups.length)return h+'<div class="empty-state"><p>✓ No duplicate or '+
+    'similar names found across '+cat().characters.length+' character(s) and '+
+    cat().projects.length+' project(s).</p></div>';
+  h+='<p role="status"><strong>'+groups.length+' name group(s)</strong> · '+
+    data.counts.characters+' character(s) · '+data.counts.projects+' project(s) flagged. '+
+    'Strongest matches first.</p>';
+  groups.forEach(function(g,gi){
+    h+='<section class="dup-group" aria-label="Duplicate name group '+(gi+1)+'">'+
+      '<strong>'+(g.tier==="exact"?"⧉ Exact":g.tier==="likely"?"⧉ Likely":"⧉ Similar")+
+      ' name group</strong> <span class="muted small-text">'+g.members.length+' record(s)'+
+      (g.crossKind?' · ⇄ spans characters and projects':'')+'</span>'+
+      '<div class="dup-members">'+g.members.map(function(m){
+        var u=m.universeId?universeById(m.universeId):null;
+        var art=m.kind==="character"?characterAssetCount(m.id)
+          :collectionAssets("project",m.id).length;
+        var extra="";
+        if(m.kind==="character"){
+          var filled=assignedCategories(m.id).filter(function(cd){return countIn(m.id,cd.id)>0;})
+            .map(function(cd){return cd.label+" "+countIn(m.id,cd.id);});
+          extra=filled.length?"Categories: "+filled.join(" · "):"No category art yet";
+        }else{
+          var cast=projectMembersOf(m.id);
+          extra=cast.length?"Cast: "+cast.map(function(x){return x.name;}).join(", "):"No cast linked";
+        }
+        return '<div class="dup-member"><strong>'+(m.kind==="character"?"👤":"🗂")+" "+
+          esc(m.name)+'</strong><div class="small-text muted" style="margin:4px 0">'+
+          (m.kind==="character"?"Character":"Project")+" · "+esc(u?u.name:"Unassigned")+
+          " · 🖼 "+art+" asset(s)<br>"+esc(extra)+'</div>'+
+          '<button type="button" class="secondary small" data-action="open-'+m.kind+
+          '" data-id="'+esc(m.id)+'">Open '+(m.kind==="character"?"character":"project")+
+          "…</button></div>";}).join("")+"</div>"+
+      '<div class="btn-row" style="margin-top:10px">'+
+      '<span class="muted small-text grow">Merge hint: keep the record with more art/cast, '+
+      'bulk-reassign the twin’s artwork into it, then delete the emptied twin '+
+      '(projects: multi-select delete on the Projects list).</span>'+
+      '<button type="button" class="ghost small" data-action="dup-not-duplicates" data-id="'+gi+
+      '">✓ Not duplicates — stop flagging this group</button></div></section>';});
+  return h;}
+
 function rosterFiltersActive(){
   var r=state.roster;
-  return r.priority!=="all"||r.issuesOnly||!!r.missingCategoryId;}
+  return r.priority!=="all"||r.issuesOnly||!!r.missingCategoryId||r.dupOnly;}
 function visibleCharacters(){
   var r=state.roster;
   var list=cat().characters.filter(function(c){
@@ -1589,6 +1760,7 @@ function visibleCharacters(){
        c.universeId!==state.universeFilter)return false;
     if(r.priority!=="all"&&(c.priority||"Normal")!==r.priority)return false;
     if(r.issuesOnly&&!c.knownGenerationIssues)return false;
+    if(r.dupOnly&&!dupFlagFor("character",c.id))return false;
     if(r.missingCategoryId&&countIn(c.id,r.missingCategoryId)>0)return false;
     return true;});
   var q=state.search.trim().toLowerCase();
@@ -1598,6 +1770,11 @@ function visibleCharacters(){
   var totals={};
   if(state.sort==="assets")list.forEach(function(c){totals[c.id]=characterAssetCount(c.id);});
   list.sort(function(a,b){
+    if(state.sort==="duplicates"){
+      var fa=dupFlagFor("character",a.id),fb=dupFlagFor("character",b.id);
+      var da=fa?dupTierRank(fa.tier):3,db=fb?dupTierRank(fb.tier):3;
+      if(da!==db)return da-db;
+      if(fa&&fb&&fa.group!==fb.group)return fa.group-fb.group;}
     if(state.sort==="priority"){var d=(pr[a.priority]==null?1:pr[a.priority])-(pr[b.priority]==null?1:pr[b.priority]);
       if(d)return d;}
     if(state.sort==="recent"){var rd=String(recency[b.id]||"").localeCompare(String(recency[a.id]||""));
@@ -1645,6 +1822,7 @@ function rosterHtml(){
       '<option value="name"'+(state.sort==="name"?" selected":"")+'>Sort: Name</option>'+
       '<option value="priority"'+(state.sort==="priority"?" selected":"")+'>Sort: Priority</option>'+
       '<option value="recent"'+(state.sort==="recent"?" selected":"")+'>Sort: Recently updated</option>'+
+      '<option value="duplicates"'+(state.sort==="duplicates"?" selected":"")+'>Sort: ⧉ Duplicates first</option>'+
       '<option value="assets"'+(state.sort==="assets"?" selected":"")+'>Sort: Total assets</option></select>'+
     '<button type="button" data-action="add-character">+ Add Character</button></div>';
   if(state.universeFilter!=="all"&&state.universeFilter!=="unassigned"){
@@ -1676,6 +1854,10 @@ function rosterHtml(){
     '<button type="button" class="ghost small'+(r.issuesOnly?" toggle-on":"")+
       '" data-action="roster-issues-toggle" aria-pressed="'+r.issuesOnly+'">'+
       (r.issuesOnly?"☑":"☐")+' ⚠ Known Generation Issues only</button>'+
+    '<button type="button" class="ghost small'+(r.dupOnly?" toggle-on":"")+
+      '" data-action="roster-dup-toggle" aria-pressed="'+!!r.dupOnly+'">'+
+      (r.dupOnly?"☑":"☐")+' ⧉ Duplicate names only ('+
+      duplicateNameData().counts.characters+')</button>'+
     (rosterFiltersActive()
       ?'<button type="button" class="secondary small" data-action="roster-clear-filters">Clear character filters</button>':"")+
     '<span class="muted small-text" role="status">Showing '+list.length+' of '+
@@ -1718,11 +1900,13 @@ function characterCardHtml(ch){
   var line=filled.join(" · ");
   if(missing)line+=(line?" · ":"")+"○ "+missing+" missing";
   if(line)h+='<span class="cat-line">'+line+'</span>';
-  if(pri!=="Normal"||ch.knownGenerationIssues){
+  var dupB=dupBadgeHtml("character",ch.id);
+  if(pri!=="Normal"||ch.knownGenerationIssues||dupB){
     h+='<span class="chips">';
     if(pri!=="Normal")h+='<span class="badge'+(pri==="High"?" high":"")+'">'+
       (pri==="High"?"▲":"▼")+" "+esc(pri)+" priority</span>";
     if(ch.knownGenerationIssues)h+='<span class="badge issue">⚠ Known generation issues</span>';
+    if(dupB)h+=dupB;
     h+='</span>';}
   h+='</span></button>';
   return h;
@@ -2016,7 +2200,15 @@ function visibleCollections(kind){
   var q=state.collSearch.trim().toLowerCase();
   if(q)list=list.filter(function(r){
     return (r.name+" "+(r.description||"")).toLowerCase().indexOf(q)>=0;});
-  return list.sort(function(a,b){return a.name.localeCompare(b.name);});
+  if(kind==="project"&&state.collDupOnly)
+    list=list.filter(function(r){return !!dupFlagFor("project",r.id);});
+  return list.sort(function(a,b){
+    if(kind==="project"&&state.collSort==="duplicates"){
+      var fa=dupFlagFor("project",a.id),fb=dupFlagFor("project",b.id);
+      var da=fa?dupTierRank(fa.tier):3,db=fb?dupTierRank(fb.tier):3;
+      if(da!==db)return da-db;
+      if(fa&&fb&&fa.group!==fb.group)return fa.group-fb.group;}
+    return a.name.localeCompare(b.name);});
 }
 /* Multi-select on the Projects list (purge duplicate/empty shells in
    bulk). Selection is scoped to the visible list, like the bulk grids:
@@ -2073,6 +2265,14 @@ function collectionListHtml(kind){
     '<div class="roster-tools">'+
     '<input type="search" id="coll-search" placeholder="Search '+kind+'s…" value="'+esc(state.collSearch)+
     '" aria-label="Search '+kind+'s">'+
+    (kind==="project"
+      ?'<select id="coll-sort" aria-label="Sort projects">'+
+       '<option value="name"'+(state.collSort==="name"?" selected":"")+'>Sort: Name</option>'+
+       '<option value="duplicates"'+(state.collSort==="duplicates"?" selected":"")+'>Sort: ⧉ Duplicates first</option></select>'+
+       '<button type="button" class="ghost small'+(state.collDupOnly?" toggle-on":"")+
+       '" data-action="coll-dup-toggle" aria-pressed="'+!!state.collDupOnly+'">'+
+       (state.collDupOnly?"☑":"☐")+' ⧉ Duplicate names only ('+
+       duplicateNameData().counts.projects+')</button>':"")+
     '<button type="button" data-action="add-collection" data-kind="'+kind+'">+ New '+kindNoun(kind)+'</button>'+
     '</div></div>';
   h+='<p class="muted small-text" style="margin-top:0">'+
@@ -2129,6 +2329,7 @@ function collectionCardHtml(kind,rec){
   if(kind==="project"&&projectMembersOf(rec.id).length)
     h+='<span class="chip">👥 '+projectMembersOf(rec.id).length+' cast</span>';
   h+='<span class="chip'+(nAssets?"":" empty")+'">🖼 '+nAssets+' asset(s)</span>';
+  if(kind==="project")h+=dupBadgeHtml("project",rec.id);
   h+='</span></span></button>'+(kind==="project"?"</div>":"");
   return h;}
 function characterOptionsHtml(excludeIds,search,placeholder){
@@ -8220,8 +8421,20 @@ var actions={
     r.favoriteOnly=false;r.hosted="all";r.recipeId="";r.castCharacterId="";
     r.castSearch="";r.limit=120;renderAll();},
   "roster-issues-toggle":function(){state.roster.issuesOnly=!state.roster.issuesOnly;renderAll();},
+  "nav-duplicates":function(){state.view="duplicates";state.importResults=null;renderAll();window.scrollTo(0,0);},
+  "roster-dup-toggle":function(){state.roster.dupOnly=!state.roster.dupOnly;renderAll();},
+  "coll-dup-toggle":function(){state.collDupOnly=!state.collDupOnly;renderAll();},
+  "dup-not-duplicates":function(el){
+    var g=duplicateNameGroups()[parseInt(el.getAttribute("data-id"),10)];
+    if(!g)return;
+    mutate(function(){
+      if(!Array.isArray(cat().dupNameIgnore))cat().dupNameIgnore=[];
+      for(var i=0;i<g.members.length;i++)for(var j=i+1;j<g.members.length;j++){
+        var key=dupPairKey(g.members[i].kind,g.members[i].id,g.members[j].kind,g.members[j].id);
+        if(cat().dupNameIgnore.indexOf(key)<0)cat().dupNameIgnore.push(key);}
+    },function(){dupNameCache.key="";renderAll();});},
   "roster-clear-filters":function(){
-    state.roster={priority:"all",issuesOnly:false,missingCategoryId:""};renderAll();},
+    state.roster={priority:"all",issuesOnly:false,missingCategoryId:"",dupOnly:false};renderAll();},
   "coverage-issues-toggle":function(){
     state.coverage.issuesOnly=!state.coverage.issuesOnly;renderAll();},
   "coverage-cell":function(el){
@@ -9468,6 +9681,7 @@ document.addEventListener("change",function(ev){
   var gsKey=ev.target.getAttribute?ev.target.getAttribute("data-grid-sort"):null;
   if(gsKey){state.gridSorts[gsKey]=ev.target.value;saveGridSorts();renderAll();return;}
   if(ev.target.id==="roster-sort"){state.sort=ev.target.value;renderAll();}
+  if(ev.target.id==="coll-sort"){state.collSort=ev.target.value;renderAll();}
   if(ev.target.id==="roster-priority"){state.roster.priority=ev.target.value;renderAll();}
   if(ev.target.id==="roster-missing"){state.roster.missingCategoryId=ev.target.value;renderAll();}
   if(ev.target.id==="cov-universe"){state.coverage.universe=ev.target.value;
@@ -9739,7 +9953,9 @@ window.AnansiGallery={state:state,renderAll:renderAll,newCatalogue:newCatalogue,
   walkLibrary:walkLibrary,walkDir:walkDir,scanMissing:scanMissing,
   relinkMissingFromCandidates:relinkMissingFromCandidates,scanOrphans:scanOrphans,
   stageOrphans:stageOrphans,repairThumbnails:repairThumbnails,
-  computeDHash:computeDHash,hammingHex:hammingHex,nearDupGroups:nearDupGroups,
+  computeDHash:computeDHash,hammingHex:hammingHex,nearDupGroups:nearDupGroups,dupNormName:dupNormName,dupNameTier:dupNameTier,
+  duplicateNameGroups:duplicateNameGroups,duplicateNameData:duplicateNameData,
+  dupFlagFor:dupFlagFor,duplicatesHtml:duplicatesHtml,dupPairKey:dupPairKey,
   scanNearDuplicates:scanNearDuplicates,integrityCheck:integrityCheck,
   integrityFix:integrityFix,catalogueSummary:catalogueSummary,
   verifyBackupFile:verifyBackupFile,restoreCatalogue:restoreCatalogue,

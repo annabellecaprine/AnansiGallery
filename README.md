@@ -36,7 +36,12 @@ return to the Inbox, and a restore entry plus persisted undo can bring the
 batch back. Navigation puts Characters, Coverage, and Collections
 (Ensembles/Projects) at the top of the sidebar; picking a universe opens
 its Characters / Ensembles / Projects tab view with counts, remembering
-the last-used tab.
+the last-used tab. Duplicate/likely-duplicate names across characters and
+projects (exact, normalized, and similar tiers; cross-kind groups flagged)
+are badged on cards, filterable and sortable ("Duplicates first") in both
+lists, and reviewable side-by-side under Duplicate names in the sidebar;
+"Not duplicates" pairs persist in the catalogue. Detection only — nothing
+auto-merges or deletes.
 
 - Specification: [docs/AnansiGallery-V1.2-Project-Specification.md](docs/AnansiGallery-V1.2-Project-Specification.md)
 - App: `index.html` (serve from HTTPS or `http://localhost` in Chrome/Edge;
@@ -55,4 +60,5 @@ node tests/simulated-fs.test.js  # real script vs simulated File System Access
 node tests/project-shells.test.js # shells, Release filter, multi-project delete
 node tests/quick-wins.test.js    # ergonomics: coverage/grid sorts, no-mutate nav
 node tests/nav.test.js           # sidebar order, universe tabs + memory
+node tests/duplicate-names.test.js # duplicate-name tiers, grouping, filters
 ```
