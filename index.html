@@ -72,6 +72,18 @@ h3{font-size:1.02rem;margin:0 0 8px}
 .uni-item .count{color:var(--faint);font-size:.85rem}
 .uni-edit{background:transparent;border:none;color:var(--faint);min-height:36px;min-width:36px;padding:4px;font-size:.95rem;opacity:0}
 .uni-row:hover .uni-edit,.uni-row:focus-within .uni-edit,.uni-edit:focus-visible{opacity:1}
+/* Universe view segmented tabs: Characters | Ensembles | Projects, so a
+   universe click never leaves the user guessing what they are seeing.
+   Active tab is bold + gold border + underline bar + aria-pressed —
+   never color alone. */
+.universe-tabs{display:flex;flex-wrap:wrap;gap:6px;margin:0 0 14px;padding:6px;
+  background:var(--panel);border:1px solid var(--line);border-radius:12px}
+.universe-tab{flex:1 1 150px;background:transparent;border:1.5px solid transparent;color:var(--muted)}
+.universe-tab:hover{background:var(--panel2)}
+.universe-tab.active{background:var(--panel3);border-color:var(--gold);color:var(--ink);
+  font-weight:700;box-shadow:inset 0 -3px 0 var(--gold)}
+.universe-tab .count{font-weight:400;color:var(--faint);font-size:.88rem}
+.universe-tab.active .count{color:var(--muted)}
 main{padding:20px 22px 64px;min-width:0}
 @media(max-width:820px){
   .layout{grid-template-columns:1fr}
@@ -623,6 +635,16 @@ function loadGridSorts(){
     return (v&&typeof v==="object"&&!Array.isArray(v))?v:{};}catch(e){return {};}}
 function saveGridSorts(){
   try{localStorage.setItem("anansigallery.gridSorts",JSON.stringify(state.gridSorts));}catch(e){}}
+/* Last-used universe tab (Characters | Ensembles | Projects) persists
+   across sessions (UI only), so clicking a universe reopens the kind of
+   list the user was last looking at. */
+function loadUniverseTab(){
+  try{var v=localStorage.getItem("anansigallery.universeTab");
+    return (v==="ensembles"||v==="projects")?v:"characters";}catch(e){return "characters";}}
+function setUniverseTab(tab){
+  if(tab!=="characters"&&tab!=="ensembles"&&tab!=="projects")tab="characters";
+  state.universeTab=tab;
+  try{localStorage.setItem("anansigallery.universeTab",tab);}catch(e){}}
 
 /* ================= state ================= */
 var META_DIR=".anansigallery", MANIFEST="catalogue.json", BACKUP="catalogue.bak1.json";
@@ -631,7 +653,7 @@ var state={
   spikeWarning:false, stale:false, lastSaveAt:null, saveError:null,
   fileOpLabel:"", fileOpQueued:0, permissionLost:false, corruptManifest:null,
   pendingEmptyTrash:null, pendingOverrides:{}, backupWarning:null,
-  universeFilter:"all", view:"roster", characterId:null, categoryId:null,
+  universeFilter:"all", universeTab:loadUniverseTab(), view:"roster", characterId:null, categoryId:null,
   ensembleId:null, projectId:null, collSearch:"", memberSearch:"", castSearch:"",
   search:"", sort:"name", importResults:null, banner:null,
   gridSorts:loadGridSorts(), placementSearch:"",
@@ -1484,44 +1506,49 @@ function sidebarHtml(){
     return c.universeId===filter;}).length;}
   var nInbox=inboxCount();
   var nIssues=flaggedCharacters().length;
-  var h='<h2>Retrieval</h2>'+
-    '<div style="display:flex;align-items:center;gap:2px">'+
-    '<button type="button" class="uni-item'+(state.view==="search"?" active":"")+'" data-action="nav-search">'+
-    '<span class="grow">🔎 Search</span><span class="kbd" aria-hidden="true">/</span></button></div>'+
-    '<div style="display:flex;align-items:center;gap:2px">'+
-    '<button type="button" class="uni-item'+(state.view==="coverage"?" active":"")+'" data-action="nav-coverage">'+
-    '<span class="grow">▦ Coverage</span><span class="count">'+chars.length+' char.</span></button></div>'+
-    '<div style="display:flex;align-items:center;gap:2px">'+
-    '<button type="button" class="uni-item'+(state.view==="issues"?" active":"")+'" data-action="nav-issues">'+
-    '<span class="grow">⚠ Known issues</span>'+
-    (nIssues?'<span class="badge issue">⚠ '+nIssues+'</span>':'<span class="count">none</span>')+
-    '</button></div>'+
-    '<h2 style="margin-top:18px">Inbox</h2><div style="display:flex;align-items:center;gap:2px">'+
-    '<button type="button" class="uni-item'+(state.view==="inbox"?" active":"")+'" data-action="open-inbox">'+
-    '<span class="grow">📥 Inbox</span>'+
-    (nInbox?'<span class="inbox-badge" title="'+nInbox+' unassigned">📥 '+nInbox+'</span>':'<span class="count">empty</span>')+
-    '</button></div><h2 style="margin-top:18px">Universe filter</h2>';
+  function navItem(action,label,active,countHtml){
+    return '<div style="display:flex;align-items:center;gap:2px">'+
+      '<button type="button" class="uni-item'+(active?" active":"")+'" data-action="'+action+
+      '" aria-pressed="'+(active?"true":"false")+'">'+
+      '<span class="grow">'+label+'</span>'+countHtml+'</button></div>';}
+  /* Top-level order (Bradley, Dec 25): Characters, Coverage, Collections
+     (Ensembles + Projects), Search, Inbox — the daily destinations first,
+     the universe filter below them as a filter, not buried navigation. */
+  var h='<h2>Browse</h2>'+
+    navItem("nav-characters","👤 Characters",
+      state.view==="roster"||state.view==="character",
+      '<span class="count">'+chars.length+'</span>')+
+    navItem("nav-coverage","▦ Coverage",state.view==="coverage",
+      '<span class="count">'+chars.length+' char.</span>')+
+    '<h2 style="margin-top:18px">Collections</h2>'+
+    navItem("nav-ensembles","👥 Ensembles",
+      state.view==="ensembles"||state.view==="ensemble",
+      '<span class="count">'+cat().ensembles.length+'</span>')+
+    navItem("nav-projects","🗂 Projects",
+      state.view==="projects"||state.view==="project",
+      '<span class="count">'+cat().projects.length+'</span>')+
+    '<h2 style="margin-top:18px">Retrieval</h2>'+
+    navItem("nav-search","🔎 Search",state.view==="search",
+      '<span class="kbd" aria-hidden="true">/</span>')+
+    navItem("nav-issues","⚠ Known issues",state.view==="issues",
+      nIssues?'<span class="badge issue">⚠ '+nIssues+'</span>':'<span class="count">none</span>')+
+    '<h2 style="margin-top:18px">Inbox</h2>'+
+    navItem("open-inbox","📥 Inbox",state.view==="inbox",
+      nInbox?'<span class="inbox-badge" title="'+nInbox+' unassigned">📥 '+nInbox+'</span>'
+            :'<span class="count">empty</span>')+
+    '<h2 style="margin-top:18px">Universe filter</h2>'+
+    '<p class="faint small-text" style="margin:0 0 6px">Pick a universe to see its '+
+    'characters, ensembles, or projects.</p>';
   h+=uniItemHtml("all","All characters",countFor("all"),false);
   cat().universes.slice().sort(function(a,b){return (a.sortOrder||0)-(b.sortOrder||0)||a.name.localeCompare(b.name);})
     .forEach(function(u){h+=uniItemHtml(u.id,u.name,countFor(u.id),true);});
   h+=uniItemHtml("unassigned","Unassigned",countFor("unassigned"),false);
   h+='<div style="margin-top:14px"><button type="button" class="secondary small" data-action="add-universe">+ Universe</button></div>';
-  h+='<h2 style="margin-top:18px">Collections</h2>';
-  h+='<div style="display:flex;align-items:center;gap:2px">'+
-    '<button type="button" class="uni-item'+
-    ((state.view==="ensembles"||state.view==="ensemble")?" active":"")+'" data-action="nav-ensembles">'+
-    '<span class="grow">👥 Ensembles</span><span class="count">'+cat().ensembles.length+'</span></button></div>';
-  h+='<div style="display:flex;align-items:center;gap:2px">'+
-    '<button type="button" class="uni-item'+
-    ((state.view==="projects"||state.view==="project")?" active":"")+'" data-action="nav-projects">'+
-    '<span class="grow">🗂 Projects</span><span class="count">'+cat().projects.length+'</span></button></div>';
   var nTrashed=(cat().trashedAssets||[]).length;
   h+='<h2 style="margin-top:18px">Library health</h2>'+
-    '<div style="display:flex;align-items:center;gap:2px">'+
-    '<button type="button" class="uni-item'+(state.view==="maintenance"?" active":"")+'" data-action="nav-maintenance">'+
-    '<span class="grow">🛠 Maintenance</span>'+
-    (nTrashed?'<span class="badge">🗑 '+nTrashed+' in trash</span>':'<span class="count">trash · health</span>')+
-    '</button></div>';
+    navItem("nav-maintenance","🛠 Maintenance",state.view==="maintenance",
+      nTrashed?'<span class="badge">🗑 '+nTrashed+' in trash</span>'
+              :'<span class="count">trash · health</span>');
   h+='<p class="faint small-text" style="margin-top:18px">'+cat().characters.length+' character(s) · '+
     cat().ensembles.length+' ensemble(s) · '+cat().projects.length+' project(s) · '+
     cat().assets.length+' asset(s) · '+cat().recipes.length+' recipe(s)</p>';
@@ -1530,7 +1557,8 @@ function sidebarHtml(){
 function uniItemHtml(id,name,count,editable){
   var active=state.universeFilter===id?" active":"";
   var h='<div class="uni-row">'+
-    '<button type="button" class="uni-item'+active+'" data-action="filter-universe" aria-pressed="'+(active?"true":"false")+'" data-id="'+esc(id)+'">'+
+    '<button type="button" class="uni-item'+active+'" data-action="filter-universe" aria-pressed="'+(active?"true":"false")+'" data-id="'+esc(id)+'"'+
+    ' aria-label="'+esc(id==="all"?"All characters":name+" — "+count+" character(s); open universe view")+'">'+
     '<span class="grow">'+esc(name)+'</span><span class="count">'+count+'</span></button>';
   if(editable)h+='<button type="button" class="uni-edit" title="Rename universe" aria-label="Rename '+esc(name)+
     '" data-action="rename-universe" data-id="'+esc(id)+'">✎</button>';
@@ -1564,15 +1592,40 @@ function visibleCharacters(){
     return a.name.localeCompare(b.name);});
   return list;
 }
+function universeFilterName(){
+  if(state.universeFilter==="all")return "All";
+  if(state.universeFilter==="unassigned")return "Unassigned";
+  var u=universeById(state.universeFilter);return u?u.name:"Universe";}
+function universeTabCounts(){
+  var f=state.universeFilter;
+  function match(rec){return f==="unassigned"?!rec.universeId:rec.universeId===f;}
+  return {characters:cat().characters.filter(match).length,
+    ensembles:cat().ensembles.filter(match).length,
+    projects:cat().projects.filter(match).length};}
+/* Segmented tabs on every universe-scoped list, so the current kind is
+   always explicit: heading reads "JLA — Projects", tabs carry counts. */
+function universeTabsHtml(activeTab){
+  if(state.universeFilter==="all")return "";
+  var counts=universeTabCounts(), name=universeFilterName();
+  var tabs=[["characters","👤 Characters",counts.characters],
+            ["ensembles","👥 Ensembles",counts.ensembles],
+            ["projects","🗂 Projects",counts.projects]];
+  return '<div class="universe-tabs" role="group" aria-label="'+esc(name)+' contents">'+
+    tabs.map(function(t){
+      var active=t[0]===activeTab;
+      return '<button type="button" class="universe-tab'+(active?" active":"")+
+        '" data-action="universe-tab" data-id="'+t[0]+'" aria-pressed="'+active+'">'+
+        (active?"✓ ":"")+t[1]+' <span class="count">('+t[2]+')</span></button>';}).join("")+
+    '</div>';}
 function rosterTitle(){
   if(state.universeFilter==="all")return "All characters";
-  if(state.universeFilter==="unassigned")return "Unassigned characters";
-  var u=universeById(state.universeFilter);return u?u.name:"Characters";
+  return universeFilterName()+" — Characters";
 }
 function rosterHtml(){
   var list=visibleCharacters();
   var r=state.roster;
-  var h='<div class="roster-head"><h1>'+esc(rosterTitle())+'</h1><div class="roster-tools">'+
+  var h=universeTabsHtml("characters")+
+    '<div class="roster-head"><h1>'+esc(rosterTitle())+'</h1><div class="roster-tools">'+
     '<input type="search" id="roster-search" placeholder="Search name or alias…" value="'+esc(state.search)+'" aria-label="Search characters">'+
     '<select id="roster-sort" aria-label="Sort characters">'+
       '<option value="name"'+(state.sort==="name"?" selected":"")+'>Sort: Name</option>'+
@@ -1623,9 +1676,13 @@ function rosterHtml(){
   }
   if(!list.length){
     h+='<div class="empty-state"><p>No characters match this view, search, and filters.</p>'+
+      '<div class="btn-row" style="justify-content:center">'+
       (rosterFiltersActive()
         ?'<button type="button" class="secondary" data-action="roster-clear-filters">Clear character filters</button>':"")+
-      '</div>';return h;}
+      (state.universeFilter!=="all"
+        ?'<button type="button" class="secondary" data-action="clear-universe-filter">Show all characters</button>'+
+         '<button type="button" data-action="add-character">+ Add character</button>':"")+
+      '</div></div>';return h;}
   h+='<div class="cards">'+list.map(characterCardHtml).join("")+'</div>';
   return h;
 }
@@ -1950,12 +2007,11 @@ function visibleCollections(kind){
 function collectionListTitle(kind){
   var base=kind==="ensemble"?"Ensembles":"Projects";
   if(state.universeFilter==="all")return base;
-  if(state.universeFilter==="unassigned")return base+" — Unassigned";
-  var u=universeById(state.universeFilter);
-  return base+(u?" — "+u.name:"");}
+  return universeFilterName()+" — "+base;}
 function collectionListHtml(kind){
   var list=visibleCollections(kind);
-  var h='<div class="roster-head"><h1>'+kindIcon(kind)+' '+esc(collectionListTitle(kind))+'</h1>'+
+  var h=universeTabsHtml(kind==="ensemble"?"ensembles":"projects")+
+    '<div class="roster-head"><h1>'+kindIcon(kind)+' '+esc(collectionListTitle(kind))+'</h1>'+
     '<div class="roster-tools">'+
     '<input type="search" id="coll-search" placeholder="Search '+kind+'s…" value="'+esc(state.collSearch)+
     '" aria-label="Search '+kind+'s">'+
@@ -1965,14 +2021,25 @@ function collectionListHtml(kind){
     (kind==="ensemble"
       ?"Named groups with shared artwork. Membership is the roster; each image records its own depicted cast."
       :"Freeform collections for covers, backgrounds, logos, and scenario art — no categories, no cast required.")+
-    ' The universe filter in the sidebar applies here too.</p>';
+    (state.universeFilter==="all"
+      ?' Pick a universe in the sidebar to scope this list.'
+      :' Showing only '+esc(universeFilterName())+' '+kind+'s — switch kinds with the tabs above, '+
+       'or clear the universe filter to see all.')+'</p>';
   if(!collectionsOf(kind).length){
     h+='<div class="empty-state"><p>No '+kind+'s yet. Create one, then import art directly or assign '+
       'Inbox items to it from triage.</p>'+
       '<button type="button" data-action="add-collection" data-kind="'+kind+'">+ Create your first '+
       kindNoun(kind).toLowerCase()+'</button></div>';
     return h;}
-  if(!list.length){h+='<div class="empty-state"><p>No '+kind+'s match this view/search.</p></div>';return h;}
+  if(!list.length){
+    h+='<div class="empty-state"><p>No '+kind+'s match this view/search.</p>'+
+      '<div class="btn-row" style="justify-content:center">'+
+      '<button type="button" data-action="add-collection" data-kind="'+kind+'">+ New '+kindNoun(kind)+
+      (state.universeFilter!=="all"&&state.universeFilter!=="unassigned"
+        ?' in '+esc(universeFilterName()):"")+'</button>'+
+      (state.universeFilter!=="all"
+        ?'<button type="button" class="secondary" data-action="clear-universe-filter">Show all '+kind+'s</button>':"")+
+      '</div></div>';return h;}
   h+='<div class="cards">'+list.map(function(r){return collectionCardHtml(kind,r);}).join("")+'</div>';
   return h;}
 function collectionCardHtml(kind,rec){
@@ -7620,16 +7687,37 @@ var actions={
     });},
   "filter-universe":function(el){
     /* One universe filter everywhere: sidebar, Search, and Coverage stay
-       in sync, and picking a universe from a detail page filters in
-       place instead of ejecting to the roster. */
+       in sync. Picking a universe from a detail page filters in place
+       instead of ejecting (6.1); from anywhere else it lands on that
+       universe's list view — Characters / Ensembles / Projects tabs with
+       counts, reopening the last-used tab so the destination is never a
+       guess. "All characters" always lands on the full roster. */
     state.universeFilter=el.getAttribute("data-id");
     state.retrieval.universe=state.universeFilter==="unassigned"?"__none__":state.universeFilter;
     state.retrieval.limit=120;
     state.coverage.universe=state.universeFilter;
-    if(["ensembles","projects","search","coverage","issues",
-        "character","ensemble","project","inbox","maintenance"].indexOf(state.view)<0)
-      state.view="roster";
-    renderAll();},
+    if(state.universeFilter==="all"){
+      setUniverseTab("characters");state.view="roster";state.importResults=null;
+    }else if(["character","ensemble","project"].indexOf(state.view)<0){
+      state.view=state.universeTab==="ensembles"?"ensembles":
+                 state.universeTab==="projects"?"projects":"roster";
+      state.collSearch="";state.importResults=null;
+    }
+    renderAll();window.scrollTo(0,0);},
+  "nav-characters":function(){
+    state.universeFilter="all";state.retrieval.universe="all";
+    state.coverage.universe="all";setUniverseTab("characters");
+    state.view="roster";state.importResults=null;renderAll();window.scrollTo(0,0);},
+  "universe-tab":function(el){
+    var tab=el.getAttribute("data-id");
+    setUniverseTab(tab);
+    state.view=tab==="ensembles"?"ensembles":tab==="projects"?"projects":"roster";
+    state.collSearch="";state.importResults=null;renderAll();window.scrollTo(0,0);},
+  "clear-universe-filter":function(){
+    /* Stay on the same kind of list, just unscoped. */
+    state.universeFilter="all";state.retrieval.universe="all";
+    state.coverage.universe="all";state.collSearch="";
+    renderAll();window.scrollTo(0,0);},
   "nav-search":function(){state.view="search";state.importResults=null;renderAll();window.scrollTo(0,0);
     var s=$("global-search");if(s){s.focus();s.select();}},
   "nav-coverage":function(){state.coverage.universe=state.universeFilter;
@@ -7676,14 +7764,16 @@ var actions={
     var sec=$("category-section");
     if(sec&&sec.scrollIntoView)sec.scrollIntoView({block:"start"});
     else window.scrollTo(0,0);},
-  "nav-ensembles":function(){state.view="ensembles";state.collSearch="";state.importResults=null;renderAll();window.scrollTo(0,0);},
-  "nav-projects":function(){state.view="projects";state.collSearch="";state.importResults=null;renderAll();window.scrollTo(0,0);},
+  "nav-ensembles":function(){setUniverseTab("ensembles");state.view="ensembles";state.collSearch="";state.importResults=null;renderAll();window.scrollTo(0,0);},
+  "nav-projects":function(){setUniverseTab("projects");state.view="projects";state.collSearch="";state.importResults=null;renderAll();window.scrollTo(0,0);},
   "open-ensemble":function(el){state.ensembleId=el.getAttribute("data-id");state.view="ensemble";
+    setUniverseTab("ensembles");
     state.importResults=null;state.memberSearch="";closeModal();renderAll();window.scrollTo(0,0);},
   "open-project":function(el){state.projectId=el.getAttribute("data-id");state.view="project";
+    setUniverseTab("projects");
     state.importResults=null;closeModal();renderAll();window.scrollTo(0,0);},
-  "back-ensembles":function(){state.view="ensembles";renderAll();},
-  "back-projects":function(){state.view="projects";renderAll();},
+  "back-ensembles":function(){setUniverseTab("ensembles");state.view="ensembles";renderAll();},
+  "back-projects":function(){setUniverseTab("projects");state.view="projects";renderAll();},
   "add-collection":function(el){collectionDialog(el.getAttribute("data-kind"),null);},
   "edit-collection":function(el){var kind=el.getAttribute("data-kind");
     var rec=collectionById(kind,el.getAttribute("data-id"));if(rec)collectionDialog(kind,rec);},
@@ -7807,7 +7897,7 @@ var actions={
         }
         return;
       }
-      state.universeFilter=u.id;state.view="roster";renderAll();
+      state.universeFilter=u.id;setUniverseTab("characters");state.view="roster";renderAll();
     }).catch(function(err){
       el.disabled=false;showUniError(err.message||errText(err));});},
   "rename-universe":function(el){var u=universeById(el.getAttribute("data-id"));if(u)renameUniverseDialog(u);},
@@ -7832,8 +7922,9 @@ var actions={
   "add-character":function(){addCharacterDialog();},
   "save-character-new":function(el){createCharacterFromDialog(el.getAttribute("data-again")==="1");},
   "open-character":function(el){state.characterId=el.getAttribute("data-id");state.categoryId=null;
+    setUniverseTab("characters");
     state.view="character";state.importResults=null;renderAll();window.scrollTo(0,0);},
-  "back-roster":function(){state.view="roster";renderAll();},
+  "back-roster":function(){setUniverseTab("characters");state.view="roster";renderAll();},
   "save-character":function(el){
     var ch=characterById(state.characterId);if(!ch)return;
     var name=$("ch-name").value.trim();
@@ -9069,6 +9160,9 @@ window.AnansiGallery={state:state,renderAll:renderAll,newCatalogue:newCatalogue,
   coverageColumns:coverageColumns,coverageCounts:coverageCounts,coverageRows:coverageRows,
   sortAssets:sortAssets,sortGridAssets:sortGridAssets,gridSortFor:gridSortFor,
   characterCardHtml:characterCardHtml,rosterHtml:rosterHtml,
+  sidebarHtml:sidebarHtml,universeTabsHtml:universeTabsHtml,
+  universeTabCounts:universeTabCounts,collectionListHtml:collectionListHtml,
+  collectionListTitle:collectionListTitle,rosterTitle:rosterTitle,
   visibleCharacters:visibleCharacters,flaggedCharacters:flaggedCharacters,
   characterAssetCount:characterAssetCount,searchHtml:searchHtml,
   coverageHtml:coverageHtml,issuesHtml:issuesHtml,

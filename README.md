@@ -26,7 +26,10 @@ backup verification). The Section 7 safety slice adds serialized saves and a glo
 mapping, Appearance → Base Description) seeds characters from a Forge backup;
 Stories and Launch Pad releases can also become empty Project shells (name,
 universe, description, cast links — no images; artwork keeps its normal
-import path).
+import path). Navigation puts Characters, Coverage, and Collections
+(Ensembles/Projects) at the top of the sidebar; picking a universe opens
+its Characters / Ensembles / Projects tab view with counts, remembering
+the last-used tab.
 
 - Specification: [docs/AnansiGallery-V1.2-Project-Specification.md](docs/AnansiGallery-V1.2-Project-Specification.md)
 - App: `index.html` (serve from HTTPS or `http://localhost` in Chrome/Edge;
@@ -44,4 +47,5 @@ node tests/safety.test.js        # pure safety logic extracted from index.html
 node tests/simulated-fs.test.js  # real script vs simulated File System Access
 node tests/project-shells.test.js # Forge Stories/Launch Pad project shells
 node tests/quick-wins.test.js    # ergonomics: coverage/grid sorts, no-mutate nav
+node tests/nav.test.js           # sidebar order, universe tabs + memory
 ```
