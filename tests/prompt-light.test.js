@@ -83,11 +83,13 @@ state.cat = {
     char("c-done", "Done Dana"), char("c-needs", "Needs Ned"),
     char("c-partial", "Partial Pam"), char("c-noart", "Noart Nora"),
     char("c-manual", "Manual Mo", { promptStatusOverride: "done" }),
-    char("c-flagged", "Flagged Fran", { promptStatusOverride: "needs" })],
+    char("c-flagged", "Flagged Fran", { promptStatusOverride: "needs" }),
+    char("c-refonly", "Amara the African Wild Dog")],
   characterCategories: [], recipes: [],
   assets: [asset("a1", "full prompt"), asset("a2", ""), asset("a3", "p"),
            asset("a4", "  "), asset("a5", ""), asset("a6", "p"),
-           asset("a7", "p"), asset("a8", "project prompt"), asset("a9", "")],
+           asset("a7", "p"), asset("a8", "project prompt"), asset("a9", ""),
+           asset("a10", "shared hall prompt"), asset("a11", "")],
   placements: [
     place("p1", "a1", "character", "c-done", true),
     place("p2", "a2", "character", "c-needs", true),
@@ -97,11 +99,14 @@ state.cat = {
     place("p6", "a6", "character", "c-flagged", true),
     place("p7", "a7", "character", "c-needs", false),
     place("p8", "a8", "project", "pr-done", true),
-    place("p9", "a9", "project", "pr-needs", true)],
+    place("p9", "a9", "project", "pr-needs", true),
+    place("p10", "a10", "character", "c-refonly", false),
+    place("p11", "a11", "project", "pr-refonly", false)],
   assetCharacters: [], ensembles: [],
   projects: [
     { id: "pr-done", name: "Done Project", universeId: "u1", description: "", coverAssetId: null, sortOrder: 0 },
-    { id: "pr-needs", name: "Needs Project", universeId: "u1", description: "", coverAssetId: null, sortOrder: 0 }],
+    { id: "pr-needs", name: "Needs Project", universeId: "u1", description: "", coverAssetId: null, sortOrder: 0 },
+    { id: "pr-refonly", name: "Reference Project", universeId: "u1", description: "", coverAssetId: null, sortOrder: 0 }],
   ensembleMembers: [], projectMembers: [],
   recentCharacterIds: [], recentEnsembleIds: [], recentProjectIds: [],
   trashedAssets: [], nearDupIgnore: [], dupNameIgnore: [],
@@ -150,10 +155,10 @@ test("filling the prompt flips the light automatically", () => {
 
 test("progress counts characters and projects", () => {
   const pc = AG.promptProgress("character");
-  assert.deepStrictEqual([pc.done, pc.total, pc.remaining, pc.noArt], [2, 5, 3, 1],
-    "no-art excluded from prompt progress");
+  assert.deepStrictEqual([pc.done, pc.total, pc.remaining, pc.noArt, pc.refOnly], [2, 5, 3, 1, 1],
+    "no-art and reference-only excluded from prompt progress");
   const pp = AG.promptProgress("project");
-  assert.deepStrictEqual([pp.done, pp.total, pp.remaining], [1, 2, 1]);
+  assert.deepStrictEqual([pp.done, pp.total, pp.remaining, pp.noArt, pp.refOnly], [1, 2, 1, 0, 1]);
 });
 
 test("roster: Needs-prompt filter, prompt sort, progress + toggle on cards", () => {
@@ -168,6 +173,10 @@ test("roster: Needs-prompt filter, prompt sort, progress + toggle on cards", () 
   const h = AG.rosterHtml();
   assert(h.includes("Prompt progress: 2/5 done · 3 remaining"), "progress readout");
   assert(h.includes("○ 1 no art yet (not counted)"), "no-art noted, not counted");
+  assert(h.includes("○ 1 reference art only (not counted)"), "reference-only noted, not counted");
+  assert(h.includes("○ Reference art only (1/1 prompts)"), "Amara badge matches visible art");
+  assert(!h.includes("Amara the African Wild Dog") || !/Amara[\s\S]{0,400}○ No art yet/.test(h),
+    "reference-only card never says No art yet");
   assert(h.includes("● Needs prompt only (3)"), "filter count");
   assert(h.includes('data-action="prompt-toggle"'), "card toggle");
   assert(h.includes("● Prompt needed"), "card light");
@@ -185,6 +194,27 @@ test("projects: light, filter, sort, progress", () => {
   assert(all.indexOf("Needs Project") < all.indexOf("Done Project"), "needs first");
   assert(all.includes("✓ ● Prompt done"), "done light on project card");
   state.collSort = "name";
+});
+
+test("reference-only character/project, mixed primary+reference", () => {
+  const amara = AG.promptStatusFor("character", "c-refonly");
+  assert.strictEqual(amara.status, "refonly", "visible reference art is not no-art");
+  assert.deepStrictEqual([amara.placements, amara.total, amara.refTotal, amara.refFilled], [1, 0, 1, 1]);
+  const rec = state.cat.characters.find(c => c.id === "c-refonly");
+  const badge = AG.promptLightHtml("character", rec);
+  assert(badge.includes("○ Reference art only (1/1 prompts)"));
+  assert(!badge.includes("No art yet") && !badge.includes("0/0"));
+  const proj = AG.promptStatusFor("project", "pr-refonly");
+  assert.strictEqual(proj.status, "refonly");
+  assert.deepStrictEqual([proj.placements, proj.total, proj.refTotal, proj.refFilled], [1, 0, 1, 0]);
+  const prec = state.cat.projects.find(r => r.id === "pr-refonly");
+  assert(AG.promptLightHtml("project", prec).includes("○ Reference art only (0/1 prompts)"));
+  const mixed = AG.promptStatusFor("character", "c-needs");
+  assert.strictEqual(mixed.status, "needs", "primary governs when mixed");
+  assert.deepStrictEqual([mixed.placements, mixed.total, mixed.refTotal], [2, 1, 1]);
+  state.roster.promptOnly = true;
+  assert(!AG.visibleCharacters().some(c => c.id === "c-refonly"), "refonly not in needs filter");
+  state.roster.promptOnly = false;
 });
 
 console.log("\n" + passed + " prompt-light tests passed.");

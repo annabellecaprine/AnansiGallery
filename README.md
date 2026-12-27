@@ -48,7 +48,9 @@ manual override toggle on each card (and "Use automatic" on the detail page)
 for records whose prompt lives elsewhere. "Needs prompt only" filter,
 "Prompt needed first" sort, and a done/total progress readout in both lists
 (remaining count also badged in the sidebar) support prompt backfill passes.
-Records with no primary art show "○ No art yet" and are excluded from prompt
+Records with no artwork show "○ No art yet"; records whose artwork is all
+reference placements show "○ Reference art only (filled/total prompts)" —
+prompts tracked on the primary record. Both are excluded from prompt
 progress (never "0/0"). The character page opens with a sticky action bar and
 an all-images editor — every category's images together with per-image prompt
 editing, prompt light, and a Category dropdown that changes outfit type

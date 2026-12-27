@@ -1739,44 +1739,55 @@ function promptStatusData(){
   var map={};
   function ensure(kind,id){
     var k=kind+":"+id;
-    if(!map[k])map[k]={kind:kind,id:id,total:0,filled:0};
+    if(!map[k])map[k]={kind:kind,id:id,total:0,filled:0,placements:0,refTotal:0,refFilled:0};
     return map[k];}
   c.characters.forEach(function(r){ensure("character",r.id);});
   c.projects.forEach(function(r){ensure("project",r.id);});
   c.placements.forEach(function(pl){
-    if(!pl.isPrimary)return;
     if(pl.collectionType!=="character"&&pl.collectionType!=="project")return;
     var st=ensure(pl.collectionType,pl.collectionId),a=byId[pl.assetId];
+    st.placements++;
     if(!a)return;
-    st.total++;
-    if(String(a.prompt||"").trim())st.filled++;});
+    if(pl.isPrimary){st.total++;
+      if(String(a.prompt||"").trim())st.filled++;}
+    else{st.refTotal++;
+      if(String(a.prompt||"").trim())st.refFilled++;}});
   c.characters.concat(c.projects).forEach(function(r){
     var kind=c.characters.indexOf(r)>=0?"character":"project";
     var st=ensure(kind,r.id);
-    /* No primary art = its own state, never "prompt needed (0/0)":
-       excluded from progress and the needs-prompt filter. A manual
-       override only applies once art exists. */
-    st.derived=st.total===0?"noart":(st.filled===st.total?"done":"needs");
+    /* Zero placements = no art. Placements but no primary = reference-only
+       (e.g. Amara's shared Juniper Hall art): visible art must never read
+       "No art yet". Both are excluded from progress/needs filter — reference
+       prompts are tracked on the primary record — and never render "0/0".
+       A manual override only applies once primary art exists. */
+    st.derived=st.placements===0?"noart":st.total===0?"refonly":
+      (st.filled===st.total?"done":"needs");
     st.override=(r.promptStatusOverride==="done"||r.promptStatusOverride==="needs")
       ?r.promptStatusOverride:null;
-    st.status=st.derived==="noart"?"noart":(st.override||st.derived);});
+    st.status=(st.derived==="noart"||st.derived==="refonly")?st.derived:(st.override||st.derived);});
   promptStatusCache={key:key,map:map};
   return map;}
 function promptStatusFor(kind,id){
   return promptStatusData()[kind+":"+id]||
-    {kind:kind,id:id,total:0,filled:0,derived:"noart",override:null,status:"noart"};}
+    {kind:kind,id:id,total:0,filled:0,placements:0,refTotal:0,refFilled:0,derived:"noart",override:null,status:"noart"};}
 function promptProgress(kind){
   var recs=kind==="project"?cat().projects:cat().characters;
-  var done=0,remaining=0,noArt=0;
+  var done=0,remaining=0,noArt=0,refOnly=0;
   recs.forEach(function(r){
     var st=promptStatusFor(kind,r.id).status;
-    if(st==="done")done++;else if(st==="needs")remaining++;else noArt++;});
-  return {done:done,total:done+remaining,remaining:remaining,noArt:noArt};}
+    if(st==="done")done++;else if(st==="needs")remaining++;
+    else if(st==="refonly")refOnly++;else noArt++;});
+  return {done:done,total:done+remaining,remaining:remaining,noArt:noArt,refOnly:refOnly};}
 function promptLightHtml(kind,rec){
   var st=promptStatusFor(kind,rec.id);
   if(st.status==="noart")
-    return '<span class="badge prompt-noart" title="No primary artwork yet — '+
+    return '<span class="badge prompt-noart" title="No artwork yet — '+
       'not counted in prompt progress">○ No art yet</span>';
+  if(st.status==="refonly")
+    return '<span class="badge prompt-noart" title="Reference artwork only: '+
+      st.refFilled+"/"+st.refTotal+' reference asset(s) have prompt text; prompts are '+
+      'tracked on the primary record, so this record is not counted in prompt progress">'+
+      '○ Reference art only ('+st.refFilled+"/"+st.refTotal+' prompts)</span>';
   var manual=st.override?" (manual)":"";
   if(st.status==="done")
     return '<span class="badge prompt-done" title="Prompt complete: '+st.filled+"/"+st.total+
@@ -1785,7 +1796,7 @@ function promptLightHtml(kind,rec){
     ' primary asset(s) have prompt text'+manual+'">● Prompt needed ('+st.filled+"/"+st.total+")"+manual+"</span>";}
 function promptToggleHtml(kind,rec){
   var st=promptStatusFor(kind,rec.id);
-  if(st.status==="noart")return "";
+  if(st.status==="noart"||st.status==="refonly")return "";
   var next=st.status==="done"?"needs work":"done";
   return '<button type="button" class="prompt-toggle" data-action="prompt-toggle" data-kind="'+kind+
     '" data-id="'+esc(rec.id)+'" aria-label="Mark prompt for '+esc(rec.name)+" as "+next+
@@ -1793,7 +1804,7 @@ function promptToggleHtml(kind,rec){
     (st.status==="done"?"✓ ● Prompt":"● Prompt")+"</button>";}
 function promptDetailHtml(kind,rec){
   var st=promptStatusFor(kind,rec.id);
-  if(st.status==="noart")
+  if(st.status==="noart"||st.status==="refonly")
     return '<span class="prompt-detail">'+promptLightHtml(kind,rec)+"</span>";
   return '<span class="prompt-detail">'+promptLightHtml(kind,rec)+
     ' <button type="button" class="ghost small" data-action="prompt-toggle" data-kind="'+kind+
@@ -1876,8 +1887,8 @@ function visibleCharacters(){
       if(da!==db)return da-db;
       if(fa&&fb&&fa.group!==fb.group)return fa.group-fb.group;}
     if(state.sort==="prompt"){
-      var pa={needs:0,done:1,noart:2}[promptStatusFor("character",a.id).status],
-          pb={needs:0,done:1,noart:2}[promptStatusFor("character",b.id).status];
+      var pa={needs:0,done:1,refonly:2,noart:3}[promptStatusFor("character",a.id).status],
+          pb={needs:0,done:1,refonly:2,noart:3}[promptStatusFor("character",b.id).status];
       if(pa!==pb)return pa-pb;}
     if(state.sort==="priority"){var d=(pr[a.priority]==null?1:pr[a.priority])-(pr[b.priority]==null?1:pr[b.priority]);
       if(d)return d;}
@@ -1971,7 +1982,8 @@ function rosterHtml(){
       '" role="status">'+(promptProgress("character").remaining?"●":"✓ ●")+
       ' Prompt progress: '+promptProgress("character").done+"/"+promptProgress("character").total+
       ' done · '+promptProgress("character").remaining+' remaining'+
-      (promptProgress("character").noArt?' · ○ '+promptProgress("character").noArt+' no art yet (not counted)':"")+'</span>'+
+      (promptProgress("character").noArt?' · ○ '+promptProgress("character").noArt+' no art yet (not counted)':"")+
+      (promptProgress("character").refOnly?' · ○ '+promptProgress("character").refOnly+' reference art only (not counted)':"")+'</span>'+
     (rosterFiltersActive()
       ?'<button type="button" class="secondary small" data-action="roster-clear-filters">Clear character filters</button>':"")+
     '<span class="muted small-text" role="status">Showing '+list.length+' of '+
@@ -2469,8 +2481,8 @@ function visibleCollections(kind){
       if(da!==db)return da-db;
       if(fa&&fb&&fa.group!==fb.group)return fa.group-fb.group;}
     if(kind==="project"&&state.collSort==="prompt"){
-      var pa={needs:0,done:1,noart:2}[promptStatusFor("project",a.id).status],
-          pb={needs:0,done:1,noart:2}[promptStatusFor("project",b.id).status];
+      var pa={needs:0,done:1,refonly:2,noart:3}[promptStatusFor("project",a.id).status],
+          pb={needs:0,done:1,refonly:2,noart:3}[promptStatusFor("project",b.id).status];
       if(pa!==pb)return pa-pb;}
     return a.name.localeCompare(b.name);});
 }
@@ -2546,7 +2558,8 @@ function collectionListHtml(kind){
        '" role="status">'+(promptProgress("project").remaining?"●":"✓ ●")+
        ' Prompt progress: '+promptProgress("project").done+"/"+promptProgress("project").total+
        ' done · '+promptProgress("project").remaining+' remaining'+
-      (promptProgress("project").noArt?' · ○ '+promptProgress("project").noArt+' no art yet (not counted)':"")+'</span>':"")+
+      (promptProgress("project").noArt?' · ○ '+promptProgress("project").noArt+' no art yet (not counted)':"")+
+      (promptProgress("project").refOnly?' · ○ '+promptProgress("project").refOnly+' reference art only (not counted)':"")+'</span>':"")+
     '<button type="button" data-action="add-collection" data-kind="'+kind+'">+ New '+kindNoun(kind)+'</button>'+
     '</div></div>';
   h+='<p class="muted small-text" style="margin-top:0">'+
