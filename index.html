@@ -135,6 +135,16 @@ main{padding:20px 22px 64px;min-width:0}
 .badge.dup{border-color:var(--gold);color:var(--gold);border-style:dashed}
 .badge.prompt-needs{border-color:var(--bad);color:var(--bad);background:var(--bad-bg)}
 .badge.prompt-done{border-color:var(--ok);color:var(--ok);background:var(--ok-bg)}
+.badge.prompt-noart{border-style:dashed;color:var(--muted)}
+.detail-actions{position:sticky;top:var(--toolbar-h,64px);z-index:24;display:flex;flex-wrap:wrap;gap:8px;align-items:center;background:var(--panel);border:1.5px solid var(--line2);border-radius:12px;padding:10px 12px;margin:12px 0;box-shadow:0 10px 24px rgba(0,0,0,.45)}
+.detail-actions .grow{flex:1 1 180px}
+.all-images{scroll-margin-top:calc(var(--toolbar-h,64px) + 90px)}
+.img-edit-row{display:grid;grid-template-columns:110px minmax(0,1fr);gap:14px;border:1px solid var(--line);border-radius:12px;padding:12px;margin:0 0 12px;background:var(--panel2)}
+.img-edit-row .imgbox{aspect-ratio:3/4;background:#100c1a;border-radius:8px;overflow:hidden;display:flex;align-items:center;justify-content:center;color:var(--faint);text-align:center}
+.img-edit-row .imgbox img{width:100%;height:100%;object-fit:cover;display:block}
+.img-edit-controls{display:flex;flex-wrap:wrap;gap:8px;align-items:end;margin:8px 0}
+.img-edit-controls .field{margin:0;min-width:170px}
+@media(max-width:640px){.img-edit-row{grid-template-columns:1fr}.img-edit-row .imgbox{max-width:180px}}
 .prompt-toggle{position:absolute;top:8px;right:8px;z-index:2;min-height:36px;padding:4px 11px;
   background:rgba(16,12,26,.88);border:1.5px solid var(--line2);border-radius:999px;font-size:.82rem}
 .dup-group{border:1.5px dashed var(--line2);border-radius:12px;padding:12px 14px;margin:0 0 14px}
@@ -1575,10 +1585,11 @@ function sidebarHtml(){
     .forEach(function(u){h+=uniItemHtml(u.id,u.name,countFor(u.id),true);});
   h+=uniItemHtml("unassigned","Unassigned",countFor("unassigned"),false);
   h+='<div style="margin-top:14px"><button type="button" class="secondary small" data-action="add-universe">+ Universe</button></div>';
-  var nTrashed=(cat().trashedAssets||[]).length;
+  var _ts=trashSummary();
+  var nTrashed=_ts.bulkTrashed+_ts.filesInTrash+_ts.deletedRecords+_ts.deletedProjects;
   h+='<h2 style="margin-top:18px">Library health</h2>'+
     navItem("nav-maintenance","🛠 Maintenance",state.view==="maintenance",
-      nTrashed?'<span class="badge">🗑 '+nTrashed+' in trash</span>'
+      nTrashed?'<span class="badge">🗑 '+nTrashed+' trash/deleted</span>'
               :'<span class="count">trash · health</span>');
   h+='<p class="faint small-text" style="margin-top:18px">'+cat().characters.length+' character(s) · '+
     cat().ensembles.length+' ensemble(s) · '+cat().projects.length+' project(s) · '+
@@ -1742,21 +1753,30 @@ function promptStatusData(){
   c.characters.concat(c.projects).forEach(function(r){
     var kind=c.characters.indexOf(r)>=0?"character":"project";
     var st=ensure(kind,r.id);
-    st.derived=(st.total>0&&st.filled===st.total)?"done":"needs";
+    /* No primary art = its own state, never "prompt needed (0/0)":
+       excluded from progress and the needs-prompt filter. A manual
+       override only applies once art exists. */
+    st.derived=st.total===0?"noart":(st.filled===st.total?"done":"needs");
     st.override=(r.promptStatusOverride==="done"||r.promptStatusOverride==="needs")
       ?r.promptStatusOverride:null;
-    st.status=st.override||st.derived;});
+    st.status=st.derived==="noart"?"noart":(st.override||st.derived);});
   promptStatusCache={key:key,map:map};
   return map;}
 function promptStatusFor(kind,id){
   return promptStatusData()[kind+":"+id]||
-    {kind:kind,id:id,total:0,filled:0,derived:"needs",override:null,status:"needs"};}
+    {kind:kind,id:id,total:0,filled:0,derived:"noart",override:null,status:"noart"};}
 function promptProgress(kind){
   var recs=kind==="project"?cat().projects:cat().characters;
-  var done=recs.filter(function(r){return promptStatusFor(kind,r.id).status==="done";}).length;
-  return {done:done,total:recs.length,remaining:recs.length-done};}
+  var done=0,remaining=0,noArt=0;
+  recs.forEach(function(r){
+    var st=promptStatusFor(kind,r.id).status;
+    if(st==="done")done++;else if(st==="needs")remaining++;else noArt++;});
+  return {done:done,total:done+remaining,remaining:remaining,noArt:noArt};}
 function promptLightHtml(kind,rec){
   var st=promptStatusFor(kind,rec.id);
+  if(st.status==="noart")
+    return '<span class="badge prompt-noart" title="No primary artwork yet — '+
+      'not counted in prompt progress">○ No art yet</span>';
   var manual=st.override?" (manual)":"";
   if(st.status==="done")
     return '<span class="badge prompt-done" title="Prompt complete: '+st.filled+"/"+st.total+
@@ -1765,6 +1785,7 @@ function promptLightHtml(kind,rec){
     ' primary asset(s) have prompt text'+manual+'">● Prompt needed ('+st.filled+"/"+st.total+")"+manual+"</span>";}
 function promptToggleHtml(kind,rec){
   var st=promptStatusFor(kind,rec.id);
+  if(st.status==="noart")return "";
   var next=st.status==="done"?"needs work":"done";
   return '<button type="button" class="prompt-toggle" data-action="prompt-toggle" data-kind="'+kind+
     '" data-id="'+esc(rec.id)+'" aria-label="Mark prompt for '+esc(rec.name)+" as "+next+
@@ -1772,6 +1793,8 @@ function promptToggleHtml(kind,rec){
     (st.status==="done"?"✓ ● Prompt":"● Prompt")+"</button>";}
 function promptDetailHtml(kind,rec){
   var st=promptStatusFor(kind,rec.id);
+  if(st.status==="noart")
+    return '<span class="prompt-detail">'+promptLightHtml(kind,rec)+"</span>";
   return '<span class="prompt-detail">'+promptLightHtml(kind,rec)+
     ' <button type="button" class="ghost small" data-action="prompt-toggle" data-kind="'+kind+
     '" data-id="'+esc(rec.id)+'">Mark prompt '+(st.status==="done"?"needs work":"done")+"</button>"+
@@ -1853,8 +1876,8 @@ function visibleCharacters(){
       if(da!==db)return da-db;
       if(fa&&fb&&fa.group!==fb.group)return fa.group-fb.group;}
     if(state.sort==="prompt"){
-      var pa=promptStatusFor("character",a.id).status==="needs"?0:1,
-          pb=promptStatusFor("character",b.id).status==="needs"?0:1;
+      var pa={needs:0,done:1,noart:2}[promptStatusFor("character",a.id).status],
+          pb={needs:0,done:1,noart:2}[promptStatusFor("character",b.id).status];
       if(pa!==pb)return pa-pb;}
     if(state.sort==="priority"){var d=(pr[a.priority]==null?1:pr[a.priority])-(pr[b.priority]==null?1:pr[b.priority]);
       if(d)return d;}
@@ -1947,7 +1970,8 @@ function rosterHtml(){
     '<span class="badge '+(promptProgress("character").remaining?"prompt-needs":"prompt-done")+
       '" role="status">'+(promptProgress("character").remaining?"●":"✓ ●")+
       ' Prompt progress: '+promptProgress("character").done+"/"+promptProgress("character").total+
-      ' done · '+promptProgress("character").remaining+' remaining</span>'+
+      ' done · '+promptProgress("character").remaining+' remaining'+
+      (promptProgress("character").noArt?' · ○ '+promptProgress("character").noArt+' no art yet (not counted)':"")+'</span>'+
     (rosterFiltersActive()
       ?'<button type="button" class="secondary small" data-action="roster-clear-filters">Clear character filters</button>':"")+
     '<span class="muted small-text" role="status">Showing '+list.length+' of '+
@@ -2102,6 +2126,140 @@ function recipeOptions(sel,includeNone){
     h+='<option value="'+esc(r.id)+'"'+(r.id===sel?" selected":"")+'>'+esc(r.name)+'</option>';});
   return h;
 }
+
+/* ===== image-management friction pass (Bradley Dec 27, 2026) =====
+   After 300+ images: editing lived at the bottom of the character page,
+   category change (Costume→Casual) had no obvious control, and prompt
+   fixes meant hunting category by category. The all-images editor sits
+   at the TOP of the character page: every category's images together,
+   category labeled + changeable per image, prompt editable inline with
+   its own light. Bulk sorter below is untouched. */
+function assetPromptLightHtml(a){
+  return String(a.prompt||"").trim()
+    ?'<span class="badge prompt-done">✓ ● Prompt saved</span>'
+    :'<span class="badge prompt-needs">● Prompt needed</span>';}
+function categoryOptionsHtml(selectedId){
+  return cat().categoryDefs.slice()
+    .sort(function(x,y){return (x.sortOrder||0)-(y.sortOrder||0);})
+    .map(function(c){return '<option value="'+esc(c.id)+'"'+
+      (c.id===selectedId?" selected":"")+'>'+esc(c.label)+'</option>';}).join("");}
+function characterImageRows(ch){
+  /* Every placement of this character, grouped by category in assigned
+     order (then any unassigned-category placements), primary first. */
+  var rows=[];
+  var seen={};
+  assignedCategories(ch.id).forEach(function(c){seen[c.id]=true;});
+  var catIds=assignedCategories(ch.id).map(function(c){return c.id;});
+  cat().placements.forEach(function(pl){
+    if(pl.collectionType==="character"&&pl.collectionId===ch.id&&pl.categoryId&&!seen[pl.categoryId]){
+      seen[pl.categoryId]=true;catIds.push(pl.categoryId);}});
+  catIds.forEach(function(catId){
+    var cd=categoryById(catId);if(!cd)return;
+    var pls=placementsFor(ch.id,catId).slice().sort(function(x,y){
+      return (y.isPrimary?1:0)-(x.isPrimary?1:0);});
+    pls.forEach(function(pl){
+      var a=assetById(pl.assetId);if(a)rows.push({asset:a,placement:pl,category:cd});});});
+  return rows;}
+function allImagesHtml(ch){
+  var rows=characterImageRows(ch);
+  var h='<section class="panel all-images" id="all-images"><h2>🖼 All images — edit prompts &amp; categories</h2>'+
+    '<p class="muted small-text" style="margin-top:0">Every category together, so outfit prompts '+
+    'can be fixed in one pass. <strong>Category</strong> dropdown changes where an existing image '+
+    'belongs (Costume → Casual etc.; the file moves with it). <strong>Import</strong> (below, under '+
+    'the category tabs) is only for adding NEW image files. Save each prompt with its button; '+
+    'clearing a prompt and saving marks it needed again.</p>';
+  if(!rows.length)
+    return h+'<div class="empty-state"><p>○ No art yet for '+esc(ch.name)+
+      ' — import new image files under a category tab below.</p></div></section>';
+  var lastCat=null;
+  rows.forEach(function(r){
+    if(r.category.id!==lastCat){
+      lastCat=r.category.id;
+      var n=rows.filter(function(x){return x.category.id===lastCat;}).length;
+      h+='<h3 style="margin:16px 0 8px">'+esc(r.category.label)+' ('+n+')</h3>';}
+    var a=r.asset,pl=r.placement;
+    h+='<div class="img-edit-row"><div class="imgbox">'+thumbImgHtml(a,a.title)+'</div><div>'+
+      '<strong>'+esc(a.title)+'</strong> '+
+      (pl.isPrimary?'<span class="badge primary">◆ Primary here</span>'
+        :'<span class="badge">↗ Reference here</span>')+' '+assetPromptLightHtml(a)+
+      '<div class="img-edit-controls">'+
+      (pl.isPrimary
+        ?'<div class="field"><label for="img-cat-'+esc(a.id)+'">Category (outfit type)</label>'+
+          '<select id="img-cat-'+esc(a.id)+'" data-asset-category="'+esc(a.id)+
+          '" aria-label="Change category for '+esc(a.title)+'">'+
+          categoryOptionsHtml(r.category.id)+'</select></div>'+
+          '<span class="muted small-text">Changing this moves the file to the new category folder.</span>'
+        :'<span class="muted small-text">Category: <strong>'+esc(r.category.label)+
+          '</strong> (reference — change it on the primary placement)</span>')+
+      '<button type="button" class="ghost small" data-action="open-asset" data-id="'+esc(a.id)+
+        '">Open full details…</button></div>'+
+      '<div class="field"><label for="img-prompt-'+esc(a.id)+'">Generation prompt — '+
+        esc(r.category.label)+'</label>'+
+      '<textarea id="img-prompt-'+esc(a.id)+'" rows="3" placeholder="Paste the prompt that made this '+
+        esc(r.category.label)+' image…">'+esc(a.prompt||"")+'</textarea></div>'+
+      '<div class="btn-row"><button type="button" class="secondary small" data-action="save-inline-prompt" '+
+        'data-id="'+esc(a.id)+'">Save prompt</button>'+
+      '<span class="muted small-text" id="img-prompt-feedback-'+esc(a.id)+'" role="status"></span></div>'+
+      '</div></div>';});
+  return h+"</section>";}
+/* Change an existing image's category (Costume→Casual): primary
+   placement moves via the same verified-move path as bulk reassign;
+   a reference placement just relabels (file never moves). */
+function changeAssetCategory(assetId,newCategoryId){
+  var a=assetById(assetId);
+  if(!a||!categoryById(newCategoryId))
+    return Promise.reject(new Error("Image or category no longer exists."));
+  var primary=primaryPlacement(assetId);
+  if(!primary||primary.collectionType!=="character")
+    return Promise.reject(new Error("Only an image whose primary home is a character category can change category here."));
+  if(primary.categoryId===newCategoryId)return Promise.resolve({unchanged:true});
+  var ch=characterById(primary.collectionId);
+  var dest=destDescriptor("character",primary.collectionId,newCategoryId);
+  if(!ch||!dest)return Promise.reject(new Error("Destination no longer exists."));
+  return withFileOp("Changing category",function(){
+    var before=deepClone(cat()),moved=[],undoItems=[];
+    var results={filed:[],failed:[],skipped:[],notes:[],doneIds:[]};
+    var ctx={label:ch.name+" / "+(categoryById(primary.categoryId)||{}).label,
+      sourceType:"character",sourceId:ch.id,sourceCategoryId:primary.categoryId};
+    return bulkReassignOne(a,dest,"move",{keepReference:false,addCast:false},
+      ctx,results,undoItems,moved).then(function(){
+      if(!results.filed.length){
+        return rollbackMoves(moved).then(function(){
+          state.cat=before;buildSearchIndex();
+          throw new Error(results.skipped.length?results.skipped[0].reason
+            :"Category was not changed.");});}
+      return saveWithRollback(before,moved).then(function(){
+        return {asset:assetById(assetId),label:dest.label,notes:results.notes};});
+    }).catch(function(err){
+      if(state.cat!==before&&!results.filed.length){state.cat=before;buildSearchIndex();}
+      throw err;});
+  });}
+function changeReferenceCategory(placementId,newCategoryId){
+  return mutate(function(){
+    var pl=cat().placements.filter(function(p){return p.id===placementId;})[0];
+    if(!pl||pl.collectionType!=="character")throw new Error("Placement no longer exists.");
+    if(cat().placements.some(function(p){return p.id!==pl.id&&p.assetId===pl.assetId&&
+        p.collectionType==="character"&&p.collectionId===pl.collectionId&&
+        p.categoryId===newCategoryId;}))
+      throw new Error("This image is already placed in that category for this character.");
+    pl.categoryId=newCategoryId;
+    if(!cat().characterCategories.some(function(x){
+        return x.characterId===pl.collectionId&&x.categoryId===newCategoryId;}))
+      cat().characterCategories.push({characterId:pl.collectionId,categoryId:newCategoryId,
+        sortOrder:assignedCategories(pl.collectionId).length});
+  });}
+/* Trash / deleted-record accumulation, surfaced in one place with a
+   cleanup affordance that only drops restore records (never files). */
+function trashSummary(){
+  var c=cat();
+  return {bulkTrashed:(c.trashedAssets||[]).length,
+    filesInTrash:c.assets.filter(function(a){return a.fileTrashed;}).length,
+    deletedRecords:(c.deletedRecords||[]).length,
+    deletedProjects:(c.deletedProjects||[]).length};}
+function clearDeletedRecords(){
+  return mutate(function(){cat().deletedRecords=[];clearLastUndoIf("delete-record",null);});}
+function clearDeletedProjects(){
+  return mutate(function(){cat().deletedProjects=[];clearLastUndoIf("delete-projects",null);});}
 function characterHtml(){
   var ch=characterById(state.characterId);
   var cats=assignedCategories(ch.id);
@@ -2119,9 +2277,15 @@ function characterHtml(){
     (ch.priority==="High"?"▲":"▼")+" "+esc(ch.priority)+" priority</span>";
   h+=promptDetailHtml("character",ch);
   h+='</div><p class="muted" style="margin:0">'+esc(u?u.name:"Unassigned universe")+'</p>';
+  h+='<div class="detail-actions" role="navigation" aria-label="Character page actions">'+
+    '<strong class="grow">'+esc(ch.name)+'</strong>'+
+    '<button type="button" class="secondary small" data-action="jump-to" data-target="all-images">🖼 Edit images &amp; prompts</button>'+
+    '<button type="button" class="secondary small" data-action="jump-to" data-target="category-section">⬇ Import new image files</button>'+
+    '<button type="button" class="ghost small" data-action="jump-to" data-target="character-record">✎ Character record</button></div>';
+  h+=allImagesHtml(ch);
 
   /* edit panel */
-  h+='<section class="panel"><h2>Character record</h2><div class="grid3">'+
+  h+='<section class="panel" id="character-record"><h2>Character record</h2><div class="grid3">'+
     '<div class="field"><label for="ch-name">Name</label><input id="ch-name" value="'+esc(ch.name)+'"></div>'+
     '<div class="field"><label for="ch-alias">Alias / hero name</label><input id="ch-alias" value="'+esc(ch.alias||"")+'"></div>'+
     '<div class="field"><label for="ch-priority">Priority</label><select id="ch-priority">'+priorityOptions(ch.priority||"Normal")+'</select></div>'+
@@ -2231,8 +2395,11 @@ function thumbHtml(a,coverAssetId,sublabel,action){
 function importPanelHtml(dest){
   var p=state.importPanel;
   var destPath=dest.dirParts.join("/")+"/";
-  return '<section class="panel"><h2>Import into '+esc(dest.label)+'</h2>'+
-    '<p class="muted small-text" style="margin-top:0">Files are copied (your downloads are untouched) to <code>'+esc(destPath)+'</code>. '+
+  return '<section class="panel"><h2>⬇ Import NEW image files into '+esc(dest.label)+'</h2>'+
+    '<p class="muted small-text" style="margin-top:0"><strong>Import adds new files.</strong> '+
+    'To move an existing image to another category (Costume → Casual), use the '+
+    '<strong>Category</strong> dropdown on the image in “All images” at the top of the character page — '+
+    'do not re-import it. Files are copied (your downloads are untouched) to <code>'+esc(destPath)+'</code>. '+
     'The fields below apply to the whole batch — no per-image dialogs.'+
     (dest.collectionType==="ensemble"
       ?' The depicted cast defaults to the ensemble members; adjust it per image in the asset preview.':"")+'</p>'+
@@ -2246,7 +2413,7 @@ function importPanelHtml(dest){
     '<label for="imp-rename">Rename on import to <code>'+esc(dest.prefix)+
     '_NNN</code> <span class="faint">(original filename kept in metadata)</span></label></div>'+
     '<div class="dropzone" id="dropzone"><p>Drag &amp; drop images here, or</p>'+
-    '<button type="button" data-action="import-pick">Import images…</button></div></section>';
+    '<button type="button" data-action="import-pick">⬇ Choose new image files to import…</button></div></section>';
 }
 function importResultsHtml(){
   var r=state.importResults;if(!r)return "";
@@ -2302,8 +2469,8 @@ function visibleCollections(kind){
       if(da!==db)return da-db;
       if(fa&&fb&&fa.group!==fb.group)return fa.group-fb.group;}
     if(kind==="project"&&state.collSort==="prompt"){
-      var pa=promptStatusFor("project",a.id).status==="needs"?0:1,
-          pb=promptStatusFor("project",b.id).status==="needs"?0:1;
+      var pa={needs:0,done:1,noart:2}[promptStatusFor("project",a.id).status],
+          pb={needs:0,done:1,noart:2}[promptStatusFor("project",b.id).status];
       if(pa!==pb)return pa-pb;}
     return a.name.localeCompare(b.name);});
 }
@@ -2378,7 +2545,8 @@ function collectionListHtml(kind){
        '<span class="badge '+(promptProgress("project").remaining?"prompt-needs":"prompt-done")+
        '" role="status">'+(promptProgress("project").remaining?"●":"✓ ●")+
        ' Prompt progress: '+promptProgress("project").done+"/"+promptProgress("project").total+
-       ' done · '+promptProgress("project").remaining+' remaining</span>':"")+
+       ' done · '+promptProgress("project").remaining+' remaining'+
+      (promptProgress("project").noArt?' · ○ '+promptProgress("project").noArt+' no art yet (not counted)':"")+'</span>':"")+
     '<button type="button" data-action="add-collection" data-kind="'+kind+'">+ New '+kindNoun(kind)+'</button>'+
     '</div></div>';
   h+='<p class="muted small-text" style="margin-top:0">'+
@@ -3541,21 +3709,29 @@ function refreshPreviewPickers(context,kind,newId){
 function placementsHtml(a){
   var list=placementsOf(a.id).slice().sort(function(x,y){
     return (y.isPrimary?1:0)-(x.isPrimary?1:0)||placementLabel(x).localeCompare(placementLabel(y));});
-  var h='<h3 style="margin-top:18px">Placements</h3>'+
-    '<p class="muted small-text" style="margin-top:0">One primary placement owns the file on disk; '+
-    'the rest are references — the file is never copied.</p>';
+  var h='<h3 style="margin-top:18px">Placements — where this image appears</h3>'+
+    '<p class="muted small-text" style="margin-top:0">One <strong>primary</strong> placement owns the file on disk; '+
+    'the rest are <strong>references</strong> (the file is never copied). '+
+    '<strong>Category</strong> dropdown = change outfit type (Costume → Casual): on the primary it moves the file; '+
+    'on a reference it only relabels. <strong>Remove from here</strong> only unlists the image from that '+
+    'collection — record and file stay. Deleting the record / trashing the file are separate, below.</p>';
   if(!list.length)h+='<p class="muted">⚠ No placements — this asset appears in no collection.</p>';
   list.forEach(function(p){
     var dest=p.collectionType==="inbox"?null:destDescriptor(p.collectionType,p.collectionId,p.categoryId);
     h+='<div class="placement-row"><span class="grow"><strong>'+esc(placementLabel(p))+'</strong>'+
       (dest?'<br><span class="muted small-text"><code>'+esc(dest.dirParts.join("/"))+'/</code></span>':"")+
       '</span>'+
+      (p.collectionType==="character"
+        ?'<span class="field" style="margin:0"><label for="pl-cat-'+esc(p.id)+'">Category</label>'+
+          '<select id="pl-cat-'+esc(p.id)+'" data-placement-category="'+esc(p.id)+
+          '" aria-label="Change category for this placement">'+categoryOptionsHtml(p.categoryId)+'</select></span>'
+        :"")+
       (p.isPrimary
         ?'<span class="badge primary">◆ Primary — file lives here</span>'
         :'<button type="button" class="secondary small" data-action="placement-make-primary" data-id="'+
-          esc(p.id)+'">Make primary</button>'+
+          esc(p.id)+'">Make primary (move file here)</button>'+
           '<button type="button" class="ghost small" data-action="placement-remove" data-id="'+
-          esc(p.id)+'">Remove</button>')+
+          esc(p.id)+'">Remove from here only</button>')+
       '</div>';});
   /* add-placement picker: all three sub-forms rendered, toggled in place so
      unsaved preview edits are never lost to a re-render. Each picker has a
@@ -3691,14 +3867,19 @@ function openAsset(assetId){
     (cover&&cover.rec?'<button type="button" class="secondary" data-action="set-cover">'+
       (cover.rec.coverAssetId===a.id?"★ "+cover.label:"Set as Cover")+'</button>':"")+
     '</div>'+
-    '<div class="danger-zone"><h3>Remove / delete</h3>'+
-    '<p class="muted small-text">Removing a placement (above) never touches the file. '+
-    'Deleting the record and trashing the file are separate operations; only trashing touches the file, and it is restorable.</p>'+
+    '<div class="danger-zone"><h3>Delete record vs trash file — different things</h3>'+
+    '<p class="muted small-text"><strong>Remove from here</strong> (placements, above): unlists the image '+
+    'from one collection. Record and file untouched, nothing accumulates.<br>'+
+    '<strong>Delete catalogue record only</strong>: the record leaves the catalogue; the image file '+
+    'stays on disk exactly where it is. A restorable entry is kept under Maintenance → Trash '+
+    '(counted there; clear it there when you no longer want the undo).<br>'+
+    '<strong>Trash the file</strong>: the record stays; the file moves to the trash folder. '+
+    'Restorable until you empty trash in Maintenance.</p>'+
     '<div class="btn-row">'+
-    '<button type="button" class="ghost small" data-action="delete-record">Delete asset record…</button>'+
+    '<button type="button" class="ghost small" data-action="delete-record">Delete catalogue record only (file stays)…</button>'+
     (a.fileTrashed
       ?'<button type="button" class="secondary small" data-action="restore-file">Restore file from trash</button>'
-      :'<button type="button" class="danger small" data-action="trash-file">Trash file…</button>')+
+      :'<button type="button" class="danger small" data-action="trash-file">Trash the file (record stays)…</button>')+
     '</div><div id="asset-file-actions" style="margin-top:12px"></div></div>'+
     '</div></div>';
   openModal(h,true);
@@ -6783,7 +6964,15 @@ function maintenanceHtml(){
   var singleTrashed=cat().assets.filter(function(a){return a.fileTrashed;});
   var trashFiles=m.trashFiles;
   var trashBytes=trashFiles?trashFiles.reduce(function(n,f){return n+(f.size||0);},0):null;
-  h+='<section class="panel"><h2>🗑 Trash</h2>'+
+  var tsum=trashSummary();
+  h+='<section class="panel"><h2>🗑 Trash &amp; deleted-record cleanup</h2>'+
+    '<p class="muted small-text" style="margin-top:0">Nothing here is hidden: '+
+    '<strong>'+tsum.bulkTrashed+'</strong> bulk-trashed (file in trash, restorable) · '+
+    '<strong>'+tsum.filesInTrash+'</strong> record(s) with file in trash · '+
+    '<strong>'+tsum.deletedRecords+'</strong> deleted record(s) (file kept on disk, restorable) · '+
+    '<strong>'+tsum.deletedProjects+'</strong> deleted-project batch(es). '+
+    '“Clear restore records” below only drops the undo entries — it never deletes image files. '+
+    'Emptying trash is the only permanent file deletion.</p>'+
     '<p class="muted small-text" style="margin-top:0">'+entries.length+
     ' bulk-trashed asset(s) with restore records · '+singleTrashed.length+
     ' asset record(s) with file in trash'+
@@ -6813,6 +7002,8 @@ function maintenanceHtml(){
       '<p class="muted small-text" style="margin-top:0">'+deletedRecords.length+
       ' asset record(s) were deleted without touching their files. Restore brings back '+
       'the record, placements, cast links and covers.</p>'+
+      '<div class="btn-row"><button type="button" class="ghost small" data-action="clear-deleted-records"'+
+      maintBusyAttr()+'>Clear all '+deletedRecords.length+' deleted-record restore entries (files untouched)…</button></div>'+
       deletedRecords.slice(0,50).map(function(e){
         return '<div class="maint-row"><span class="grow"><strong>'+esc(e.asset.title)+'</strong><br>'+
           '<span class="muted small-text">deleted '+esc(fmtTime(e.deletedAt))+' · <code>'+
@@ -6831,6 +7022,8 @@ function maintenanceHtml(){
       ' project-deletion batch(es) kept with restore entries. Restore brings back the '+
       'project records, placements and cast links; assets re-filed since the delete keep '+
       'their current primary home.</p>'+
+      '<div class="btn-row"><button type="button" class="ghost small" data-action="clear-deleted-projects"'+
+      maintBusyAttr()+'>Clear all '+deletedProjects.length+' deleted-project restore entries (files untouched)…</button></div>'+
       deletedProjects.slice(0,50).map(function(e){
         return '<div class="maint-row"><span class="grow"><strong>'+
           e.projects.length+' project(s)</strong>: '+
@@ -9030,6 +9223,40 @@ var actions={
   "cast-open-character":function(el){
     closeModal();state.characterId=el.getAttribute("data-id");state.categoryId=null;
     state.view="character";state.importResults=null;renderAll();window.scrollTo(0,0);},
+  "jump-to":function(el){
+    var t=document.getElementById(el.getAttribute("data-target"));
+    if(t)t.scrollIntoView({behavior:"smooth",block:"start"});},
+  "save-inline-prompt":function(el){
+    var a=assetById(el.getAttribute("data-id"));if(!a)return;
+    var ta=document.getElementById("img-prompt-"+a.id);if(!ta)return;
+    var val=ta.value;
+    mutate(function(){a.prompt=val;a.updatedAt=nowIso();},function(){
+      var f=document.getElementById("img-prompt-feedback-"+a.id);
+      if(f)f.textContent=val.trim()?"✓ Prompt saved.":"✓ Prompt cleared — marked needed again.";
+      var t2=document.getElementById("img-prompt-"+a.id);
+      if(t2)t2.scrollIntoView({block:"center"});});},
+  "clear-deleted-records":function(){
+    var n=(cat().deletedRecords||[]).length;if(!n)return;
+    confirmDialog("Clear deleted-record restore entries?",
+      "<p>Drop all <strong>"+n+"</strong> deleted-record restore entr"+(n===1?"y":"ies")+
+      "? Those records can then no longer be restored from Maintenance.</p>"+
+      "<p><strong>No image files are deleted</strong> — files stay on disk where they are. "+
+      "Live records are untouched.</p>","Clear restore entries",true).then(function(ok){
+      if(!ok)return;
+      clearDeletedRecords().then(function(){renderAll();
+        showBanner("ok","<p><strong>✓ Cleared "+n+" deleted-record restore entr"+
+          (n===1?"y":"ies")+".</strong> No files were touched.</p>");});});},
+  "clear-deleted-projects":function(){
+    var n=(cat().deletedProjects||[]).length;if(!n)return;
+    confirmDialog("Clear deleted-project restore entries?",
+      "<p>Drop all <strong>"+n+"</strong> deleted-project restore batch(es)? "+
+      "Those projects can then no longer be restored from Maintenance.</p>"+
+      "<p><strong>No image files are deleted.</strong> Live projects and assets are untouched.</p>",
+      "Clear restore entries",true).then(function(ok){
+      if(!ok)return;
+      clearDeletedProjects().then(function(){renderAll();
+        showBanner("ok","<p><strong>✓ Cleared "+n+" deleted-project restore batch(es).</strong> "+
+          "No files were touched.</p>");});});},
   "open-asset":function(el){openAsset(el.getAttribute("data-id"));},
   "close-modal":function(){closeModal();},
   "confirm-yes":function(){var r=confirmResolver;confirmResolver=null;
@@ -9798,6 +10025,38 @@ document.addEventListener("input",function(ev){
   if(ev.target.id==="new-universe-name")dialogUniverse.name=ev.target.value;
 });
 document.addEventListener("change",function(ev){
+  var assetCatId=ev.target.getAttribute?ev.target.getAttribute("data-asset-category"):null;
+  if(assetCatId){
+    var newCat=ev.target.value;
+    ev.target.disabled=true;
+    changeAssetCategory(assetCatId,newCat).then(function(r){
+      renderAll();
+      if(!r.unchanged)showBanner("ok","<p><strong>✓ Category changed</strong> — image now filed under <strong>"+
+        esc(r.label)+"</strong>; file moved with it.</p>");
+      var sel=document.getElementById("img-cat-"+assetCatId);
+      if(sel)sel.scrollIntoView({block:"center"});
+    }).catch(function(err){
+      renderAll();
+      showBanner("bad","<p><strong>✕ Category not changed:</strong> "+esc(errText(err))+"</p>");});
+    return;}
+  var plCatId=ev.target.getAttribute?ev.target.getAttribute("data-placement-category"):null;
+  if(plCatId){
+    var pl=(cat().placements||[]).filter(function(x){return x.id===plCatId;})[0];
+    if(!pl)return;
+    syncAssetDraft();
+    var done=function(msg){renderAll();if(state.assetId)openAsset(state.assetId);
+      var f=document.getElementById("placement-feedback");if(f)f.textContent=msg;};
+    if(pl.isPrimary){
+      ev.target.disabled=true;
+      changeAssetCategory(pl.assetId,ev.target.value).then(function(r){
+        done(r.unchanged?"ℹ Already in that category.":"✓ Category changed — file moved to "+r.label+".");
+      }).catch(function(err){done("✕ Category not changed: "+errText(err));});
+    }else{
+      changeReferenceCategory(plCatId,ev.target.value).then(function(){
+        done("✓ Reference category changed — file not moved.");
+      }).catch(function(err){done("✕ "+errText(err));});
+    }
+    return;}
   var gsKey=ev.target.getAttribute?ev.target.getAttribute("data-grid-sort"):null;
   if(gsKey){state.gridSorts[gsKey]=ev.target.value;saveGridSorts();renderAll();return;}
   if(ev.target.id==="roster-sort"){state.sort=ev.target.value;renderAll();}
@@ -10051,7 +10310,11 @@ window.AnansiGallery={state:state,renderAll:renderAll,newCatalogue:newCatalogue,
   assetMatchesFilters:assetMatchesFilters,assetBreadcrumb:assetBreadcrumb,
   coverageColumns:coverageColumns,coverageCounts:coverageCounts,coverageRows:coverageRows,
   sortAssets:sortAssets,sortGridAssets:sortGridAssets,gridSortFor:gridSortFor,
-  characterCardHtml:characterCardHtml,rosterHtml:rosterHtml,
+  characterCardHtml:characterCardHtml,rosterHtml:rosterHtml,characterHtml:characterHtml,
+  allImagesHtml:allImagesHtml,characterImageRows:characterImageRows,
+  changeAssetCategory:changeAssetCategory,changeReferenceCategory:changeReferenceCategory,
+  trashSummary:trashSummary,clearDeletedRecords:clearDeletedRecords,
+  clearDeletedProjects:clearDeletedProjects,assetPromptLightHtml:assetPromptLightHtml,
   sidebarHtml:sidebarHtml,universeTabsHtml:universeTabsHtml,
   universeTabCounts:universeTabCounts,collectionListHtml:collectionListHtml,
   collectionListTitle:collectionListTitle,rosterTitle:rosterTitle,

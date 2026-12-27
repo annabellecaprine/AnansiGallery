@@ -121,7 +121,11 @@ test("derivation: done / needs / partial / no-art, references ignored", () => {
   const partial = AG.promptStatusFor("character", "c-partial");
   assert.strictEqual(partial.status, "needs", "any primary missing prompt = needs");
   assert.strictEqual(partial.filled, 1); assert.strictEqual(partial.total, 2);
-  assert.strictEqual(AG.promptStatusFor("character", "c-noart").status, "needs");
+  const noart = AG.promptStatusFor("character", "c-noart");
+  assert.strictEqual(noart.status, "noart", "no art is its own state, not needs (0/0)");
+  const nora = state.cat.characters.find(c => c.id === "c-noart");
+  assert(AG.promptLightHtml("character", nora).includes("○ No art yet"));
+  assert(!AG.promptLightHtml("character", nora).includes("0/0"), "never 0/0");
 });
 
 test("manual override wins both ways and is labeled", () => {
@@ -140,12 +144,14 @@ test("filling the prompt flips the light automatically", () => {
   assert.strictEqual(AG.promptStatusFor("character", "c-needs").status, "done");
   state.cat.assets.find(a => a.id === "a2").prompt = "";
   state.cat.revision++;
-  assert.strictEqual(AG.promptStatusFor("character", "c-needs").status, "needs");
+  assert.strictEqual(AG.promptStatusFor("character", "c-needs").status, "needs",
+    "cleared prompt is needed again");
 });
 
 test("progress counts characters and projects", () => {
   const pc = AG.promptProgress("character");
-  assert.deepStrictEqual([pc.done, pc.total, pc.remaining], [2, 6, 4]);
+  assert.deepStrictEqual([pc.done, pc.total, pc.remaining, pc.noArt], [2, 5, 3, 1],
+    "no-art excluded from prompt progress");
   const pp = AG.promptProgress("project");
   assert.deepStrictEqual([pp.done, pp.total, pp.remaining], [1, 2, 1]);
 });
@@ -153,18 +159,19 @@ test("progress counts characters and projects", () => {
 test("roster: Needs-prompt filter, prompt sort, progress + toggle on cards", () => {
   state.roster.promptOnly = true;
   assert.deepStrictEqual(AG.visibleCharacters().map(c => c.id).sort(),
-    ["c-flagged", "c-needs", "c-noart", "c-partial"]);
+    ["c-flagged", "c-needs", "c-partial"]);
   state.roster.promptOnly = false;
   state.sort = "prompt";
   const ids = AG.visibleCharacters().map(c => c.id);
   assert(ids.indexOf("c-needs") < ids.indexOf("c-done"), "needs first");
   state.sort = "name";
   const h = AG.rosterHtml();
-  assert(h.includes("Prompt progress: 2/6 done · 4 remaining"), "progress readout");
-  assert(h.includes("● Needs prompt only (4)"), "filter count");
+  assert(h.includes("Prompt progress: 2/5 done · 3 remaining"), "progress readout");
+  assert(h.includes("○ 1 no art yet (not counted)"), "no-art noted, not counted");
+  assert(h.includes("● Needs prompt only (3)"), "filter count");
   assert(h.includes('data-action="prompt-toggle"'), "card toggle");
   assert(h.includes("● Prompt needed"), "card light");
-  assert(AG.sidebarHtml().includes("● 4 prompt"), "sidebar remaining badge");
+  assert(AG.sidebarHtml().includes("● 3 prompt"), "sidebar remaining badge");
 });
 
 test("projects: light, filter, sort, progress", () => {

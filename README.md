@@ -48,6 +48,17 @@ manual override toggle on each card (and "Use automatic" on the detail page)
 for records whose prompt lives elsewhere. "Needs prompt only" filter,
 "Prompt needed first" sort, and a done/total progress readout in both lists
 (remaining count also badged in the sidebar) support prompt backfill passes.
+Records with no primary art show "○ No art yet" and are excluded from prompt
+progress (never "0/0"). The character page opens with a sticky action bar and
+an all-images editor — every category's images together with per-image prompt
+editing, prompt light, and a Category dropdown that changes outfit type
+(Costume → Casual, file moves with the primary) — so image editing no longer
+lives at the bottom of the page or category by category. Import panels are
+labeled "Import NEW image files" to distinguish adding files from changing an
+existing image's category. Remove-from-collection, delete-record-only, and
+trash-file are labeled with their consequences; Maintenance counts all
+trash/deleted accumulation in one place and can clear restore records without
+touching files.
 
 - Specification: [docs/AnansiGallery-V1.2-Project-Specification.md](docs/AnansiGallery-V1.2-Project-Specification.md)
 - App: `index.html` (serve from HTTPS or `http://localhost` in Chrome/Edge;
@@ -68,4 +79,5 @@ node tests/quick-wins.test.js    # ergonomics: coverage/grid sorts, no-mutate na
 node tests/nav.test.js           # sidebar order, universe tabs + memory
 node tests/duplicate-names.test.js # duplicate-name tiers, grouping, filters
 node tests/prompt-light.test.js  # prompt light derivation, override, progress
+node tests/image-mgmt-friction.test.js # all-images editor, category change, trash cleanup
 ```
