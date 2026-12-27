@@ -100,8 +100,21 @@ section headers, and a list/grid toggle (expanded cards span the
 grid). Collapsing, filtering, and layout changes apply in place
 without rerendering, and card bodies stay in the DOM, so unsaved
 edits in collapsed or filtered-out cards are still collected on
-gated save. Migration (slice 2) and the builder view (slice 3) are
-not built yet.
+gated save. Slice 2 adds prompt migration: a deterministic heuristic
+splitter (Appearance → "Wearing…" attire → pose/setting, style tail
+recognized; opening style prefixes and costume-noun attire handled)
+proposes a consensus Appearance, named outfits per category, and
+per-image pose/setting, reviewed character-by-character in the
+🔀 Prompt migration view (sidebar badge shows remaining). Confidence
+is icon+text with flags spelled out; outfit/asset cards are collapsed
+by default. Accept merges into any existing profile without
+duplicating outfits and writes `asset.promptParts` provenance through
+the gated save; skip leaves the character untouched. Review progress
+persists in `catalogue.promptMigration.reviewed`, so the queue
+resumes where it stopped; skipped characters can be revisited and
+progress reset without deleting written profiles. `asset.prompt` is
+canonical and never altered by migration. The builder view (slice 3)
+is not built yet.
 
 - Specification: [docs/AnansiGallery-V1.2-Project-Specification.md](docs/AnansiGallery-V1.2-Project-Specification.md)
 - App: `index.html` (serve from HTTPS or `http://localhost` in Chrome/Edge;
@@ -127,4 +140,5 @@ node tests/prompt-builder-slice1.test.js # prompt schema + profile fields UI
 node tests/prompt-builder-outfits.test.js # outfits list, legacy migration, editor actions
 node tests/wardrobe-scopes.test.js    # wardrobe scopes, seeding, applicability, resolution
 node tests/wardrobe-density.test.js   # collapsed outfit cards, wardrobe filter/layout
+node tests/prompt-builder-slice2.test.js # heuristic splitter, migration review queue
 ```

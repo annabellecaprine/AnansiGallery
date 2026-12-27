@@ -746,6 +746,7 @@ var state={
      cards Bradley opened open. Wardrobe search/filter/layout are view
      state applied in place, never rerendering unsaved edits away. */
   outfitExpanded:{}, wardrobeExpanded:{}, applicableExpanded:{},
+  migrationExpanded:{}, migrationCharacterId:null,
   wardrobeUi:{query:"",scope:"all",categoryId:"all",layout:"list"},
   inbox:{selected:{},lastClickedId:null,sort:"date",mode:"grid",seqIndex:0,
     assign:{destType:"character",characterId:"",categoryId:"",recipeId:null,prompt:"",search:"",
@@ -826,7 +827,8 @@ function newCatalogue(){var t=nowIso(),cats=defaultCategoryDefs();
   ensembles:[],projects:[],ensembleMembers:[],projectMembers:[],recentEnsembleIds:[],recentProjectIds:[],
   trashedAssets:[],nearDupIgnore:[],dupNameIgnore:[],deletedRecords:[],deletedProjects:[],lastUndo:null,
   wardrobe:seedWardrobeOutfits(cats),
-  promptPresets:{poses:[],settings:[],interactions:[]}};}
+  promptPresets:{poses:[],settings:[],interactions:[]},
+  promptMigration:{reviewed:{}}};}
 /* ===== Prompt Builder: additive prompt-component schema =====
    (spec v1.0/v1.1 outfits, Bradley Dec 27, 2026) asset.prompt stays the canonical
    assembled string; these fields are components/provenance only.
@@ -1082,6 +1084,323 @@ function normalizePromptPresets(p){
   return {poses:normalizePromptPresetList(p.poses),
     settings:normalizePromptPresetList(p.settings),
     interactions:normalizePromptPresetList(p.interactions)};}
+
+/* ===== Prompt Builder slice 2: heuristic migration + review queue =====
+   Deterministic splitter for confirmed prompts (observed structure:
+   Appearance sentence(s) -> "Wearing..." attire -> pose/setting ->
+   style tail). asset.prompt is canonical and NEVER altered; migration
+   only proposes promptProfile/outfits/asset.promptParts provenance,
+   reviewed character-by-character (Bradley Dec 27, 2026). */
+function normalizePromptMigration(v){
+  var out={reviewed:{}};
+  if(!v||typeof v!=="object"||Array.isArray(v))return out;
+  var r=(v.reviewed&&typeof v.reviewed==="object"&&!Array.isArray(v.reviewed))?v.reviewed:{};
+  Object.keys(r).forEach(function(id){
+    var e=r[id];
+    if(!e||typeof e!=="object"||Array.isArray(e))return;
+    if(["accepted","skipped"].indexOf(e.status)<0)return;
+    out.reviewed[id]={status:e.status,at:typeof e.at==="string"?e.at:null};});
+  return out;}
+function migrationSentences(text){
+  var t=String(text||"").replace(/\s+/g," ").trim();
+  if(!t)return [];
+  /* Protect common abbreviations from sentence splitting. */
+  t=t.replace(/\b(Mr|Mrs|Ms|Dr|St|vs|e\.g|i\.e)\./g,"$1");
+  return t.split(/(?<=[.!?])\s+(?=[A-Z"“'(])/).map(function(x){
+    return x.replace(//g,".").trim();}).filter(Boolean);}
+var MIGRATION_STYLE_RE=/comic (book )?illustration|crosshatching|ink lines|hand-inked|character portrait|three-quarter|full-body|composition\.|saturated colors|directional lighting|anatomical rendering/i;
+var MIGRATION_POSE_START=/^(standing|perched|sitting|seated|floating|flying|walking|running|leaning|kneeling|crouching|reclining|lying|posing|smiling|laughing|looking|gazing|reaching|holding|carrying|mid-|in motion|arms |one hand|both hands|her posture|his posture|their posture|a warm|a radiant|a confident|an? \w+ (smile|grin|expression))/i;
+var MIGRATION_ATTIRE_RE=/\b(mask|cape|hood|gloves?|boots?|shoes|heels|belt|armor|armour|bodysuit|suit|dress|gown|shirt|jacket|coat|pants|trousers|skirt|uniform|emblem|bracers|gauntlets|helmet|hat|jewelry|necklace|earrings|weapon|batons?|sword|shield|holster|quiver|backpack|no cape|no mask|unmasked)\b/i;
+var MIGRATION_SETTING_RE=/\b(rooftop|terrace|street|alley|room|interior|inside|outside|beach|pool|cafe|café|restaurant|bar|office|library|garden|park|forest|mountain|city|skyline|horizon|sunset|sunrise|night|background|behind (him|her|them)|balcony|hallway|kitchen|bedroom|living room|gym|lab|laboratory|castle|temple|market|harbor|bridge|tower|window|doorway|staircase)\b/i;
+function splitPromptHeuristic(prompt){
+  var sentences=migrationSentences(prompt);
+  var flags=[],appearance=[],attire=[],pose=[],setting=[],style=[];
+  var wearingAt=-1;
+  sentences.forEach(function(sent,i){
+    if(wearingAt<0&&/^wearing\b/i.test(sent))wearingAt=i;});
+  if(!sentences.length)flags.push("empty prompt");
+  if(wearingAt<0)flags.push("no “Wearing…” attire marker");
+  var phase="appearance";
+  sentences.forEach(function(sent,i){
+    /* Opening style prefix ("American superhero comic illustration of
+       an athletic young woman with...") carries appearance after "of":
+       keep the remainder, record the prefix as style. */
+    var opening=/^.*comic (book )?illustration of\s+/i.exec(sent);
+    if(opening&&i<2){
+      style.push(sent.slice(0,opening[0].length).trim());
+      sent=sent.slice(opening[0].length).trim();
+      if(sent)sent=sent.charAt(0).toUpperCase()+sent.slice(1);
+      if(!sent)return;
+      /* fall through with remainder as appearance/attire text */
+      if(/^wearing\b/i.test(sent)){phase="attire";
+        attire.push(sent.replace(/^wearing\s+/i,""));return;}
+      var wm=/\bwearing\s+/i.exec(sent);
+      if(wm&&phase==="appearance"){
+        appearance.push(sent.slice(0,wm.index).trim().replace(/,$/,"")+".");
+        phase="attire";attire.push(sent.slice(wm.index+wm[0].length));return;}
+      appearance.push(sent);return;}
+    if(MIGRATION_STYLE_RE.test(sent)){style.push(sent);return;}
+    /* Mid-sentence "...mercenary wearing a bone-white mask..." */
+    if(phase==="appearance"&&wearingAt<0){
+      var wm2=/\bwearing\s+/i.exec(sent);
+      if(wm2&&wm2.index>10){
+        appearance.push(sent.slice(0,wm2.index).trim().replace(/,$/,"")+".");
+        phase="attire";attire.push(sent.slice(wm2.index+wm2[0].length));
+        if(flags.indexOf("no \u201cWearing\u2026\u201d attire marker")>=0)
+          flags.splice(flags.indexOf("no \u201cWearing\u2026\u201d attire marker"),1);
+        return;}}
+    if(i===wearingAt){phase="attire";attire.push(sent.replace(/^wearing\s+/i,""));return;}
+    if(phase==="appearance"&&(wearingAt<0||i<wearingAt)){
+      /* No "Wearing" marker: costume-noun sentences are attire,
+         pose-verb sentences start the scene. */
+      if(wearingAt<0&&appearance.length&&MIGRATION_POSE_START.test(sent))
+        phase="scene";
+      else if(wearingAt<0&&appearance.length&&
+              /\b(costume|bodysuit|uniform|armor|armour|dress|gown|suit|outfit|attire)\b/i.test(sent)){
+        phase="attire";attire.push(sent);
+        var fi=flags.indexOf("no \u201cWearing\u2026\u201d attire marker");
+        if(fi>=0)flags.splice(fi,1);
+        return;}
+      else {appearance.push(sent);return;}}
+    if(phase==="attire"){
+      if(MIGRATION_POSE_START.test(sent)&&!/^holding\b/i.test(sent)){phase="scene";}
+      else if(MIGRATION_ATTIRE_RE.test(sent)&&!MIGRATION_SETTING_RE.test(sent)){
+        attire.push(sent);return;}
+      else if(attire.length&&sent.length<90&&!MIGRATION_SETTING_RE.test(sent)&&
+              !MIGRATION_POSE_START.test(sent)){attire.push(sent);return;}
+      else phase="scene";}
+    if(phase==="scene"){
+      if(MIGRATION_SETTING_RE.test(sent)&&!MIGRATION_POSE_START.test(sent))
+        setting.push(sent);
+      else pose.push(sent);}});
+  if(wearingAt===0)flags.push("no appearance before attire");
+  if(!appearance.length&&wearingAt!==0)flags.push("no appearance found");
+  if(!attire.length)flags.push("no attire found");
+  if(!pose.length&&!setting.length)flags.push("no pose/setting found");
+  if(sentences.length<3)flags.push("very short prompt");
+  var confidence=flags.length===0?"high":(attire.length&&appearance.length?"medium":"low");
+  return {appearance:appearance.join(" "),attire:attire.join(" "),
+    pose:pose.join(" "),setting:setting.join(" "),style:style.join(" "),
+    confidence:confidence,flags:flags};}
+function migrationAssetsForCharacter(ch,catalogue){
+  var c=catalogue||cat();if(!ch||!c)return [];
+  var byId={};(c.assets||[]).forEach(function(a){byId[a.id]=a;});
+  var seen={},out=[];
+  (c.placements||[]).forEach(function(pl){
+    if(pl.collectionType!=="character"||pl.collectionId!==ch.id||!pl.isPrimary)return;
+    var a=byId[pl.assetId];
+    if(!a||seen[a.id]||!(a.prompt||"").trim())return;
+    seen[a.id]=true;
+    out.push({asset:a,categoryId:pl.categoryId||null});});
+  return out.sort(function(x,y){
+    return String(x.asset.importedAt||"").localeCompare(String(y.asset.importedAt||""));});}
+function migrationQueue(catalogue){
+  var c=catalogue||cat();if(!c)return [];
+  var reviewed=normalizePromptMigration(c.promptMigration).reviewed;
+  return (c.characters||[]).filter(function(ch){
+    return migrationAssetsForCharacter(ch,c).length>0;})
+    .sort(function(a,b){return a.name.localeCompare(b.name);})
+    .map(function(ch){return {character:ch,
+      status:reviewed[ch.id]?reviewed[ch.id].status:"pending",
+      assetCount:migrationAssetsForCharacter(ch,c).length};});}
+function migrationProgress(catalogue){
+  var c=catalogue||cat();
+  var q=migrationQueue(c);
+  var accepted=q.filter(function(e){return e.status==="accepted";}).length;
+  var skipped=q.filter(function(e){return e.status==="skipped";}).length;
+  return {totalCharacters:(c.characters||[]).length,eligible:q.length,
+    accepted:accepted,skipped:skipped,reviewed:accepted+skipped,
+    remaining:q.length-accepted-skipped};}
+function migrationProposal(ch,catalogue){
+  var c=catalogue||cat();
+  var rows=migrationAssetsForCharacter(ch,c).map(function(r){
+    return {asset:r.asset,categoryId:r.categoryId,
+      split:splitPromptHeuristic(r.asset.prompt)};});
+  /* Consensus appearance: most frequent exact text wins; variants flagged. */
+  var counts={},best="",bestN=0;
+  rows.forEach(function(r){
+    var a=r.split.appearance.trim();if(!a)return;
+    counts[a]=(counts[a]||0)+1;
+    if(counts[a]>bestN){bestN=counts[a];best=a;}});
+  var variants=Object.keys(counts).length;
+  var catLabel={};(c.categoryDefs||[]).forEach(function(d){catLabel[d.id]=d.label;});
+  var outfitSeen={},outfits=[],perCat={};
+  rows.forEach(function(r){
+    var desc=r.split.attire.trim();if(!desc)return;
+    var key=(r.categoryId||"")+"|"+desc.toLowerCase().replace(/\s+/g," ");
+    if(outfitSeen[key])return;outfitSeen[key]=true;
+    var base=(r.categoryId&&catLabel[r.categoryId]?catLabel[r.categoryId]:"Migrated")+" outfit";
+    perCat[base]=(perCat[base]||0)+1;
+    outfits.push({id:"mig-"+r.asset.id,
+      name:perCat[base]>1?base+" "+perCat[base]:base,
+      description:desc,categoryId:r.categoryId,grooming:"",tags:[],
+      source:"migrated"});});
+  var flags=[];
+  rows.forEach(function(r){r.split.flags.forEach(function(f){
+    if(flags.indexOf(f)<0)flags.push(f);});});
+  if(variants>1)flags.push(variants+" appearance variants across assets");
+  var confidence=rows.length&&rows.every(function(r){
+      return r.split.confidence==="high";})&&variants<=1?"high":
+    (best&&outfits.length?"medium":"low");
+  if(confidence!=="high"&&!flags.length)flags.push("review recommended");
+  return {character:ch,rows:rows,appearance:best,appearanceVariants:variants,
+    outfits:outfits,confidence:confidence,flags:flags};}
+function migrationConfidenceBadge(conf){
+  return conf==="high"?'<span class="badge">✓ High confidence</span>':
+    conf==="medium"?'<span class="badge issue">⚠ Medium confidence</span>':
+    '<span class="badge issue">⚠ Low confidence — review carefully</span>';}
+function migrationCurrentEntry(){
+  var q=migrationQueue();
+  if(state.migrationCharacterId){
+    var hit=q.filter(function(e){return e.character.id===state.migrationCharacterId;})[0];
+    if(hit)return hit;}
+  return q.filter(function(e){return e.status==="pending";})[0]||null;}
+function migrationHtml(){
+  var prog=migrationProgress(),q=migrationQueue();
+  var h='<h1>🔀 Prompt migration review</h1>'+
+    '<p class="muted">Heuristic split of confirmed prompts into Appearance / outfits / '+
+    'pose / setting, reviewed <strong>one character at a time</strong>. '+
+    '<strong>asset.prompt is canonical and is never changed</strong> — accepting only '+
+    'writes the prompt profile, outfits, and per-image prompt parts. Skipping leaves '+
+    'the character untouched. Progress is saved, so you can stop and resume.</p>'+
+    '<p><strong>Progress: '+prog.reviewed+'/'+prog.eligible+' reviewed</strong> '+
+    '('+prog.accepted+' accepted · '+prog.skipped+' skipped · '+prog.remaining+
+    ' remaining) of '+prog.totalCharacters+' characters total.</p>';
+  if(!q.length)return h+'<p class="muted">○ No characters have primary assets with '+
+    'confirmed prompts yet — nothing to migrate.</p>';
+  var entry=migrationCurrentEntry();
+  if(!entry){
+    h+='<p><strong>✓ Queue complete.</strong> Every eligible character has been reviewed.</p>'+
+      '<div class="btn-row"><button type="button" class="secondary" '+
+      'data-action="migration-revisit-skipped">Revisit skipped ('+prog.skipped+')</button>'+
+      '<button type="button" class="ghost" data-action="migration-reset">Reset review progress…</button></div>';
+    return h;}
+  var ch=entry.character,prop=migrationProposal(ch);
+  var existing=promptProfileOf(ch);
+  var cats=cat().categoryDefs.slice().sort(function(x,y){
+    return (x.sortOrder||0)-(y.sortOrder||0);});
+  h+='<section class="panel" data-migration-character="'+esc(ch.id)+'">'+
+    '<h2>'+esc(ch.name)+' '+migrationConfidenceBadge(prop.confidence)+
+    (entry.status!=="pending"?' <span class="badge">previously '+esc(entry.status)+'</span>':"")+'</h2>'+
+    '<p class="muted small-text">'+prop.rows.length+' prompted primary asset(s) · '+
+    prop.outfits.length+' proposed outfit(s)'+
+    (prop.flags.length?' · ⚠ '+esc(prop.flags.join("; ")):"")+'</p>';
+  if(existing.appearance||existing.outfits.length)
+    h+='<p class="muted small-text">⚠ This character already has a prompt profile '+
+      '('+existing.outfits.length+' outfit(s)). Accepting merges: existing identity '+
+      'text below is prefilled and kept unless you edit it; proposed outfits are added '+
+      'without duplicating identical ones.</p>';
+  h+='<div class="field"><label for="mig-appearance">Appearance</label>'+
+    '<textarea id="mig-appearance" rows="4">'+
+    esc(existing.appearance||prop.appearance)+'</textarea></div>'+
+    '<div class="grid2"><div class="field"><label for="mig-signature">Signature '+
+    '<span class="faint">(not auto-extracted — add if known)</span></label>'+
+    '<textarea id="mig-signature" rows="2">'+esc(existing.signature)+'</textarea></div>'+
+    '<div class="field"><label for="mig-palette">Palette '+
+    '<span class="faint">(not auto-extracted)</span></label>'+
+    '<textarea id="mig-palette" rows="2">'+esc(existing.palette)+'</textarea></div></div>';
+  h+='<h3>👕 Proposed outfits ('+prop.outfits.length+')</h3>';
+  if(!prop.outfits.length)h+='<p class="muted small-text">○ No attire extracted.</p>';
+  prop.outfits.forEach(function(o){
+    var expanded=!!state.migrationExpanded[o.id];
+    h+='<div class="outfit-card'+(expanded?" expanded":"")+'" data-migration-outfit '+
+      'data-outfit-id="'+esc(o.id)+'">'+
+      '<button type="button" class="ghost small" data-action="migration-toggle" data-id="'+
+      esc(o.id)+'" aria-expanded="'+expanded+'"><span data-expand-chevron>'+
+      (expanded?"▾":"▸")+'</span> '+esc(o.name)+' · '+
+      esc(o.categoryId?(categoryById(o.categoryId)||{}).label||"category":"○ No category")+
+      ' <span data-expand-label>'+(expanded?"Collapse":"Expand")+'</span></button>'+
+      '<div data-card-body'+(expanded?"":" hidden")+'>'+
+      '<div class="field"><label>Name</label><input data-mig-field="name" value="'+
+      esc(o.name)+'"></div>'+
+      '<div class="field"><label>Category tag</label><select data-mig-field="categoryId">'+
+      '<option value="">○ No category</option>'+cats.map(function(cd){
+        return '<option value="'+esc(cd.id)+'"'+(cd.id===o.categoryId?" selected":"")+'>'+
+          esc(cd.label)+'</option>';}).join("")+'</select></div>'+
+      '<div class="field"><label>Description (attire)</label>'+
+      '<textarea data-mig-field="description" rows="3">'+esc(o.description)+'</textarea></div>'+
+      '<div class="field"><label>Grooming</label><input data-mig-field="grooming" value=""></div>'+
+      '</div></div>';});
+  h+='<h3>🖼 Per-image pose / setting ('+prop.rows.length+')</h3>';
+  prop.rows.forEach(function(r){
+    var key="asset-"+r.asset.id,expanded=!!state.migrationExpanded[key];
+    h+='<div class="outfit-card'+(expanded?" expanded":"")+'" data-migration-asset '+
+      'data-asset-id="'+esc(r.asset.id)+'" data-category-id="'+esc(r.categoryId||"")+'">'+
+      '<button type="button" class="ghost small" data-action="migration-toggle" data-id="'+
+      esc(key)+'" aria-expanded="'+expanded+'"><span data-expand-chevron>'+
+      (expanded?"▾":"▸")+'</span> '+esc(r.asset.title||r.asset.id)+' '+
+      migrationConfidenceBadge(r.split.confidence)+
+      ' <span data-expand-label>'+(expanded?"Collapse":"Expand")+'</span></button>'+
+      '<div data-card-body'+(expanded?"":" hidden")+'>'+
+      (r.split.flags.length?'<p class="muted small-text">⚠ '+esc(r.split.flags.join("; "))+'</p>':"")+
+      '<div class="field"><label>Pose</label><textarea data-mig-field="pose" rows="2">'+
+      esc(r.split.pose)+'</textarea></div>'+
+      '<div class="field"><label>Setting</label><textarea data-mig-field="setting" rows="2">'+
+      esc(r.split.setting)+'</textarea></div>'+
+      '<details><summary>Original confirmed prompt (unchanged)</summary><p class="small-text">'+
+      esc(r.asset.prompt)+'</p></details>'+
+      '</div></div>';});
+  h+='<div class="btn-row" style="margin-top:16px">'+
+    '<button type="button" data-action="migration-accept" data-id="'+esc(ch.id)+
+    '">✓ Accept &amp; next</button>'+
+    '<button type="button" class="secondary" data-action="migration-skip" data-id="'+
+    esc(ch.id)+'">Skip (leave untouched) &amp; next</button>'+
+    '<span class="muted small-text" id="migration-feedback" role="status"></span></div>'+
+    '<div class="btn-row"><button type="button" class="ghost small" '+
+    'data-action="migration-revisit-skipped">Revisit skipped ('+prog.skipped+')</button>'+
+    '<button type="button" class="ghost small" data-action="migration-reset">'+
+    'Reset review progress…</button></div></section>';
+  return h;}
+function collectMigrationValues(root){
+  root=root||document;
+  function val(id){var el=root.getElementById?root.getElementById(id):null;
+    return el?el.value:"";}
+  var outfits=[],assets=[];
+  Array.prototype.forEach.call(
+    root.querySelectorAll?root.querySelectorAll("[data-migration-outfit]"):[],function(card){
+      function f(n){var el=card.querySelector('[data-mig-field="'+n+'"]');
+        return el?el.value:"";}
+      outfits.push({id:card.getAttribute("data-outfit-id"),name:f("name"),
+        description:f("description"),categoryId:f("categoryId")||null,
+        grooming:f("grooming"),tags:[],source:"migrated"});});
+  Array.prototype.forEach.call(
+    root.querySelectorAll?root.querySelectorAll("[data-migration-asset]"):[],function(card){
+      function f(n){var el=card.querySelector('[data-mig-field="'+n+'"]');
+        return el?el.value:"";}
+      assets.push({assetId:card.getAttribute("data-asset-id"),
+        categoryId:card.getAttribute("data-category-id")||null,
+        pose:f("pose"),setting:f("setting")});});
+  return {appearance:val("mig-appearance"),signature:val("mig-signature"),
+    palette:val("mig-palette"),outfits:outfits,assets:assets};}
+/* Apply one accepted review inside mutate(): merge profile/outfits,
+   write promptParts provenance, mark reviewed. Never touches prompt. */
+function applyMigrationAccept(charId,values,iso){
+  var ch=characterById(charId);
+  if(!ch)throw new Error("Character no longer exists.");
+  var existing=promptProfileOf(ch);
+  var seen={},merged=[];
+  existing.outfits.concat(values.outfits||[]).forEach(function(o){
+    var key=(o.name||"").trim().toLowerCase()+"|"+
+      (o.description||"").trim().toLowerCase().replace(/\s+/g," ");
+    if(seen[key])return;seen[key]=true;merged.push(o);});
+  var prof=normalizePromptProfile({
+    appearance:values.appearance,signature:values.signature,
+    palette:values.palette,outfits:merged,source:"migrated",
+    confidence:migrationProposal(ch).confidence},cat().categoryDefs);
+  if(prof)ch.promptProfile=prof;else delete ch.promptProfile;
+  (values.assets||[]).forEach(function(r){
+    var a=assetById(r.assetId);if(!a)return;
+    var parts=normalizePromptParts({pose:r.pose,setting:r.setting,
+      assembledFrom:{characterId:charId,categoryId:r.categoryId||undefined,
+        recipeId:a.recipeId||undefined}});
+    if(parts)a.promptParts=parts;});
+  if(!cat().promptMigration)cat().promptMigration={reviewed:{}};
+  cat().promptMigration.reviewed[charId]={status:"accepted",at:iso||nowIso()};}
+function applyMigrationSkip(charId,iso){
+  if(!characterById(charId))throw new Error("Character no longer exists.");
+  if(!cat().promptMigration)cat().promptMigration={reviewed:{}};
+  cat().promptMigration.reviewed[charId]={status:"skipped",at:iso||nowIso()};}
+
 function promptProfileOf(ch){
   var defs=(typeof state!=="undefined"&&state.cat&&state.cat.categoryDefs)||null;
   return (ch&&normalizePromptProfile(ch.promptProfile,defs))||
@@ -1103,6 +1422,7 @@ function normalizeCatalogue(c){
   /* Wardrobe scopes v1.2: absent -> seeded universal starters;
      explicit [] stays empty; malformed entries dropped. */
   c.wardrobe=normalizeWardrobe(c.wardrobe,c.categoryDefs||[]);
+  c.promptMigration=normalizePromptMigration(c.promptMigration);
   c.characters.forEach(function(ch){
     var prof=normalizePromptProfile(ch.promptProfile,c.categoryDefs||[]);
     if(prof)ch.promptProfile=prof;else delete ch.promptProfile;});
@@ -1815,6 +2135,7 @@ function renderAll(){renderToolbar();renderBanners();setSaveStatus();syncToolbar
      state.view==="duplicates"?duplicatesHtml():
      state.view==="maintenance"?maintenanceHtml():
      state.view==="wardrobe"?wardrobeHtml():
+     state.view==="migration"?migrationHtml():
      state.view==="character"&&characterById(state.characterId)?characterHtml():
      state.view==="ensembles"?collectionListHtml("ensemble"):
      state.view==="ensemble"&&ensembleById(state.ensembleId)?collectionDetailHtml("ensemble",ensembleById(state.ensembleId)):
@@ -1894,6 +2215,10 @@ function sidebarHtml(){
       '<span class="count">'+cat().projects.length+'</span>')+
     navItem("nav-wardrobe","👔 Wardrobe",state.view==="wardrobe",
       '<span class="count">'+(cat().wardrobe||[]).length+' shared</span>')+
+    navItem("nav-migration","🔀 Prompt migration",state.view==="migration",
+      migrationProgress().remaining
+        ?'<span class="badge prompt-needs">● '+migrationProgress().remaining+' to review</span>'
+        :'<span class="count">done</span>')+
     '<h2 style="margin-top:18px">Retrieval</h2>'+
     navItem("nav-search","🔎 Search",state.view==="search",
       '<span class="kbd" aria-hidden="true">/</span>')+
@@ -10332,6 +10657,36 @@ var actions={
         btn.className=(active?"secondary":"ghost")+" small";});},
   "nav-wardrobe":function(){state.view="wardrobe";state.importResults=null;
     renderAll();window.scrollTo(0,0);},
+  "nav-migration":function(){state.view="migration";state.importResults=null;
+    state.migrationCharacterId=null;renderAll();window.scrollTo(0,0);},
+  "migration-toggle":function(el){
+    var card=el.closest?el.closest("[data-migration-outfit],[data-migration-asset]"):null;
+    toggleCardExpanded(card,state.migrationExpanded,el.getAttribute("data-id"));},
+  "migration-accept":function(el){
+    var charId=el.getAttribute("data-id"),values=collectMigrationValues();
+    state.migrationCharacterId=null;
+    mutate(function(){applyMigrationAccept(charId,values);}).then(function(){
+      var f=document.getElementById("migration-feedback");
+      if(f)f.textContent="✓ Accepted — profile, outfits, and prompt parts saved; "+
+        "confirmed prompts unchanged.";window.scrollTo(0,0);});},
+  "migration-skip":function(el){
+    var charId=el.getAttribute("data-id");
+    state.migrationCharacterId=null;
+    mutate(function(){applyMigrationSkip(charId);}).then(function(){
+      window.scrollTo(0,0);});},
+  "migration-revisit-skipped":function(){
+    var skipped=migrationQueue().filter(function(e){return e.status==="skipped";})[0];
+    state.migrationCharacterId=skipped?skipped.character.id:null;
+    renderAll();window.scrollTo(0,0);},
+  "migration-reset":function(){
+    confirmDialog("Reset migration review progress?",
+      "<p>Clear accepted/skipped marks so every eligible character returns to the "+
+      "queue?</p><p>Prompt profiles, outfits, and prompt parts already written are "+
+      "<strong>kept</strong>; confirmed prompts are never changed.</p>",
+      "Reset progress",true).then(function(ok){
+      if(!ok)return;
+      state.migrationCharacterId=null;
+      mutate(function(){cat().promptMigration={reviewed:{}};});});},
   "save-wardrobe":function(){
     saveWardrobeChange(collectWardrobeValues(),"✓ Wardrobe saved.",null);},
   "wardrobe-add":function(el){
@@ -11519,6 +11874,13 @@ window.AnansiGallery={state:state,renderAll:renderAll,newCatalogue:newCatalogue,
   wardrobeOutfitMatches:wardrobeOutfitMatches,
   applyWardrobeFilter:applyWardrobeFilter,
   saveWardrobe:saveWardrobe,
+  splitPromptHeuristic:splitPromptHeuristic,migrationSentences:migrationSentences,
+  normalizePromptMigration:normalizePromptMigration,
+  migrationAssetsForCharacter:migrationAssetsForCharacter,
+  migrationQueue:migrationQueue,migrationProgress:migrationProgress,
+  migrationProposal:migrationProposal,migrationHtml:migrationHtml,
+  collectMigrationValues:collectMigrationValues,
+  applyMigrationAccept:applyMigrationAccept,applyMigrationSkip:applyMigrationSkip,
   promptStatusFor:promptStatusFor,promptProgress:promptProgress,promptLightHtml:promptLightHtml,
   scanNearDuplicates:scanNearDuplicates,integrityCheck:integrityCheck,
   integrityFix:integrityFix,catalogueSummary:catalogueSummary,
