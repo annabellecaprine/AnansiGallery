@@ -1109,12 +1109,38 @@ function migrationSentences(text){
   return t.split(/(?<=[.!?])\s+(?=[A-Z"“'(])/).map(function(x){
     return x.replace(//g,".").trim();}).filter(Boolean);}
 var MIGRATION_STYLE_RE=/comic (book )?illustration|crosshatching|ink lines|hand-inked|character portrait|three-quarter|full-body|composition\.|saturated colors|directional lighting|anatomical rendering/i;
-var MIGRATION_POSE_START=/^(standing|perched|sitting|seated|floating|flying|walking|running|leaning|kneeling|crouching|reclining|lying|posing|smiling|laughing|looking|gazing|reaching|holding|carrying|mid-|in motion|arms |one hand|both hands|her posture|his posture|their posture|a warm|a radiant|a confident|an? \w+ (smile|grin|expression))/i;
+var MIGRATION_POSE_START=/^(standing|perched|sitting|seated|floating|flying|walking|running|leaning|kneeling|crouching|reclining|lying|posing|smiling|laughing|looking|gazing|reaching|holding|carrying|mid-|in motion|arms |one hand|both hands|her posture|his posture|their posture|a warm|a radiant|a confident|an? \w+ (smile|grin|expression)|posture\b|(?:relaxed|upright|confident|casual|elegant|graceful|proud|defiant|heroic|dynamic|natural|easy|loose|tense|slouched|standing|sitting|seated)\s+(?:\w+\s+)?posture\b)/i;
+var MIGRATION_POSTURE_START=/^(?:posture\b|(?:relaxed|upright|confident|casual|elegant|graceful|proud|defiant|heroic|dynamic|natural|easy|loose|tense|slouched|standing|sitting|seated)\s+(?:\w+\s+)?posture\b)/i;
+/* Garment-sentence attire (no "Wearing..." marker): a garment noun with
+   no body/face vocabulary is attire. Mask is deliberately absent —
+   a domino mask sentence is identity and stays in Appearance.
+   The long-standing costume nouns (costume/bodysuit/...) clear the
+   no-marker flag as before; the plainer garments (shorts/trunks/...)
+   keep it, capping confidence at medium — honest about the guess. */
+var MIGRATION_GARMENT_STRONG_RE=/\b(costume|bodysuit|uniform|armor|armour|dress|gown|suit|outfit|attire)\b/i;
+var MIGRATION_GARMENT_RE=/\b(costume|bodysuit|uniform|armor|armour|dress|gown|suit|outfit|attire|shorts|trunks|leggings|pants|trousers|jeans|skirt|leotard|swimsuit|tights)\b/i;
+var MIGRATION_BODY_FACE_RE=/\b(hair|eyes?|face|facial|skin|body|grin|smile|goatee|beard|mustache|moustache|stubble|cheeks?|jaw|eyebrows?|brows?|forehead|nose|lips|mouth|teeth|physique|build|legs?|arms?|chest|shoulders?|waist|hips?|torso|neck|hands?|feet|muscular|curvy)\b/i;
+/* Attire nouns that can hide inside an Appearance sentence: flag for
+   Bradley's Signature/Attire judgment, never auto-move. Mask excluded. */
+var MIGRATION_APPEARANCE_ATTIRE_NOUN_RE=/\b(hat|helmet|hood)\b/i;
 var MIGRATION_ATTIRE_RE=/\b(mask|cape|hood|gloves?|boots?|shoes|heels|belt|armor|armour|bodysuit|suit|dress|gown|shirt|jacket|coat|pants|trousers|skirt|uniform|emblem|bracers|gauntlets|helmet|hat|jewelry|necklace|earrings|weapon|batons?|sword|shield|holster|quiver|backpack|no cape|no mask|unmasked)\b/i;
 var MIGRATION_SETTING_RE=/\b(rooftop|terrace|street|alley|room|interior|inside|outside|beach|pool|cafe|café|restaurant|bar|office|library|garden|park|forest|mountain|city|skyline|horizon|sunset|sunrise|night|background|behind (him|her|them)|balcony|hallway|kitchen|bedroom|living room|gym|lab|laboratory|castle|temple|market|harbor|bridge|tower|window|doorway|staircase)\b/i;
 function splitPromptHeuristic(prompt){
   var sentences=migrationSentences(prompt);
   var flags=[],appearance=[],attire=[],pose=[],setting=[],style=[];
+  /* Opening-prefix leak (". portrait. comic book art A lean..."):
+     prompt-start only, first sentence only. The stripped fragment is
+     recorded as Style (recipe Opening); the remainder is capitalized.
+     Guard: a substantial remainder must follow — never strip
+     mid-prompt, never touch asset.prompt. */
+  if(sentences.length){
+    var openingFrag=/^\W*(?:\w+\s+)?portrait\.\s*comic book art\s+/i.exec(sentences[0])||
+      /^comic book art\s+/i.exec(sentences[0]);
+    if(openingFrag){
+      var remainder=sentences[0].slice(openingFrag[0].length).trim();
+      if(remainder.length>=20){
+        style.push(openingFrag[0].trim());
+        sentences[0]=remainder.charAt(0).toUpperCase()+remainder.slice(1);}}}
   var wearingAt=-1;
   sentences.forEach(function(sent,i){
     if(wearingAt<0&&/^wearing\b/i.test(sent))wearingAt=i;});
@@ -1156,10 +1182,14 @@ function splitPromptHeuristic(prompt){
       if(wearingAt<0&&appearance.length&&MIGRATION_POSE_START.test(sent))
         phase="scene";
       else if(wearingAt<0&&appearance.length&&
-              /\b(costume|bodysuit|uniform|armor|armour|dress|gown|suit|outfit|attire)\b/i.test(sent)){
+              MIGRATION_GARMENT_RE.test(sent)&&
+              !MIGRATION_BODY_FACE_RE.test(sent)){
         phase="attire";attire.push(sent);
-        var fi=flags.indexOf("no \u201cWearing\u2026\u201d attire marker");
-        if(fi>=0)flags.splice(fi,1);
+        /* Plainer garments (shorts, trunks, ...) keep the no-marker
+           flag, capping confidence at medium. */
+        if(MIGRATION_GARMENT_STRONG_RE.test(sent)){
+          var fi=flags.indexOf("no \u201cWearing\u2026\u201d attire marker");
+          if(fi>=0)flags.splice(fi,1);}
         return;}
       else {appearance.push(sent);return;}}
     if(phase==="attire"){
@@ -1172,12 +1202,29 @@ function splitPromptHeuristic(prompt){
     if(phase==="scene"){
       if(MIGRATION_SETTING_RE.test(sent)&&!MIGRATION_POSE_START.test(sent))
         setting.push(sent);
-      else pose.push(sent);}});
+      else{
+        /* A posture sentence fused with setting ("Relaxed standing
+           posture, faint frost beneath his feet, understated futuristic
+           interior.") stays whole as Pose — clause surgery is where
+           heuristics start lying — and is flagged for review. Scoped to
+           posture starts so ordinary pose-on-rooftop sentences keep
+           their clean high confidence. */
+        if(MIGRATION_POSTURE_START.test(sent)&&
+           MIGRATION_SETTING_RE.test(sent)&&
+           flags.indexOf("setting fused into pose sentence")<0)
+          flags.push("setting fused into pose sentence");
+        pose.push(sent);}}});
   if(wearingAt===0)flags.push("no appearance before attire");
   if(!appearance.length&&wearingAt!==0)flags.push("no appearance found");
   if(!attire.length)flags.push("no attire found");
   if(!pose.length&&!setting.length)flags.push("no pose/setting found");
   if(sentences.length<3)flags.push("very short prompt");
+  /* Hat/helmet/hood inside Appearance: point, don't decide. The flag
+     caps confidence at medium via the flags check below; the sentence
+     itself is never moved. */
+  if(appearance.some(function(sent){
+       return MIGRATION_APPEARANCE_ATTIRE_NOUN_RE.test(sent);}))
+    flags.push("attire noun in Appearance \u2014 check Signature/Attire");
   var confidence=flags.length===0?"high":(attire.length&&appearance.length?"medium":"low");
   return {appearance:appearance.join(" "),attire:attire.join(" "),
     pose:pose.join(" "),setting:setting.join(" "),style:style.join(" "),

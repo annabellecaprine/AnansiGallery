@@ -102,7 +102,11 @@ without rerendering, and card bodies stay in the DOM, so unsaved
 edits in collapsed or filtered-out cards are still collected on
 gated save. Slice 2 adds prompt migration: a deterministic heuristic
 splitter (Appearance → "Wearing…" attire → pose/setting, style tail
-recognized; opening style prefixes and costume-noun attire handled)
+recognized; opening style prefixes — including a leading
+". portrait. comic book art" fragment, recorded as Style — and
+garment-sentence attire without a "Wearing…" marker handled, with
+posture sentences opening the scene and a hat/helmet/hood inside
+Appearance flagged for Signature/Attire review rather than moved)
 proposes a consensus Appearance, named outfits per category, and
 per-image pose/setting (placeholder prompts such as "GPT"/"Unknown"
 or very short stubs are ignored for consensus and proposals; a
@@ -144,4 +148,5 @@ node tests/prompt-builder-outfits.test.js # outfits list, legacy migration, edit
 node tests/wardrobe-scopes.test.js    # wardrobe scopes, seeding, applicability, resolution
 node tests/wardrobe-density.test.js   # collapsed outfit cards, wardrobe filter/layout
 node tests/prompt-builder-slice2.test.js # heuristic splitter, migration review queue
+node tests/prompt-splitter-shapes.test.js # splitter failure shapes: opening leak, garment/posture, attire-noun flag
 ```
