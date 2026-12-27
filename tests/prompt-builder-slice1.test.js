@@ -1,7 +1,9 @@
 "use strict";
-/* Prompt Builder slice 1 (spec v1.0, Bradley Dec 27, 2026): additive
-   schema (character.promptProfile, recipe.promptTemplate,
-   asset.promptParts, catalogue.promptPresets) + character fields UI.
+/* Prompt Builder slice 1 (spec v1.0, outfits v1.1, Bradley Dec 27,
+   2026): additive schema (character.promptProfile with outfits[],
+   recipe.promptTemplate, asset.promptParts, catalogue.promptPresets)
+   + character fields UI. Legacy attireByCategory/groomingByCategory
+   maps migrate into outfits (see prompt-builder-outfits.test.js).
    asset.prompt stays canonical; old catalogues load; malformed
    additive data dropped. Run: node tests/prompt-builder-slice1.test.js */
 const fs = require("fs");
@@ -145,9 +147,13 @@ async function test(name, fn) { await fn(); passed++; console.log("ok - " + name
     c.characters[0].promptProfile = {
       appearance: "Tall blonde woman, blue eyes", signature: "fishnet stockings",
       palette: "black and blue",
-      attireByCategory: { "cat-costume": "black leotard, blue jacket",
-                          "cat-dinner": "evening gown" },
-      groomingByCategory: { "cat-costume": "hair down, mask on" },
+      outfits: [
+        { id: "out-costume", name: "Black Canary classic",
+          description: "black leotard, blue jacket", categoryId: "cat-costume",
+          grooming: "hair down, mask on", tags: ["classic"], source: "manual",
+          default: true },
+        { id: "out-gown", name: "Gala gown", description: "evening gown",
+          categoryId: "cat-dinner", grooming: "", tags: [], source: "manual" }],
       source: "manual", confidence: "high" };
     c.recipes[0].promptTemplate = {
       opening: "American superhero comic illustration",
@@ -159,10 +165,13 @@ async function test(name, fn) { await fn(); passed++; console.log("ok - " + name
       assembledFrom: { characterId: "ch1", categoryId: "cat-costume", recipeId: "r1" } };
     AG.normalizeCatalogue(c);
     const rt = plain(c);
-    assert.strictEqual(rt.characters[0].promptProfile.attireByCategory["cat-dinner"],
+    assert.strictEqual(rt.characters[0].promptProfile.outfits[1].description,
       "evening gown");
-    assert.strictEqual(rt.characters[0].promptProfile.groomingByCategory["cat-costume"],
+    assert.strictEqual(rt.characters[0].promptProfile.outfits[0].grooming,
       "hair down, mask on");
+    assert.strictEqual(rt.characters[0].promptProfile.outfits[0].default, true);
+    assert.strictEqual(rt.characters[0].promptProfile.attireByCategory, undefined);
+    assert.strictEqual(rt.characters[0].promptProfile.groomingByCategory, undefined);
     assert.strictEqual(rt.recipes[0].promptTemplate.opening,
       "American superhero comic illustration");
     assert.deepStrictEqual(rt.recipes[0].promptTemplate.assemblyOrder,
@@ -188,34 +197,47 @@ async function test(name, fn) { await fn(); passed++; console.log("ok - " + name
     assert.deepStrictEqual(plain(c.promptPresets),
       { poses: [], settings: [], interactions: [] });
     assert.strictEqual(c.characters[0].promptProfile.appearance, "");
-    assert.deepStrictEqual(plain(c.characters[0].promptProfile.attireByCategory),
-      { "cat-dinner": "gown" });
+    // legacy attire map migrates: numeric entry dropped, gown outfit kept
+    assert.deepStrictEqual(plain(c.characters[0].promptProfile.outfits),
+      [{ id: "legacy-cat-dinner", name: "Dinner outfit", description: "gown",
+         categoryId: "cat-dinner", grooming: "", tags: [], source: "migrated" }]);
+    assert.strictEqual(c.characters[0].promptProfile.attireByCategory, undefined);
     assert.strictEqual(c.characters[0].promptProfile.source, undefined);
     assert.deepStrictEqual(plain(c.recipes[0].promptTemplate.assemblyOrder), ["pose"]);
     assert.strictEqual(c.assets[0].promptParts, undefined);
     // fully-empty profile/template normalize away
     const c2 = catalogue();
-    c2.characters[0].promptProfile = { appearance: "  ", attireByCategory: {} };
+    c2.characters[0].promptProfile = { appearance: "  ", outfits: [] };
     c2.recipes[0].promptTemplate = { opening: "", composition: "", avoid: "" };
     AG.normalizeCatalogue(c2);
     assert.strictEqual(c2.characters[0].promptProfile, undefined);
     assert.strictEqual(c2.recipes[0].promptTemplate, undefined);
   });
 
-  await test("fields UI: profile section, badges, per-category attire", () => {
+  await test("fields UI: profile section, badges, outfit editor", () => {
     state.cat = catalogue();
+    state.outfitFilter = "all";
     state.cat.characters[0].promptProfile = {
       appearance: "Tall blonde", signature: "", palette: "black/blue",
-      attireByCategory: { "cat-costume": "leotard" }, groomingByCategory: {} };
+      outfits: [{ id: "out-1", name: "Classic", description: "leotard",
+        categoryId: "cat-costume", grooming: "", tags: ["classic"],
+        source: "manual", default: true }] };
     const h = AG.promptProfileHtml(state.cat.characters[0]);
     assert(h.includes('id="pp-appearance"') && h.includes("Tall blonde"));
     assert(h.includes('id="pp-signature"') && h.includes('id="pp-palette"'));
-    assert(h.includes('id="pp-attire-cat-costume"') && h.includes("leotard"));
-    assert(h.includes('id="pp-attire-cat-dinner"'), "unassigned category still editable");
-    assert(h.includes('id="pp-grooming-cat-dinner"'));
+    assert(!h.includes("pp-attire-"), "per-category attire fields replaced by outfits");
+    assert(h.includes('data-outfit-card') && h.includes('data-outfit-id="out-1"'));
+    assert(h.includes('data-outfit-field="name"') && h.includes('value="Classic"'));
+    assert(h.includes('data-outfit-field="description"') && h.includes("leotard"));
+    assert(h.includes('data-outfit-field="categoryId"'));
+    assert(h.includes('data-outfit-field="grooming"'));
+    assert(h.includes('data-outfit-field="tags"') && h.includes('value="classic"'));
+    assert(h.includes("★ Default"), "default is icon+text, never color alone");
     assert(h.includes("✓ ● Filled") && h.includes("○ Empty"),
       "icon+text state, never color alone");
-    assert(h.includes("Attire filled: <strong>1/2 categories</strong>"));
+    assert(h.includes("Outfits: <strong>1</strong>"));
+    assert(h.includes('data-action="outfit-add"'), "add outfit button");
+    assert(h.includes('data-action="outfit-filter"'), "category filter chips");
     assert(h.includes('data-action="save-prompt-profile"'));
     state.characterId = "ch1"; state.categoryId = "cat-costume";
     const page = AG.characterHtml();
@@ -246,19 +268,26 @@ async function test(name, fn) { await fn(); passed++; console.log("ok - " + name
     await AG.loadCatalogueFromRoot();
     await AG.savePromptProfile("ch1", {
       appearance: "Tall blonde woman", signature: "fishnets", palette: "black/blue",
-      attireByCategory: { "cat-costume": "leotard", "cat-dinner": "  " },
-      groomingByCategory: { "cat-costume": "mask on" } });
+      outfits: [
+        { id: "out-1", name: "Classic", description: "leotard",
+          categoryId: "cat-costume", grooming: "mask on", tags: ["classic"],
+          source: "manual", default: true },
+        { id: "out-blank", name: "  ", description: "  ", categoryId: null,
+          grooming: "", tags: [], source: "manual" }] });
     let manifest = JSON.parse(await readPath(root, ".anansigallery/catalogue.json"));
     assert.strictEqual(manifest.characters[0].promptProfile.appearance,
       "Tall blonde woman");
     assert.strictEqual(manifest.characters[0].promptProfile.source, "manual");
-    assert.deepStrictEqual(manifest.characters[0].promptProfile.attireByCategory,
-      { "cat-costume": "leotard" }, "blank attire entry omitted");
+    assert.deepStrictEqual(manifest.characters[0].promptProfile.outfits,
+      [{ id: "out-1", name: "Classic", description: "leotard",
+         categoryId: "cat-costume", grooming: "mask on", tags: ["classic"],
+         source: "manual", default: true }],
+      "blank outfit omitted, named outfit persisted");
     assert.strictEqual(manifest.assets[0].prompt, "CONFIRMED PROMPT");
     assert.deepStrictEqual(manifest.promptPresets,
       { poses: [], settings: [], interactions: [] });
     await AG.savePromptProfile("ch1", { appearance: "", signature: "", palette: "",
-      attireByCategory: {}, groomingByCategory: {} });
+      outfits: [] });
     manifest = JSON.parse(await readPath(root, ".anansigallery/catalogue.json"));
     assert.strictEqual(manifest.characters[0].promptProfile, undefined,
       "all-empty profile removed, not stored as husk");

@@ -151,6 +151,18 @@ main{padding:20px 22px 64px;min-width:0}
 .dup-members{display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:10px;margin-top:10px}
 .dup-member{border:1px solid var(--line);border-radius:10px;padding:10px 12px;background:var(--panel2,var(--panel))}
 .badge.fav{border-color:var(--gold);color:var(--gold)}
+/* Prompt Builder outfits (spec v1.1): filter chips + outfit cards.
+   Active/default state is icon + text + border/underline, never color alone. */
+.outfit-filters{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:10px 0 14px}
+.outfit-filter{background:transparent;border:1.5px solid var(--line2);color:var(--muted);
+  border-radius:999px;min-height:36px;padding:4px 13px;font-size:.88rem}
+.outfit-filter.active{border-color:var(--gold);color:var(--ink);font-weight:700;
+  box-shadow:inset 0 -3px 0 var(--gold)}
+.outfit-card{border:1.5px solid var(--line2);border-radius:12px;padding:14px 16px;
+  margin:0 0 14px;background:var(--panel2)}
+.outfit-card h3{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+.outfit-card .field{margin-bottom:10px}
+.outfit-card textarea{min-height:64px}
 .empty-state{background:var(--panel);border:1px dashed var(--line2);border-radius:14px;padding:28px;text-align:center;color:var(--muted)}
 .empty-state p{margin:0 0 14px}
 
@@ -697,6 +709,7 @@ var state={
   coverage:{universe:"all",priority:"all",issuesOnly:false,sort:"missing"},
   importPanel:{recipeId:"",prompt:"",hostedUrl:"",rename:true},
   assetId:null, relinkAssetId:null, assetDraft:null,
+  outfitFilter:"all", /* prompt-profile outfit list view filter: all|none|<categoryId> */
   inbox:{selected:{},lastClickedId:null,sort:"date",mode:"grid",seqIndex:0,
     assign:{destType:"character",characterId:"",categoryId:"",recipeId:null,prompt:"",search:"",
       ensembleId:"",projectId:"",ensSearch:"",projSearch:""},
@@ -775,8 +788,8 @@ function newCatalogue(){var t=nowIso();return {schemaVersion:1,revision:0,create
   ensembles:[],projects:[],ensembleMembers:[],projectMembers:[],recentEnsembleIds:[],recentProjectIds:[],
   trashedAssets:[],nearDupIgnore:[],dupNameIgnore:[],deletedRecords:[],deletedProjects:[],lastUndo:null,
   promptPresets:{poses:[],settings:[],interactions:[]}};}
-/* ===== Prompt Builder slice 1: additive prompt-component schema =====
-   (spec v1.0, Bradley Dec 27, 2026) asset.prompt stays the canonical
+/* ===== Prompt Builder: additive prompt-component schema =====
+   (spec v1.0/v1.1 outfits, Bradley Dec 27, 2026) asset.prompt stays the canonical
    assembled string; these fields are components/provenance only.
    Malformed additive data is dropped on load, never bricks a catalogue:
    character.promptProfile, recipe.promptTemplate, asset.promptParts,
@@ -788,17 +801,77 @@ function promptStrMap(v){
   Object.keys(v).forEach(function(k){
     if(typeof v[k]==="string"&&v[k].trim())out[k]=v[k];});
   return out;}
-function normalizePromptProfile(p){
+/* Prompt Builder outfits (spec v1.1, Bradley Dec 27, 2026): a character
+   has any number of named, described, selectable outfits (Robin classic /
+   modern, Nightwing blue / red, seasonal casuals...). categoryId is only
+   a tag for filtering; it does not limit how many outfits a category may
+   hold. Legacy slice-1 attireByCategory/groomingByCategory maps migrate
+   into outfits on load and are dropped from the normalized profile. */
+function normalizeOutfitTags(v){
+  var list=Array.isArray(v)?v:(typeof v==="string"?v.split(","):[]);
+  var out=[];
+  list.forEach(function(t){
+    if(typeof t!=="string")return;
+    var tag=t.trim();
+    if(tag&&out.indexOf(tag)<0)out.push(tag);});
+  return out;}
+function normalizePromptOutfits(v){
+  if(!Array.isArray(v))return [];
+  var seen={},seenDefault=false,out=[];
+  v.forEach(function(o){
+    if(!o||typeof o!=="object"||Array.isArray(o))return;
+    if(typeof o.id!=="string"||!o.id.trim()||seen[o.id])return;
+    var name=promptStr(o.name),description=promptStr(o.description);
+    if(!name.trim()&&!description.trim())return;
+    seen[o.id]=true;
+    var outfit={id:o.id,name:name,description:description,
+      categoryId:(typeof o.categoryId==="string"&&o.categoryId.trim())
+        ?o.categoryId.trim():null,
+      grooming:promptStr(o.grooming),tags:normalizeOutfitTags(o.tags),
+      source:["manual","migrated","llm"].indexOf(o.source)>=0?o.source:"manual"};
+    /* At most one default: the first default outfit wins. */
+    if(o.default===true&&!seenDefault){outfit.default=true;seenDefault=true;}
+    out.push(outfit);});
+  return out;}
+function legacyOutfits(attireByCategory,groomingByCategory,categoryDefs,existingIds){
+  var attire=promptStrMap(attireByCategory),grooming=promptStrMap(groomingByCategory);
+  var defs=Array.isArray(categoryDefs)?categoryDefs.filter(function(c){
+    return c&&typeof c.id==="string"&&c.id;}):[];
+  var labelById={};
+  defs.forEach(function(c){labelById[c.id]=promptStr(c.label);});
+  /* Deterministic order: categoryDefs order first (by sortOrder), then
+     unknown category ids in attire-then-grooming key order. */
+  var orderedIds=defs.slice().sort(function(x,y){
+      return (x.sortOrder||0)-(y.sortOrder||0);})
+    .map(function(c){return c.id;});
+  Object.keys(attire).concat(Object.keys(grooming)).forEach(function(id){
+    if(orderedIds.indexOf(id)<0)orderedIds.push(id);});
+  var out=[];
+  orderedIds.forEach(function(categoryId){
+    if(!attire[categoryId]&&!grooming[categoryId])return;
+    var id="legacy-"+categoryId;
+    if(existingIds&&existingIds[id])return;
+    out.push({id:id,
+      name:(labelById[categoryId]||categoryId)+" outfit",
+      description:attire[categoryId]||"",categoryId:categoryId,
+      grooming:grooming[categoryId]||"",tags:[],source:"migrated"});});
+  return out;}
+function normalizePromptProfile(p,categoryDefs){
   if(!p||typeof p!=="object"||Array.isArray(p))return null;
+  var outfits=normalizePromptOutfits(p.outfits);
+  var existingIds={};
+  outfits.forEach(function(o){existingIds[o.id]=true;});
+  /* Legacy maps merge in as outfits whose deterministic id is absent, so
+     a mixed old/new profile keeps both and re-normalizing is a fixed
+     point (the maps themselves never survive normalization). */
+  outfits=outfits.concat(legacyOutfits(p.attireByCategory,
+    p.groomingByCategory,categoryDefs,existingIds));
   var out={appearance:promptStr(p.appearance),signature:promptStr(p.signature),
-    palette:promptStr(p.palette),
-    attireByCategory:promptStrMap(p.attireByCategory),
-    groomingByCategory:promptStrMap(p.groomingByCategory)};
+    palette:promptStr(p.palette),outfits:outfits};
   if(["manual","migrated","llm"].indexOf(p.source)>=0)out.source=p.source;
   if(["high","low"].indexOf(p.confidence)>=0)out.confidence=p.confidence;
   var empty=!out.appearance.trim()&&!out.signature.trim()&&!out.palette.trim()&&
-    !Object.keys(out.attireByCategory).length&&
-    !Object.keys(out.groomingByCategory).length;
+    !out.outfits.length;
   return empty?null:out;}
 var PROMPT_ASSEMBLY_FIELDS=["opening","appearance","signature","palette",
   "attire","grooming","pose","setting","text","interaction","composition","avoid"];
@@ -856,9 +929,9 @@ function normalizePromptPresets(p){
     settings:normalizePromptPresetList(p.settings),
     interactions:normalizePromptPresetList(p.interactions)};}
 function promptProfileOf(ch){
-  return (ch&&normalizePromptProfile(ch.promptProfile))||
-    {appearance:"",signature:"",palette:"",attireByCategory:{},
-     groomingByCategory:{}};}
+  var defs=(typeof state!=="undefined"&&state.cat&&state.cat.categoryDefs)||null;
+  return (ch&&normalizePromptProfile(ch.promptProfile,defs))||
+    {appearance:"",signature:"",palette:"",outfits:[]};}
 /* validateCatalogue lives in the SAFETY-PURE section above. */
 /* Backward-compatible/* Backward-compatible defaults, applied on every load/restore. */
 function normalizeCatalogue(c){
@@ -874,7 +947,7 @@ function normalizeCatalogue(c){
      malformed values dropped, valid values preserved verbatim. */
   c.promptPresets=normalizePromptPresets(c.promptPresets);
   c.characters.forEach(function(ch){
-    var prof=normalizePromptProfile(ch.promptProfile);
+    var prof=normalizePromptProfile(ch.promptProfile,c.categoryDefs||[]);
     if(prof)ch.promptProfile=prof;else delete ch.promptProfile;});
   c.recipes.forEach(function(r){
     var tpl=normalizePromptTemplate(r.promptTemplate);
@@ -2369,26 +2442,112 @@ function clearDeletedRecords(){
   return mutate(function(){cat().deletedRecords=[];clearLastUndoIf("delete-record",null);});}
 function clearDeletedProjects(){
   return mutate(function(){cat().deletedProjects=[];clearLastUndoIf("delete-projects",null);});}
-/* Prompt Builder slice 1 fields UI: identity components on the
-   character (Appearance/Signature/Palette + Attire/Grooming per
-   category). Text + icon state, never color alone. Saving goes
-   through gated mutate; asset.prompt strings are untouched. */
+/* Prompt Builder fields UI: identity components on the character
+   (Appearance/Signature/Palette + named outfit list, spec v1.1).
+   Text + icon state, never color alone. Saving goes through gated
+   mutate; asset.prompt strings are untouched. */
 function promptFieldBadge(val){
   return String(val||"").trim()
     ?'<span class="badge prompt-done">✓ ● Filled</span>'
     :'<span class="badge">○ Empty</span>';}
+function outfitMatchesFilter(outfit,filter){
+  if(!filter||filter==="all")return true;
+  if(filter==="none")return !outfit.categoryId;
+  return outfit.categoryId===filter;}
+function effectiveOutfitFilter(cats,outfits){
+  var f=state.outfitFilter||"all";
+  if(f==="all")return f;
+  if(f!=="none"&&!cats.some(function(c){return c.id===f;}))return "all";
+  /* A filter left over from another character (or emptied by edits)
+     falls back to All instead of hiding every outfit. */
+  if(outfits&&!outfits.some(function(o){return outfitMatchesFilter(o,f);}))
+    return "all";
+  return f;}
+function outfitFilterChipHtml(filter,label,count,active){
+  return '<button type="button" class="outfit-filter'+(active?" active":"")+
+    '" data-action="outfit-filter" data-id="'+esc(filter)+
+    '" data-filter-label="'+esc(label)+'" aria-pressed="'+!!active+'">'+
+    (active?"✓ ":"")+esc(label)+' ('+count+')</button>';}
+function outfitCardHtml(ch,outfit,cats,filter,visibleIndex,visibleCount){
+  var catLabel=null;
+  cats.forEach(function(c){if(c.id===outfit.categoryId)catLabel=c.label;});
+  var hidden=!outfitMatchesFilter(outfit,filter);
+  var title=outfit.name.trim()||"Untitled outfit";
+  var h='<div class="outfit-card" data-outfit-card data-outfit-id="'+esc(outfit.id)+
+    '" data-category-id="'+esc(outfit.categoryId||"")+
+    '" data-outfit-source="'+esc(outfit.source||"manual")+'"'+
+    (hidden?' style="display:none" hidden':"")+'>'+
+    '<h3><span>'+(outfit.default?"★ ":"👕 ")+esc(title)+'</span>'+
+    (outfit.default?'<span class="badge prompt-done">★ Default outfit</span>':"")+
+    '<span class="badge">'+(catLabel?"🏷 "+esc(catLabel):"○ No category")+'</span>'+
+    (outfit.source==="migrated"?'<span class="badge">↪ Migrated</span>':
+     outfit.source==="llm"?'<span class="badge">✦ LLM</span>':"")+
+    promptFieldBadge(outfit.description)+'</h3>'+
+    '<div class="grid2"><div class="field"><label for="pp-outfit-'+esc(outfit.id)+
+    '-name">Outfit name</label><input id="pp-outfit-'+esc(outfit.id)+
+    '-name" data-outfit-field="name" value="'+esc(outfit.name)+
+    '" placeholder="Robin (classic), Nightwing (red), Winter casual…"></div>'+
+    '<div class="field"><label for="pp-outfit-'+esc(outfit.id)+
+    '-category">Category tag <span class="faint">(filter only — any number of outfits per category)</span></label>'+
+    '<select id="pp-outfit-'+esc(outfit.id)+'-category" data-outfit-field="categoryId">'+
+    '<option value=""'+(!outfit.categoryId?" selected":"")+'>○ No category</option>';
+  cats.forEach(function(c){
+    h+='<option value="'+esc(c.id)+'"'+(c.id===outfit.categoryId?" selected":"")+'>'+
+      esc(c.label)+'</option>';});
+  if(outfit.categoryId&&!catLabel)
+    h+='<option value="'+esc(outfit.categoryId)+'" selected>⚠ Unknown category ('+
+      esc(outfit.categoryId)+')</option>';
+  h+='</select></div></div>'+
+    '<div class="field"><label for="pp-outfit-'+esc(outfit.id)+
+    '-description">Outfit description <span class="faint">(clothing, costume, accessories, equipment)</span></label>'+
+    '<textarea id="pp-outfit-'+esc(outfit.id)+'-description" data-outfit-field="description" rows="3" '+
+    'placeholder="What they wear in this outfit…">'+esc(outfit.description)+'</textarea></div>'+
+    '<div class="grid2"><div class="field"><label for="pp-outfit-'+esc(outfit.id)+
+    '-grooming">Grooming for this outfit '+promptFieldBadge(outfit.grooming)+
+    ' <span class="faint">(hair up/down, mask on/off)</span></label>'+
+    '<textarea id="pp-outfit-'+esc(outfit.id)+'-grooming" data-outfit-field="grooming" rows="2" '+
+    'placeholder="Presentation with this outfit…">'+esc(outfit.grooming)+'</textarea></div>'+
+    '<div class="field"><label for="pp-outfit-'+esc(outfit.id)+
+    '-tags">Tags <span class="faint">(comma-separated)</span></label>'+
+    '<input id="pp-outfit-'+esc(outfit.id)+'-tags" data-outfit-field="tags" value="'+
+    esc((outfit.tags||[]).join(", "))+'" placeholder="classic, winter, formal…"></div></div>'+
+    '<div class="btn-row">'+
+    '<button type="button" class="secondary small" data-action="outfit-default" data-id="'+
+    esc(ch.id)+'" data-outfit-id="'+esc(outfit.id)+'" data-outfit-default="'+
+    (outfit.default?"true":"false")+'" aria-pressed="'+!!outfit.default+
+    '" title="Make this the default outfit (only one); click again to clear">'+
+    (outfit.default?"★ Default":"☆ Default")+'</button>'+
+    '<button type="button" class="ghost small" data-action="outfit-move-up" data-id="'+
+    esc(ch.id)+'" data-outfit-id="'+esc(outfit.id)+'"'+
+    (visibleIndex<=0?" disabled":"")+' aria-label="Move outfit '+esc(title)+' up">↑ Move up</button>'+
+    '<button type="button" class="ghost small" data-action="outfit-move-down" data-id="'+
+    esc(ch.id)+'" data-outfit-id="'+esc(outfit.id)+'"'+
+    (visibleIndex<0||visibleIndex>=visibleCount-1?" disabled":"")+
+    ' aria-label="Move outfit '+esc(title)+' down">↓ Move down</button>'+
+    '<button type="button" class="danger small" data-action="outfit-delete" data-id="'+
+    esc(ch.id)+'" data-outfit-id="'+esc(outfit.id)+'">🗑 Delete outfit…</button>'+
+    '</div></div>';
+  return h;}
 function promptProfileHtml(ch){
   var prof=promptProfileOf(ch);
   var cats=cat().categoryDefs.slice()
     .sort(function(x,y){return (x.sortOrder||0)-(y.sortOrder||0);});
-  var attireFilled=cats.filter(function(c){
-    return String(prof.attireByCategory[c.id]||"").trim();}).length;
+  var filter=effectiveOutfitFilter(cats,prof.outfits);
+  var counts={all:prof.outfits.length,none:0};
+  cats.forEach(function(c){counts[c.id]=0;});
+  prof.outfits.forEach(function(o){
+    if(o.categoryId&&counts[o.categoryId]!=null)counts[o.categoryId]++;
+    else if(!o.categoryId)counts.none++;});
+  var defaultOutfit=prof.outfits.filter(function(o){return o.default;})[0]||null;
   var h='<section class="panel" id="prompt-profile"><h2>✎ Prompt profile — reusable components</h2>'+
     '<p class="muted small-text" style="margin-top:0">Identity pieces the Prompt Builder '+
-    'will assemble (slice 3). <strong>Appearance</strong> stays stable across every image; '+
-    '<strong>Attire</strong> and <strong>Grooming</strong> are stored per category, so a '+
-    'Dinner look never rewrites the Costume. Existing image prompts are not changed. '+
-    'Attire filled: <strong>'+attireFilled+'/'+cats.length+' categories</strong>.</p>'+
+    'will assemble. <strong>Appearance</strong> stays stable across every image; '+
+    '<strong>outfits</strong> are named, selectable looks — add as many as the character '+
+    'needs (classic/modern variants, seasonal casuals). A category is only a tag for '+
+    'filtering outfits. Existing image prompts are not changed. '+
+    'Outfits: <strong>'+prof.outfits.length+'</strong>'+
+    (defaultOutfit?' · ★ Default: <strong>'+esc(defaultOutfit.name.trim()||"Untitled outfit")+
+      '</strong>':"")+'.</p>'+
     '<div class="field"><label for="pp-appearance">Appearance '+promptFieldBadge(prof.appearance)+
     ' <span class="faint">(age, build, face, hair, eyes, distinguishing anatomy)</span></label>'+
     '<textarea id="pp-appearance" rows="3" placeholder="Stable physical identity…">'+
@@ -2402,32 +2561,94 @@ function promptProfileHtml(ch){
     ' <span class="faint">(color anchors)</span></label>'+
     '<textarea id="pp-palette" rows="2" placeholder="Colors that keep variants recognizably them…">'+
     esc(prof.palette)+'</textarea></div></div>';
+  h+='<h3 style="margin:18px 0 4px">👕 Outfits ('+prof.outfits.length+')</h3>'+
+    '<div class="btn-row"><button type="button" class="secondary small" data-action="outfit-add" data-id="'+
+    esc(ch.id)+'">+ Add outfit</button>'+
+    '<span class="muted small-text">Adding, deleting, reordering, or setting the default '+
+    'saves the whole prompt profile, including edits above.</span></div>'+
+    '<div class="outfit-filters" role="group" aria-label="Filter outfits by category tag">'+
+    '<strong class="small-text">Show:</strong>'+
+    outfitFilterChipHtml("all","All outfits",counts.all,filter==="all");
   cats.forEach(function(c){
-    h+='<h3 style="margin:16px 0 8px">'+esc(c.label)+' attire '+
-      promptFieldBadge(prof.attireByCategory[c.id])+'</h3>'+
-      '<div class="grid2"><div class="field"><label for="pp-attire-'+esc(c.id)+'">Attire — '+
-      esc(c.label)+' <span class="faint">(clothing, costume, accessories, equipment)</span></label>'+
-      '<textarea id="pp-attire-'+esc(c.id)+'" rows="2" placeholder="What they wear for '+
-      esc(c.label)+'…">'+esc(prof.attireByCategory[c.id]||"")+'</textarea></div>'+
-      '<div class="field"><label for="pp-grooming-'+esc(c.id)+'">Grooming variant — '+
-      esc(c.label)+' '+promptFieldBadge(prof.groomingByCategory[c.id])+
-      ' <span class="faint">(hair up/down, mask on/off)</span></label>'+
-      '<textarea id="pp-grooming-'+esc(c.id)+'" rows="2" placeholder="Presentation for '+
-      esc(c.label)+'…">'+esc(prof.groomingByCategory[c.id]||"")+'</textarea></div></div>';});
+    if(counts[c.id])h+=outfitFilterChipHtml(c.id,c.label,counts[c.id],filter===c.id);});
+  if(counts.none)h+=outfitFilterChipHtml("none","○ No category",counts.none,filter==="none");
+  h+='</div>';
+  if(!prof.outfits.length)
+    h+='<p class="muted small-text" id="pp-outfits-empty">○ No outfits yet — '+
+      '<strong>+ Add outfit</strong> creates the first named look.</p>';
+  var visible=prof.outfits.filter(function(o){return outfitMatchesFilter(o,filter);});
+  if(prof.outfits.length&&!visible.length)
+    h+='<p class="muted small-text" id="pp-outfits-filter-empty">○ No outfits match this '+
+      'category filter — hidden outfits are still saved with the profile.</p>';
+  else
+    h+='<p class="muted small-text" id="pp-outfits-filter-empty" style="display:none" hidden>'+
+      '○ No outfits match this category filter — hidden outfits are still saved with the profile.</p>';
+  /* Hidden (filtered-out) cards stay in the DOM so saving collects them too. */
+  prof.outfits.forEach(function(o){
+    var vi=visible.indexOf(o);
+    h+=outfitCardHtml(ch,o,cats,filter,vi,visible.length);});
   h+='<div class="btn-row"><button type="button" data-action="save-prompt-profile" data-id="'+
     esc(ch.id)+'">Save prompt profile</button>'+
     '<span class="muted small-text" id="pp-feedback" role="status"></span></div></section>';
   return h;}
+/* Collect identity + every outfit card (including filter-hidden ones)
+   from the DOM. root is injectable for tests; defaults to document. */
+function collectPromptProfileValues(root){
+  root=root||document;
+  function val(id){var el=root.getElementById?root.getElementById(id):null;
+    return el?el.value:"";}
+  var outfits=[];
+  var cards=root.querySelectorAll?root.querySelectorAll("[data-outfit-card]"):[];
+  Array.prototype.forEach.call(cards,function(card){
+    function field(name){
+      var el=card.querySelector?card.querySelector('[data-outfit-field="'+name+'"]'):null;
+      return el?el.value:"";}
+    var defBtn=card.querySelector?card.querySelector("[data-outfit-default]"):null;
+    var outfit={id:card.getAttribute("data-outfit-id"),
+      name:field("name"),description:field("description"),
+      categoryId:field("categoryId")||null,grooming:field("grooming"),
+      tags:normalizeOutfitTags(field("tags")),
+      source:card.getAttribute("data-outfit-source")||"manual"};
+    if(defBtn&&defBtn.getAttribute("data-outfit-default")==="true")
+      outfit.default=true;
+    /* A card with grooming/tags/category but no name or description yet
+       would be dropped by normalize; name it so no typed work is lost. */
+    if(!outfit.name.trim()&&!outfit.description.trim()&&
+       (outfit.grooming.trim()||outfit.tags.length||outfit.categoryId||outfit.default))
+      outfit.name="Untitled outfit";
+    outfits.push(outfit);});
+  return {appearance:val("pp-appearance"),signature:val("pp-signature"),
+    palette:val("pp-palette"),outfits:outfits};}
 function savePromptProfile(charId,values){
   return mutate(function(){
     var ch=characterById(charId);
     if(!ch)throw new Error("Character no longer exists.");
     var prof=normalizePromptProfile({
       appearance:values.appearance,signature:values.signature,
-      palette:values.palette,attireByCategory:values.attireByCategory,
-      groomingByCategory:values.groomingByCategory,source:"manual"});
+      palette:values.palette,outfits:values.outfits,
+      attireByCategory:values.attireByCategory,
+      groomingByCategory:values.groomingByCategory,source:"manual"},
+      cat().categoryDefs);
     if(prof)ch.promptProfile=prof;else delete ch.promptProfile;
   });}
+/* After a gated outfit save + rerender: feedback, scroll, restore focus. */
+function showPromptProfileSaved(message,outfitId,focusAction){
+  var f=document.getElementById("pp-feedback");
+  if(f)f.textContent=message;
+  var card=null;
+  if(outfitId&&document.querySelectorAll)
+    Array.prototype.forEach.call(document.querySelectorAll("[data-outfit-card]"),
+      function(c){if(c.getAttribute("data-outfit-id")===outfitId)card=c;});
+  var target=card||document.getElementById("prompt-profile");
+  if(target&&target.scrollIntoView)target.scrollIntoView({block:"start"});
+  if(card&&focusAction&&card.querySelector){
+    var btn=card.querySelector('[data-action="'+focusAction+'"]')||
+      card.querySelector('[data-outfit-field="name"]');
+    if(btn&&btn.focus){btn.focus({preventScroll:true});
+      if(focusAction==="outfit-add"&&btn.select)btn.select();}}}
+function saveOutfitChange(charId,values,message,outfitId,focusAction){
+  return savePromptProfile(charId,values).then(function(){
+    showPromptProfileSaved(message,outfitId,focusAction);});}
 function characterHtml(){
   var ch=characterById(state.characterId);
   var cats=assignedCategories(ch.id);
@@ -8796,6 +9017,27 @@ function createCharacterFromDialog(again){
     else{closeModal();state.characterId=ch.id;state.categoryId=null;state.view="character";renderAll();}
   });
 }
+/* Reorder swaps with the nearest outfit visible under the active
+   filter, so a filtered move never appears to do nothing. */
+function moveOutfit(el,dir){
+  var ch=characterById(el.getAttribute("data-id"));if(!ch)return;
+  var outfitId=el.getAttribute("data-outfit-id");
+  var values=collectPromptProfileValues();
+  var cats=cat().categoryDefs.slice()
+    .sort(function(x,y){return (x.sortOrder||0)-(y.sortOrder||0);});
+  var filter=effectiveOutfitFilter(cats,values.outfits);
+  var idx=-1;
+  values.outfits.forEach(function(o,i){if(o.id===outfitId)idx=i;});
+  if(idx<0)return;
+  var swap=-1;
+  for(var i=idx+dir;i>=0&&i<values.outfits.length;i+=dir){
+    if(outfitMatchesFilter(values.outfits[i],filter)){swap=i;break;}}
+  if(swap<0)return;
+  var tmp=values.outfits[idx];
+  values.outfits[idx]=values.outfits[swap];
+  values.outfits[swap]=tmp;
+  saveOutfitChange(ch.id,values,"✓ Outfit moved — prompt profile saved.",
+    outfitId,dir<0?"outfit-move-up":"outfit-move-down");}
 var actions={
   "pick-root":function(){pickRoot();},
   "reconnect":function(){reconnect();},
@@ -9418,19 +9660,88 @@ var actions={
       if(t2)t2.scrollIntoView({block:"center"});});},
   "save-prompt-profile":function(el){
     var ch=characterById(el.getAttribute("data-id"));if(!ch)return;
-    var values={appearance:$("pp-appearance").value,
-      signature:$("pp-signature").value,palette:$("pp-palette").value,
-      attireByCategory:{},groomingByCategory:{}};
-    cat().categoryDefs.forEach(function(c){
-      var a=document.getElementById("pp-attire-"+c.id);
-      var g=document.getElementById("pp-grooming-"+c.id);
-      if(a)values.attireByCategory[c.id]=a.value;
-      if(g)values.groomingByCategory[c.id]=g.value;});
-    savePromptProfile(ch.id,values).then(function(){
-      var f=document.getElementById("pp-feedback");
-      if(f)f.textContent="✓ Prompt profile saved.";
-      var t=document.getElementById("prompt-profile");
-      if(t)t.scrollIntoView({block:"start"});});},
+    saveOutfitChange(ch.id,collectPromptProfileValues(),
+      "✓ Prompt profile saved.",null,null);},
+  /* Outfit structural ops collect the whole profile from the DOM first
+     (identity + filter-hidden cards included), then save through gated
+     mutate — unsaved identity edits are preserved, not lost. */
+  "outfit-add":function(el){
+    var ch=characterById(el.getAttribute("data-id"));if(!ch)return;
+    var values=collectPromptProfileValues();
+    var cats=cat().categoryDefs.slice()
+      .sort(function(x,y){return (x.sortOrder||0)-(y.sortOrder||0);});
+    var filter=effectiveOutfitFilter(cats,values.outfits);
+    var names={};
+    values.outfits.forEach(function(o){names[o.name.trim().toLowerCase()]=true;});
+    var name="New outfit",n=2;
+    while(names[name.toLowerCase()])name="New outfit "+(n++);
+    /* A blank outfit would be dropped by normalize, so the new card is
+       saved as "New outfit" with blank description, ready to rename. */
+    var outfit={id:uid(),name:name,description:"",
+      categoryId:(filter!=="all"&&filter!=="none")?filter:null,
+      grooming:"",tags:[],source:"manual"};
+    values.outfits.push(outfit);
+    saveOutfitChange(ch.id,values,
+      "✓ Outfit added — prompt profile saved. Rename it and describe the look.",
+      outfit.id,"outfit-add");},
+  "outfit-delete":function(el){
+    var ch=characterById(el.getAttribute("data-id"));if(!ch)return;
+    var outfitId=el.getAttribute("data-outfit-id");
+    var values=collectPromptProfileValues();
+    var outfit=values.outfits.filter(function(o){return o.id===outfitId;})[0];
+    if(!outfit)return;
+    var label=outfit.name.trim()||"Untitled outfit";
+    confirmDialog("Delete outfit?",
+      "<p>Delete the outfit <strong>“"+esc(label)+"”</strong> from "+
+      esc(ch.name)+"’s prompt profile?</p>"+
+      "<p>Its description, grooming, and tags go with it. Image files and "+
+      "existing image prompts are not changed. The rest of the prompt "+
+      "profile, including unsaved edits, is saved.</p>",
+      "Delete outfit",true).then(function(ok){
+      if(!ok)return;
+      values.outfits=values.outfits.filter(function(o){return o.id!==outfitId;});
+      saveOutfitChange(ch.id,values,
+        "✓ Outfit “"+label+"” deleted — prompt profile saved.",null,null);});},
+  "outfit-default":function(el){
+    var ch=characterById(el.getAttribute("data-id"));if(!ch)return;
+    var outfitId=el.getAttribute("data-outfit-id");
+    var values=collectPromptProfileValues();
+    var wasDefault=values.outfits.some(function(o){
+      return o.id===outfitId&&o.default;});
+    values.outfits.forEach(function(o){
+      if(o.id===outfitId&&!wasDefault)o.default=true;else delete o.default;});
+    saveOutfitChange(ch.id,values,wasDefault
+      ?"✓ Default outfit cleared — prompt profile saved."
+      :"✓ Default outfit set — prompt profile saved.",outfitId,"outfit-default");},
+  "outfit-move-up":function(el){moveOutfit(el,-1);},
+  "outfit-move-down":function(el){moveOutfit(el,1);},
+  /* Filter is view state only: toggle card visibility in place so
+     unsaved identity/outfit edits are never rerendered away. Hidden
+     cards stay in the DOM and are still collected on save. */
+  "outfit-filter":function(el){
+    state.outfitFilter=el.getAttribute("data-id")||"all";
+    var anyVisible=false;
+    Array.prototype.forEach.call(document.querySelectorAll("[data-outfit-card]"),
+      function(card){
+        var show=outfitMatchesFilter(
+          {categoryId:card.getAttribute("data-category-id")||null},
+          state.outfitFilter);
+        card.style.display=show?"":"none";
+        if(show){card.removeAttribute("hidden");anyVisible=true;}
+        else card.setAttribute("hidden","");
+      });
+    Array.prototype.forEach.call(document.querySelectorAll('[data-action="outfit-filter"]'),
+      function(chip){
+        var active=chip.getAttribute("data-id")===state.outfitFilter;
+        chip.classList.toggle("active",active);
+        chip.setAttribute("aria-pressed",String(active));
+        var label=chip.getAttribute("data-filter-label")||"";
+        var m=/\((\d+)\)\s*$/.exec(chip.textContent||"");
+        chip.textContent=(active?"✓ ":"")+label+(m?" ("+m[1]+")":"");});
+    var empty=document.getElementById("pp-outfits-filter-empty");
+    if(empty){empty.style.display=anyVisible?"none":"";
+      if(anyVisible)empty.setAttribute("hidden","");
+      else empty.removeAttribute("hidden");}},
   "clear-deleted-records":function(){
     var n=(cat().deletedRecords||[]).length;if(!n)return;
     confirmDialog("Clear deleted-record restore entries?",
@@ -10545,6 +10856,11 @@ window.AnansiGallery={state:state,renderAll:renderAll,newCatalogue:newCatalogue,
   normalizePromptPresets:normalizePromptPresets,
   promptProfileOf:promptProfileOf,promptProfileHtml:promptProfileHtml,
   savePromptProfile:savePromptProfile,
+  normalizePromptOutfits:normalizePromptOutfits,
+  normalizeOutfitTags:normalizeOutfitTags,legacyOutfits:legacyOutfits,
+  outfitMatchesFilter:outfitMatchesFilter,
+  collectPromptProfileValues:collectPromptProfileValues,
+  outfitCardHtml:outfitCardHtml,moveOutfit:moveOutfit,
   promptStatusFor:promptStatusFor,promptProgress:promptProgress,promptLightHtml:promptLightHtml,
   scanNearDuplicates:scanNearDuplicates,integrityCheck:integrityCheck,
   integrityFix:integrityFix,catalogueSummary:catalogueSummary,

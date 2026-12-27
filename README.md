@@ -62,15 +62,24 @@ trash-file are labeled with their consequences; Maintenance counts all
 trash/deleted accumulation in one place and can clear restore records without
 touching files. Prompt Builder slice 1 (spec v1.0) adds the additive
 prompt-component schema — `character.promptProfile` (Appearance /
-Signature / Palette + Attire and Grooming per category),
-`recipe.promptTemplate` (Opening / Composition & Style / Avoid),
-`asset.promptParts` provenance, and global universe-taggable
-`catalogue.promptPresets` — with a Prompt profile editor high on the
-character page (✓ Filled / ○ Empty badges, attire x/y categories) and
-template fields in the recipe dialog. `asset.prompt` remains the
-canonical assembled string; old catalogues load unchanged and malformed
-additive data is dropped on load. Migration (slice 2) and the builder
-view (slice 3) are not built yet.
+Signature / Palette), `recipe.promptTemplate` (Opening / Composition &
+Style / Avoid), `asset.promptParts` provenance, and global
+universe-taggable `catalogue.promptPresets` — with a Prompt profile
+editor high on the character page (✓ Filled / ○ Empty badges) and
+template fields in the recipe dialog. Spec v1.1 replaces per-category
+attire/grooming with `promptProfile.outfits[]`: any number of named,
+described, selectable outfits per character (classic/modern variants,
+seasonal casuals), each with its own grooming, tags, an optional
+category tag used only for filtering, and at most one ★ Default. The
+outfit list editor supports add/delete (confirmed), reorder, default
+toggle, and category filter chips with counts; structural edits save
+the whole profile through the gated mutate path, preserving unsaved
+identity edits. Legacy `attireByCategory`/`groomingByCategory` maps
+migrate into outfits on load (`legacy-<categoryId>`, named
+"<Category> outfit", source `migrated`) and are dropped. `asset.prompt`
+remains the canonical assembled string; old catalogues load unchanged
+and malformed additive data is dropped on load. Migration (slice 2)
+and the builder view (slice 3) are not built yet.
 
 - Specification: [docs/AnansiGallery-V1.2-Project-Specification.md](docs/AnansiGallery-V1.2-Project-Specification.md)
 - App: `index.html` (serve from HTTPS or `http://localhost` in Chrome/Edge;
@@ -93,4 +102,5 @@ node tests/duplicate-names.test.js # duplicate-name tiers, grouping, filters
 node tests/prompt-light.test.js  # prompt light derivation, override, progress
 node tests/image-mgmt-friction.test.js # all-images editor, category change, trash cleanup
 node tests/prompt-builder-slice1.test.js # prompt schema + profile fields UI
+node tests/prompt-builder-outfits.test.js # outfits list, legacy migration, editor actions
 ```
