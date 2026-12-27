@@ -120,8 +120,24 @@ the gated save; skip leaves the character untouched. Review progress
 persists in `catalogue.promptMigration.reviewed`, so the queue
 resumes where it stopped; skipped characters can be revisited and
 progress reset without deleting written profiles. `asset.prompt` is
-canonical and never altered by migration. The builder view (slice 3)
-is not built yet.
+canonical and never altered by migration. Slice 3 adds the manual
+single-character 🧩 Prompt Builder (dedicated view; sidebar, character
+page sticky bar, and Coverage missing-cell 🧩 Build entries — a
+Coverage entry preselects the best-scope outfit tagged for that
+category): search/pick character, recipe (Opening / Composition /
+Avoid), and outfit grouped 👤 character-specific / 👥 team /
+🌐 universal with same-name shadowed outfits flagged ⚠ and
+unselectable (character > team > universal), plus pose/setting from
+global presets or free text with save-as-preset (gated save, duplicate
+detection). Assembly follows the recipe `assemblyOrder` (omitted
+fields appended in default order, never dropped; attire gains
+"Wearing", palette/avoid are labeled, every segment ends as a
+sentence) with a live preview, character count, and missing-field
+warnings. Copy sends the assembled prompt to the clipboard; Save
+planned generation writes an additive `catalogue.plannedGenerations[]`
+record (prompt, character/category/recipe/outfit refs, pose/setting,
+status `planned`) through the gated save — queue management is
+slice 5, ensemble/prop modes slice 4, LLM polish slice 6.
 
 - Specification: [docs/AnansiGallery-V1.2-Project-Specification.md](docs/AnansiGallery-V1.2-Project-Specification.md)
 - App: `index.html` (serve from HTTPS or `http://localhost` in Chrome/Edge;
@@ -149,4 +165,5 @@ node tests/wardrobe-scopes.test.js    # wardrobe scopes, seeding, applicability,
 node tests/wardrobe-density.test.js   # collapsed outfit cards, wardrobe filter/layout
 node tests/prompt-builder-slice2.test.js # heuristic splitter, migration review queue
 node tests/prompt-splitter-shapes.test.js # splitter failure shapes: opening leak, garment/posture, attire-noun flag
+node tests/prompt-builder-slice3.test.js # manual builder, assembly, presets, planned stub
 ```

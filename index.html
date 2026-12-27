@@ -189,6 +189,11 @@ main{padding:20px 22px 64px;min-width:0}
 .wardrobe-cards.layout-grid .outfit-card.expanded{grid-column:1/-1}
 @media(max-width:720px){.wardrobe-toolbar{position:static}
   .wardrobe-section>h2{top:var(--toolbar-h,64px)}}
+.builder-layout{display:grid;grid-template-columns:minmax(0,1.15fr) minmax(320px,.85fr);gap:18px;align-items:start}
+.builder-preview{position:sticky;top:calc(var(--toolbar-h,64px) + 12px)}
+.builder-preview textarea{min-height:220px}
+.builder-field-list{margin:8px 0;padding-left:22px}
+@media(max-width:900px){.builder-layout{grid-template-columns:1fr}.builder-preview{position:static}}
 .wardrobe-applicable{border:1.5px solid var(--line2);border-radius:12px;padding:0;margin:0 0 8px;background:var(--panel2)}
 .wardrobe-applicable h4{margin:0 0 6px;display:flex;flex-wrap:wrap;gap:8px;align-items:center}
 .wardrobe-applicable p{margin:0 0 8px}
@@ -747,6 +752,9 @@ var state={
      state applied in place, never rerendering unsaved edits away. */
   outfitExpanded:{}, wardrobeExpanded:{}, applicableExpanded:{},
   migrationExpanded:{}, migrationCharacterId:null,
+  builder:{characterId:"",search:"",recipeId:"",outfitKey:"",categoryId:"",
+    pose:"",setting:"",posePresetId:"",settingPresetId:"",
+    posePresetName:"",settingPresetName:"",feedback:""},
   wardrobeUi:{query:"",scope:"all",categoryId:"all",layout:"list"},
   inbox:{selected:{},lastClickedId:null,sort:"date",mode:"grid",seqIndex:0,
     assign:{destType:"character",characterId:"",categoryId:"",recipeId:null,prompt:"",search:"",
@@ -828,7 +836,7 @@ function newCatalogue(){var t=nowIso(),cats=defaultCategoryDefs();
   trashedAssets:[],nearDupIgnore:[],dupNameIgnore:[],deletedRecords:[],deletedProjects:[],lastUndo:null,
   wardrobe:seedWardrobeOutfits(cats),
   promptPresets:{poses:[],settings:[],interactions:[]},
-  promptMigration:{reviewed:{}}};}
+  promptMigration:{reviewed:{}},plannedGenerations:[]};}
 /* ===== Prompt Builder: additive prompt-component schema =====
    (spec v1.0/v1.1 outfits, Bradley Dec 27, 2026) asset.prompt stays the canonical
    assembled string; these fields are components/provenance only.
@@ -1084,6 +1092,76 @@ function normalizePromptPresets(p){
   return {poses:normalizePromptPresetList(p.poses),
     settings:normalizePromptPresetList(p.settings),
     interactions:normalizePromptPresetList(p.interactions)};}
+
+/* ===== Prompt Builder slice 3: manual single-character assembly =====
+   Pure assembly in recipe assemblyOrder (fields the order omits are
+   appended in default order — never silently dropped). Empty fields
+   are skipped. Attire noun phrases gain "Wearing"; palette is labeled;
+   avoid is labeled. Every segment ends as a sentence. */
+function promptSentence(text){
+  var t=String(text||"").trim().replace(/\s+/g," ");
+  if(!t)return "";
+  if(!/[.!?]$/.test(t))t+=".";
+  return t;}
+function assemblePromptParts(parts,assemblyOrder){
+  parts=parts||{};
+  var values={
+    opening:promptStr(parts.opening),
+    appearance:promptStr(parts.appearance),
+    signature:promptStr(parts.signature),
+    palette:promptStr(parts.palette)
+      ?(/^color palette\b/i.test(parts.palette.trim())
+        ?parts.palette:"Color palette: "+parts.palette.trim()):"",
+    attire:promptStr(parts.attire)
+      ?(/^wearing\b/i.test(parts.attire.trim())
+        ?parts.attire:"Wearing "+parts.attire.trim()):"",
+    grooming:promptStr(parts.grooming),
+    pose:promptStr(parts.pose),setting:promptStr(parts.setting),
+    text:promptStr(parts.text),interaction:promptStr(parts.interaction),
+    composition:promptStr(parts.composition),
+    avoid:promptStr(parts.avoid)
+      ?(/^avoid\b/i.test(parts.avoid.trim())
+        ?parts.avoid:"Avoid: "+parts.avoid.trim()):""};
+  var order=[];
+  (Array.isArray(assemblyOrder)?assemblyOrder:[]).forEach(function(f){
+    if(PROMPT_ASSEMBLY_FIELDS.indexOf(f)>=0&&order.indexOf(f)<0)order.push(f);});
+  PROMPT_ASSEMBLY_FIELDS.forEach(function(f){
+    if(order.indexOf(f)<0)order.push(f);});
+  return order.map(function(f){return promptSentence(values[f]);})
+    .filter(Boolean).join(" ");}
+function builderPartsFor(ch,recipe,outfit,pose,setting){
+  var prof=ch?promptProfileOf(ch):{appearance:"",signature:"",palette:"",outfits:[]};
+  var tpl=(recipe&&normalizePromptTemplate(recipe.promptTemplate))||{};
+  return {opening:tpl.opening||"",appearance:prof.appearance||"",
+    signature:prof.signature||"",palette:prof.palette||"",
+    attire:outfit?outfit.description||"":"",
+    grooming:outfit?outfit.grooming||"":"",
+    pose:pose||"",setting:setting||"",text:"",interaction:"",
+    composition:tpl.composition||"",avoid:tpl.avoid||""};}
+function assembleBuilderPrompt(ch,recipe,outfit,pose,setting){
+  var tpl=(recipe&&normalizePromptTemplate(recipe.promptTemplate))||{};
+  return assemblePromptParts(builderPartsFor(ch,recipe,outfit,pose,setting),
+    tpl.assemblyOrder);}
+/* Planned-generation records (slice 5 queue; slice 3 writes the stub):
+   additive, malformed entries dropped on load. */
+function normalizePlannedGenerations(v){
+  if(!Array.isArray(v))return [];
+  var seen={},out=[];
+  v.forEach(function(r){
+    if(!r||typeof r!=="object"||Array.isArray(r))return;
+    if(typeof r.id!=="string"||!r.id||seen[r.id])return;
+    if(typeof r.prompt!=="string"||!r.prompt.trim())return;
+    seen[r.id]=true;
+    var rec={id:r.id,prompt:r.prompt,
+      status:["planned","generated","imported","dropped"].indexOf(r.status)>=0
+        ?r.status:"planned",
+      pose:promptStr(r.pose),setting:promptStr(r.setting),
+      createdAt:promptStr(r.createdAt)};
+    ["characterId","categoryId","recipeId","outfitId","outfitScope"]
+      .forEach(function(k){
+        if(typeof r[k]==="string"&&r[k])rec[k]=r[k];});
+    out.push(rec);});
+  return out;}
 
 /* ===== Prompt Builder slice 2: heuristic migration + review queue =====
    Deterministic splitter for confirmed prompts (observed structure:
@@ -1519,6 +1597,7 @@ function normalizeCatalogue(c){
      explicit [] stays empty; malformed entries dropped. */
   c.wardrobe=normalizeWardrobe(c.wardrobe,c.categoryDefs||[]);
   c.promptMigration=normalizePromptMigration(c.promptMigration);
+  c.plannedGenerations=normalizePlannedGenerations(c.plannedGenerations);
   c.characters.forEach(function(ch){
     var prof=normalizePromptProfile(ch.promptProfile,c.categoryDefs||[]);
     if(prof)ch.promptProfile=prof;else delete ch.promptProfile;});
@@ -2232,6 +2311,7 @@ function renderAll(){renderToolbar();renderBanners();setSaveStatus();syncToolbar
      state.view==="maintenance"?maintenanceHtml():
      state.view==="wardrobe"?wardrobeHtml():
      state.view==="migration"?migrationHtml():
+     state.view==="builder"?promptBuilderHtml():
      state.view==="character"&&characterById(state.characterId)?characterHtml():
      state.view==="ensembles"?collectionListHtml("ensemble"):
      state.view==="ensemble"&&ensembleById(state.ensembleId)?collectionDetailHtml("ensemble",ensembleById(state.ensembleId)):
@@ -2315,6 +2395,8 @@ function sidebarHtml(){
       migrationProgress().remaining
         ?'<span class="badge prompt-needs">● '+migrationProgress().remaining+' to review</span>'
         :'<span class="count">done</span>')+
+    navItem("nav-builder","🧩 Prompt Builder",state.view==="builder",
+      '<span class="count">manual</span>')+
     '<h2 style="margin-top:18px">Retrieval</h2>'+
     navItem("nav-search","🔎 Search",state.view==="search",
       '<span class="kbd" aria-hidden="true">/</span>')+
@@ -3371,6 +3453,293 @@ function applicableWardrobeHtml(ch){
         'data-action="wardrobe-copy" data-id="'+esc(o.id)+'">Copy outfit description</button></div></div></div>';
     });});
   return h;}
+
+/* Prompt Builder view (slice 3, manual single character): pick
+   character + recipe + outfit (own/team/universal, shadowed flagged
+   and unselectable) + pose/setting presets or free text; live
+   assembled preview; copy to clipboard; planned-generation stub.
+   Ensemble/prop modes are slice 4; LLM polish slice 6. */
+function builderOutfitKey(entry){return entry.scope+":"+entry.outfit.id;}
+function builderEnsureSelection(){
+  var b=state.builder;
+  if(!characterById(b.characterId)){
+    var sorted=cat().characters.slice()
+      .sort(function(x,y){return x.name.localeCompare(y.name);});
+    b.characterId=sorted.length?sorted[0].id:"";b.outfitKey="";}
+  if(!recipeById(b.recipeId))
+    b.recipeId=cat().recipes.length?cat().recipes[0].id:"";
+  var ch=characterById(b.characterId);
+  if(ch){
+    var entries=availableOutfitsForCharacter(ch);
+    var current=entries.filter(function(e){
+      return builderOutfitKey(e)===b.outfitKey&&!e.shadowedBy;})[0];
+    if(!current){
+      var pick=null;
+      if(b.categoryId)
+        pick=entries.filter(function(e){
+          return !e.shadowedBy&&e.outfit.categoryId===b.categoryId;})[0]||null;
+      if(!pick)
+        pick=entries.filter(function(e){
+          return !e.shadowedBy&&e.outfit.default;})[0]||null;
+      if(!pick)
+        pick=entries.filter(function(e){return !e.shadowedBy;})[0]||null;
+      b.outfitKey=pick?builderOutfitKey(pick):"";}}
+  return b;}
+function builderSelection(){
+  var b=builderEnsureSelection();
+  var ch=characterById(b.characterId);
+  var recipe=recipeById(b.recipeId);
+  var entry=ch?availableOutfitsForCharacter(ch).filter(function(e){
+    return builderOutfitKey(e)===b.outfitKey;})[0]||null:null;
+  return {builder:b,character:ch,recipe:recipe,entry:entry,
+    outfit:entry?entry.outfit:null};}
+function builderAssembledPrompt(){
+  var sel=builderSelection();
+  return assembleBuilderPrompt(sel.character,sel.recipe,sel.outfit,
+    sel.builder.pose,sel.builder.setting);}
+function builderMissingFields(sel){
+  var parts=builderPartsFor(sel.character,sel.recipe,sel.outfit,
+    sel.builder.pose,sel.builder.setting);
+  var labels={opening:"Opening (recipe)",appearance:"Appearance",
+    signature:"Signature",palette:"Palette",attire:"Outfit description",
+    pose:"Pose",setting:"Setting",composition:"Composition & Style"};
+  return Object.keys(labels).filter(function(k){
+    return !String(parts[k]||"").trim();})
+    .map(function(k){return labels[k];});}
+function builderCharacterOptionsHtml(){
+  var b=state.builder,q=b.search.trim().toLowerCase();
+  var list=cat().characters.slice()
+    .sort(function(x,y){return x.name.localeCompare(y.name);});
+  var h="";
+  list.forEach(function(c){
+    var u=c.universeId?universeById(c.universeId):null;
+    if(q&&(c.name+" "+(c.alias||"")+" "+(u?u.name:"")).toLowerCase()
+        .indexOf(q)<0&&c.id!==b.characterId)return;
+    h+='<option value="'+esc(c.id)+'"'+(c.id===b.characterId?" selected":"")+'>'+
+      esc(c.name+(c.alias?" / "+c.alias:"")+(u?" — "+u.name:" — Unassigned"))+
+      '</option>';});
+  return h||'<option value="">○ No characters match</option>';}
+function builderOutfitOptionsHtml(ch){
+  if(!ch)return '<option value="">○ No character</option>';
+  var entries=availableOutfitsForCharacter(ch);
+  var cats={};cat().categoryDefs.forEach(function(c){cats[c.id]=c.label;});
+  var h='<option value=""'+(!state.builder.outfitKey?" selected":"")+
+    '>○ No outfit</option>';
+  ["character","team","universal"].forEach(function(scope){
+    var group=entries.filter(function(e){return e.scope===scope;});
+    if(!group.length)return;
+    h+='<optgroup label="'+esc(wardrobeScopeLabel(scope))+' ('+group.length+')">';
+    group.forEach(function(e){
+      var o=e.outfit,key=builderOutfitKey(e);
+      var label=(o.default?"★ ":"")+(o.name.trim()||"Untitled outfit")+
+        (o.categoryId&&cats[o.categoryId]?" — "+cats[o.categoryId]:"")+
+        (e.shadowedBy?" — ⚠ Shadowed by "+
+          wardrobeScopeLabel(e.shadowedBy):"");
+      h+='<option value="'+esc(key)+'"'+
+        (key===state.builder.outfitKey?" selected":"")+
+        (e.shadowedBy?" disabled":"")+'>'+esc(label)+'</option>';});
+    h+='</optgroup>';});
+  return h;}
+function builderPresetOptionsHtml(kind,selectedId){
+  var presets=normalizePromptPresets(cat().promptPresets)[kind]||[];
+  var h='<option value="">— Pick a preset (fills the text below) —</option>';
+  presets.slice().sort(function(x,y){
+    return (x.name||x.text).localeCompare(y.name||y.text);}).forEach(function(pr){
+    var uni=(pr.universeIds||[]).map(function(id){
+      var u=universeById(id);return u?u.name:id;}).join(", ");
+    h+='<option value="'+esc(pr.id)+'"'+(pr.id===selectedId?" selected":"")+'>'+
+      esc((pr.name.trim()||pr.text.slice(0,60))+(uni?" — "+uni:""))+'</option>';});
+  return h;}
+function builderPreviewHtml(){
+  var sel=builderSelection();
+  var prompt=builderAssembledPrompt();
+  var missing=builderMissingFields(sel);
+  return '<p class="muted small-text" role="status"><strong>'+
+    prompt.length+' characters</strong> · '+
+    (sel.character?esc(sel.character.name):"no character")+
+    (sel.entry?' · '+esc(wardrobeScopeLabel(sel.entry.scope))+' outfit “'+
+      esc(sel.outfit.name.trim()||"Untitled outfit")+'”':" · ○ no outfit")+
+    '</p>'+
+    (missing.length?'<p class="small-text">⚠ <strong>Missing:</strong> '+
+      esc(missing.join(", "))+' — assembly skips empty fields.</p>'
+      :'<p class="small-text">✓ All core fields filled.</p>')+
+    '<div class="field"><label for="builder-preview">Assembled prompt '+
+    '<span class="faint">(live preview, assembly order)</span></label>'+
+    '<textarea id="builder-preview" rows="9" readonly>'+
+    esc(prompt)+'</textarea></div>';}
+function updateBuilderPreview(){
+  var box=document.getElementById("builder-preview-box");
+  if(box)box.innerHTML=builderPreviewHtml();}
+function syncBuilderFromDom(){
+  var b=state.builder;
+  function val(id){var el=document.getElementById(id);return el?el.value:null;}
+  var v;
+  if((v=val("builder-character"))!=null)b.characterId=v;
+  if((v=val("builder-recipe"))!=null)b.recipeId=v;
+  if((v=val("builder-outfit"))!=null)b.outfitKey=v;
+  if((v=val("builder-pose"))!=null)b.pose=v;
+  if((v=val("builder-setting"))!=null)b.setting=v;
+  if((v=val("builder-pose-preset-name"))!=null)b.posePresetName=v;
+  if((v=val("builder-setting-preset-name"))!=null)b.settingPresetName=v;
+  return b;}
+function openPromptBuilder(characterId,categoryId){
+  var b=state.builder;
+  if(characterId&&characterById(characterId)){
+    if(b.characterId!==characterId)b.outfitKey="";
+    b.characterId=characterId;}
+  b.categoryId=categoryId||"";
+  if(categoryId)b.outfitKey="";
+  b.feedback="";
+  builderEnsureSelection();
+  state.view="builder";state.importResults=null;
+  renderAll();window.scrollTo(0,0);}
+function saveBuilderPreset(kind){
+  syncBuilderFromDom();
+  var b=state.builder;
+  var text=(kind==="poses"?b.pose:b.setting).trim();
+  var name=(kind==="poses"?b.posePresetName:b.settingPresetName).trim()||
+    text.split(/\s+/).slice(0,6).join(" ");
+  var label=kind==="poses"?"Pose":"Setting";
+  if(!text){b.feedback="○ Nothing to save — write a "+label.toLowerCase()+
+    " first.";renderAll();return Promise.resolve(null);}
+  var existing=normalizePromptPresets(cat().promptPresets)[kind]
+    .filter(function(pr){return pr.text.trim()===text;})[0];
+  if(existing){b.feedback="ℹ That "+label.toLowerCase()+
+    " is already saved as preset “"+(existing.name||existing.text.slice(0,40))+"”.";
+    if(kind==="poses")b.posePresetId=existing.id;else b.settingPresetId=existing.id;
+    renderAll();return Promise.resolve(existing);}
+  var preset={id:uid(),name:name,text:text};
+  return mutate(function(){
+    var presets=normalizePromptPresets(cat().promptPresets);
+    presets[kind].push(preset);
+    cat().promptPresets=presets;
+  }).then(function(){
+    if(kind==="poses"){b.posePresetId=preset.id;b.posePresetName="";}
+    else{b.settingPresetId=preset.id;b.settingPresetName="";}
+    b.feedback="✓ "+label+" preset “"+name+"” saved (global).";
+    renderAll();return preset;});}
+function savePlannedGeneration(){
+  syncBuilderFromDom();
+  var sel=builderSelection(),b=sel.builder;
+  var prompt=builderAssembledPrompt();
+  if(!sel.character||!prompt){
+    b.feedback="○ Pick a character and fill at least one field first.";
+    renderAll();return Promise.resolve(null);}
+  var rec={id:uid(),characterId:sel.character.id,
+    categoryId:(sel.outfit&&sel.outfit.categoryId)||b.categoryId||undefined,
+    recipeId:sel.recipe?sel.recipe.id:undefined,
+    outfitId:sel.outfit?sel.outfit.id:undefined,
+    outfitScope:sel.entry?sel.entry.scope:undefined,
+    prompt:prompt,pose:b.pose,setting:b.setting,
+    status:"planned",createdAt:nowIso()};
+  Object.keys(rec).forEach(function(k){if(rec[k]===undefined)delete rec[k];});
+  return mutate(function(){
+    cat().plannedGenerations=normalizePlannedGenerations(
+      (cat().plannedGenerations||[]).concat([rec]));
+  }).then(function(){
+    b.feedback="✓ Planned generation saved for "+sel.character.name+
+      " ("+prompt.length+" characters). Queue management is slice 5.";
+    renderAll();return rec;});}
+function promptBuilderHtml(){
+  var sel=builderSelection(),b=sel.builder,ch=sel.character;
+  var planned=normalizePlannedGenerations(cat().plannedGenerations)
+    .filter(function(r){return r.status==="planned";});
+  var tpl=(sel.recipe&&normalizePromptTemplate(sel.recipe.promptTemplate))||{};
+  var h='<div class="detail-head"><h1>🧩 Prompt Builder</h1>'+
+    '<span class="badge">Single character</span>'+
+    '<span class="badge">📋 '+planned.length+' planned</span></div>'+
+    '<p class="muted" style="margin-top:0">Manual assembly from reusable components: '+
+    'recipe Opening/Composition, character Appearance/Signature/Palette, a selectable '+
+    'outfit (character-specific beats team beats universal; shadowed outfits are '+
+    'flagged and unselectable), and pose/setting presets or free text. '+
+    'Copy the result, or save it as a planned generation. Existing image prompts '+
+    'are not changed.</p>';
+  if(!cat().characters.length)
+    return h+'<div class="empty-state"><p>○ No characters yet — add one from the '+
+      'roster, give it a prompt profile, then build prompts here.</p></div>';
+  h+='<div class="builder-layout"><section class="panel" style="margin-top:0">'+
+    '<h2>Components</h2>'+
+    '<div class="field"><label for="builder-search">Search characters</label>'+
+    '<input id="builder-search" value="'+esc(b.search)+
+    '" placeholder="Name, alias, universe…"></div>'+
+    '<div class="field"><label for="builder-character">Character</label>'+
+    '<select id="builder-character">'+builderCharacterOptionsHtml()+'</select></div>'+
+    '<div class="grid2"><div class="field"><label for="builder-recipe">Recipe</label>'+
+    '<select id="builder-recipe">'+
+    (cat().recipes.length?cat().recipes.map(function(r){
+      return '<option value="'+esc(r.id)+'"'+(r.id===b.recipeId?" selected":"")+'>'+
+        esc(r.name)+'</option>';}).join("")
+      :'<option value="">○ No recipes</option>')+
+    '</select></div>'+
+    '<div class="field"><label for="builder-outfit">Outfit '+
+    '<span class="faint">(own + team + universal)</span></label>'+
+    '<select id="builder-outfit">'+builderOutfitOptionsHtml(ch)+'</select></div></div>';
+  if(ch){
+    var prof=promptProfileOf(ch);
+    h+='<details><summary>Identity fields for '+esc(ch.name)+' '+
+      '(Appearance '+promptFieldBadge(prof.appearance)+' Signature '+
+      promptFieldBadge(prof.signature)+' Palette '+
+      promptFieldBadge(prof.palette)+')</summary>'+
+      '<ul class="builder-field-list small-text">'+
+      '<li><strong>Appearance:</strong> '+esc(prof.appearance||"○ empty")+'</li>'+
+      '<li><strong>Signature:</strong> '+esc(prof.signature||"○ empty")+'</li>'+
+      '<li><strong>Palette:</strong> '+esc(prof.palette||"○ empty")+'</li></ul>'+
+      '<div class="btn-row"><button type="button" class="secondary small" '+
+      'data-action="builder-open-character" data-id="'+esc(ch.id)+
+      '">✎ Edit prompt profile</button></div></details>';}
+  h+='<details><summary>Recipe template (Opening '+
+    promptFieldBadge(tpl.opening||"")+' Composition '+
+    promptFieldBadge(tpl.composition||"")+' Avoid '+
+    promptFieldBadge(tpl.avoid||"")+')</summary>'+
+    '<ul class="builder-field-list small-text">'+
+    '<li><strong>Opening:</strong> '+esc(tpl.opening||"○ empty")+'</li>'+
+    '<li><strong>Composition &amp; Style:</strong> '+
+    esc(tpl.composition||"○ empty")+'</li>'+
+    '<li><strong>Avoid:</strong> '+esc(tpl.avoid||"○ empty")+'</li></ul>'+
+    '<div class="btn-row"><button type="button" class="secondary small" '+
+    'data-action="open-recipes">✎ Edit recipes</button></div></details>';
+  [["poses","Pose","builder-pose","builder-pose-preset",b.pose,b.posePresetId,
+     "builder-pose-preset-name",b.posePresetName,"builder-save-pose-preset",
+     "Body language, expression, activity, prop interaction…"],
+    ["settings","Setting","builder-setting","builder-setting-preset",b.setting,
+     b.settingPresetId,"builder-setting-preset-name",b.settingPresetName,
+     "builder-save-setting-preset","Location, surroundings, environment…"]]
+    .forEach(function(f){
+      h+='<div class="field"><label for="'+f[3]+'">'+f[1]+' preset '+
+        '<span class="faint">(global)</span></label>'+
+        '<select id="'+f[3]+'">'+builderPresetOptionsHtml(f[0],f[5])+
+        '</select></div>'+
+        '<div class="field"><label for="'+f[2]+'">'+f[1]+'</label>'+
+        '<textarea id="'+f[2]+'" rows="3" placeholder="'+esc(f[9])+'">'+
+        esc(f[4])+'</textarea></div>'+
+        '<div class="grid2"><div class="field"><label for="'+f[6]+'">'+
+        'Save as preset — name <span class="faint">(optional)</span></label>'+
+        '<input id="'+f[6]+'" value="'+esc(f[7])+
+        '" placeholder="Preset name…"></div>'+
+        '<div class="field"><label aria-hidden="true">&nbsp;</label>'+
+        '<button type="button" class="secondary" data-action="'+f[8]+
+        '">💾 Save '+f[1].toLowerCase()+' preset</button></div></div>';});
+  h+='</section><section class="panel builder-preview" style="margin-top:0">'+
+    '<h2>Assembled prompt</h2><div id="builder-preview-box">'+
+    builderPreviewHtml()+'</div>'+
+    '<div class="btn-row"><button type="button" data-action="builder-copy">'+
+    '📋 Copy prompt</button>'+
+    '<button type="button" class="secondary" data-action="builder-plan">'+
+    '📋 Save planned generation</button></div>'+
+    '<p class="muted small-text" id="builder-feedback" role="status">'+
+    esc(b.feedback||"")+'</p>';
+  if(planned.length){
+    h+='<details><summary>📋 Planned generations ('+planned.length+
+      ') — queue management is slice 5</summary><ul class="builder-field-list small-text">';
+    planned.slice(-10).reverse().forEach(function(r){
+      var rc=r.characterId?characterById(r.characterId):null;
+      h+='<li><strong>'+esc(rc?rc.name:"Unknown character")+'</strong> · '+
+        r.prompt.length+' characters · '+esc(r.createdAt||"")+'<br>'+
+        esc(r.prompt.slice(0,160))+(r.prompt.length>160?"…":"")+'</li>';});
+    h+='</ul></details>';}
+  h+='</section></div>';
+  return h;}
+
 /* Wardrobe management view (spec v1.2): universal + team shared
    outfits. Structural ops collect every card from the DOM first and
    save through gated mutate, preserving unsaved edits (outfit pattern). */
@@ -3637,6 +4006,7 @@ function characterHtml(){
     '<button type="button" class="secondary small" data-action="jump-to" data-target="all-images">🖼 Edit images &amp; prompts</button>'+
     '<button type="button" class="secondary small" data-action="jump-to" data-target="category-section">⬇ Import new image files</button>'+
     '<button type="button" class="secondary small" data-action="jump-to" data-target="prompt-profile">✎ Prompt profile</button>'+
+    '<button type="button" class="secondary small" data-action="open-builder" data-id="'+esc(ch.id)+'">🧩 Build prompt</button>'+
     '<button type="button" class="ghost small" data-action="jump-to" data-target="character-record">✎ Character record</button></div>';
   h+=allImagesHtml(ch);
   h+=promptProfileHtml(ch);
@@ -4375,7 +4745,11 @@ function coverageHtml(){
         '" data-action="coverage-cell" data-char="'+esc(c.id)+'" data-cat="'+esc(cell.category.id)+
         '" aria-label="'+esc(label)+' — open category" title="'+esc(label)+'">'+
         (cell.count>0?"✓ "+cell.count:cell.assigned?"0 — missing":"— not assigned")+
-        '</button></td>';});
+        '</button>'+
+        (cell.count>0?"":'<br><button type="button" class="ghost small" '+
+          'data-action="open-builder" data-id="'+esc(c.id)+'" data-cat="'+
+          esc(cell.category.id)+'" aria-label="Build prompt for '+esc(label)+
+          '">🧩 Build</button>')+'</td>';});
     h+='</tr>';});
   h+='</tbody></table></div>';
   return h;}
@@ -10755,6 +11129,22 @@ var actions={
     renderAll();window.scrollTo(0,0);},
   "nav-migration":function(){state.view="migration";state.importResults=null;
     state.migrationCharacterId=null;renderAll();window.scrollTo(0,0);},
+  "nav-builder":function(){openPromptBuilder(null,null);},
+  "open-builder":function(el){
+    openPromptBuilder(el.getAttribute("data-id"),
+      el.getAttribute("data-cat"));},
+  "builder-open-character":function(el){
+    state.characterId=el.getAttribute("data-id");state.categoryId=null;
+    state.view="character";state.importResults=null;renderAll();
+    var sec=$("prompt-profile");
+    if(sec&&sec.scrollIntoView)sec.scrollIntoView({block:"start"});},
+  "builder-copy":function(el){
+    syncBuilderFromDom();
+    copyText(builderAssembledPrompt(),
+      document.getElementById("builder-feedback"),el);},
+  "builder-plan":function(){savePlannedGeneration();},
+  "builder-save-pose-preset":function(){saveBuilderPreset("poses");},
+  "builder-save-setting-preset":function(){saveBuilderPreset("settings");},
   "migration-toggle":function(el){
     var card=el.closest?el.closest("[data-migration-outfit],[data-migration-asset]"):null;
     toggleCardExpanded(card,state.migrationExpanded,el.getAttribute("data-id"));},
@@ -11554,6 +11944,14 @@ document.addEventListener("input",function(ev){
       if(s&&hadFocus){s.focus();try{s.setSelectionRange(pos,pos);}catch(e){}}
     },150);
   }
+  if(ev.target.id==="builder-search"){
+    state.builder.search=ev.target.value;
+    var bsel=$("builder-character");
+    if(bsel)bsel.innerHTML=builderCharacterOptionsHtml();}
+  if(ev.target.id==="builder-pose"||ev.target.id==="builder-setting"){
+    syncBuilderFromDom();updateBuilderPreview();}
+  if(ev.target.id==="builder-pose-preset-name"||
+     ev.target.id==="builder-setting-preset-name")syncBuilderFromDom();
   if(ev.target.id==="wardrobe-search"){
     state.wardrobeUi.query=ev.target.value;
     applyWardrobeFilter();}
@@ -11662,6 +12060,29 @@ document.addEventListener("change",function(ev){
   if(gsKey){state.gridSorts[gsKey]=ev.target.value;saveGridSorts();renderAll();return;}
   if(ev.target.id==="roster-sort"){state.sort=ev.target.value;renderAll();}
   if(ev.target.id==="coll-sort"){state.collSort=ev.target.value;renderAll();}
+  if(ev.target.id==="builder-character"){
+    syncBuilderFromDom();state.builder.characterId=ev.target.value;
+    state.builder.outfitKey="";state.builder.categoryId="";
+    state.builder.feedback="";builderEnsureSelection();renderAll();}
+  if(ev.target.id==="builder-recipe"){
+    syncBuilderFromDom();state.builder.recipeId=ev.target.value;
+    state.builder.feedback="";renderAll();}
+  if(ev.target.id==="builder-outfit"){
+    syncBuilderFromDom();state.builder.outfitKey=ev.target.value;
+    state.builder.feedback="";updateBuilderPreview();}
+  if(ev.target.id==="builder-pose-preset"||
+     ev.target.id==="builder-setting-preset"){
+    syncBuilderFromDom();
+    var kind=ev.target.id==="builder-pose-preset"?"poses":"settings";
+    var preset=normalizePromptPresets(cat().promptPresets)[kind]
+      .filter(function(pr){return pr.id===ev.target.value;})[0];
+    if(preset){
+      if(kind==="poses"){state.builder.pose=preset.text;
+        state.builder.posePresetId=preset.id;}
+      else{state.builder.setting=preset.text;
+        state.builder.settingPresetId=preset.id;}
+      state.builder.feedback="";}
+    renderAll();}
   if(ev.target.id==="wardrobe-scope-filter"){
     state.wardrobeUi.scope=ev.target.value;applyWardrobeFilter();}
   if(ev.target.id==="wardrobe-category-filter"){
@@ -11970,6 +12391,18 @@ window.AnansiGallery={state:state,renderAll:renderAll,newCatalogue:newCatalogue,
   wardrobeOutfitMatches:wardrobeOutfitMatches,
   applyWardrobeFilter:applyWardrobeFilter,
   saveWardrobe:saveWardrobe,
+  assemblePromptParts:assemblePromptParts,
+  builderPartsFor:builderPartsFor,assembleBuilderPrompt:assembleBuilderPrompt,
+  normalizePlannedGenerations:normalizePlannedGenerations,
+  builderEnsureSelection:builderEnsureSelection,
+  builderSelection:builderSelection,
+  builderAssembledPrompt:builderAssembledPrompt,
+  builderMissingFields:builderMissingFields,
+  builderOutfitOptionsHtml:builderOutfitOptionsHtml,
+  builderPresetOptionsHtml:builderPresetOptionsHtml,
+  promptBuilderHtml:promptBuilderHtml,openPromptBuilder:openPromptBuilder,
+  syncBuilderFromDom:syncBuilderFromDom,saveBuilderPreset:saveBuilderPreset,
+  savePlannedGeneration:savePlannedGeneration,
   splitPromptHeuristic:splitPromptHeuristic,migrationSentences:migrationSentences,
   migrationPromptIsPlaceholder:migrationPromptIsPlaceholder,
   normalizePromptMigration:normalizePromptMigration,
