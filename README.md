@@ -91,8 +91,17 @@ spelled out in the UI. Bradley's five universal starters (Tuxedo,
 Little black dress, Business suit, Pajamas, Evening gown) seed only
 when `wardrobe` is absent; they are ordinary editable/deletable
 entries and deleting all of them sticks (explicit `[]` never
-reseeds). Migration (slice 2) and the builder view (slice 3) are not
-built yet.
+reseeds). Outfit cards are density-collapsed by default to a one-line
+summary (name, scope icon+text, category, tags) on the Wardrobe page,
+the character outfit list, and applicable shared wardrobe — click to
+expand and edit, with expand-all/collapse-all per surface. The
+Wardrobe page adds a sticky search/scope/category toolbar, sticky
+section headers, and a list/grid toggle (expanded cards span the
+grid). Collapsing, filtering, and layout changes apply in place
+without rerendering, and card bodies stay in the DOM, so unsaved
+edits in collapsed or filtered-out cards are still collected on
+gated save. Migration (slice 2) and the builder view (slice 3) are
+not built yet.
 
 - Specification: [docs/AnansiGallery-V1.2-Project-Specification.md](docs/AnansiGallery-V1.2-Project-Specification.md)
 - App: `index.html` (serve from HTTPS or `http://localhost` in Chrome/Edge;
@@ -117,4 +126,5 @@ node tests/image-mgmt-friction.test.js # all-images editor, category change, tra
 node tests/prompt-builder-slice1.test.js # prompt schema + profile fields UI
 node tests/prompt-builder-outfits.test.js # outfits list, legacy migration, editor actions
 node tests/wardrobe-scopes.test.js    # wardrobe scopes, seeding, applicability, resolution
+node tests/wardrobe-density.test.js   # collapsed outfit cards, wardrobe filter/layout
 ```
