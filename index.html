@@ -1211,21 +1211,46 @@ function migrationProgress(catalogue){
   return {totalCharacters:(c.characters||[]).length,eligible:q.length,
     accepted:accepted,skipped:skipped,reviewed:accepted+skipped,
     remaining:q.length-accepted-skipped};}
+function migrationPromptIsPlaceholder(prompt,knownOnly){
+  var t=String(prompt||"").replace(/\s+/g," ").trim();
+  if(!t)return true;
+  var key=t.toLowerCase().replace(/[\s._-]+$/,"");
+  if(/^(gpt|unknown|placeholder|tbd|n\/a|na|none|acquired elsewhere(?:\s*[-–—]\s*replace)?)$/.test(key))
+    return true;
+  if(/^(gpt|unknown|placeholder)\b.*\b(replace|placeholder|unknown|tbd)\b/.test(key))
+    return true;
+  /* Confirmed real prompts are full descriptive paragraphs; a prompt
+     this short carries no usable identity/attire/scene split. */
+  return !knownOnly&&t.length<40;}
 function migrationProposal(ch,catalogue){
   var c=catalogue||cat();
   var rows=migrationAssetsForCharacter(ch,c).map(function(r){
     return {asset:r.asset,categoryId:r.categoryId,
+      placeholder:migrationPromptIsPlaceholder(r.asset.prompt),
       split:splitPromptHeuristic(r.asset.prompt)};});
-  /* Consensus appearance: most frequent exact text wins; variants flagged. */
-  var counts={},best="",bestN=0;
-  rows.forEach(function(r){
+  /* Placeholder prompts ("GPT", "Unknown", very short stubs) never
+     vote in consensus or generate outfit/pose proposals. If every
+     prompt is a placeholder there is no Appearance to propose. */
+  var realRows=rows.filter(function(r){return !r.placeholder;});
+  var placeholderCount=rows.length-realRows.length;
+  /* Consensus appearance: majority exact text wins; ties prefer the
+     higher-confidence split, then the longer (more specific) text. */
+  var candidates={},confidenceRank={low:1,medium:2,high:3};
+  realRows.forEach(function(r){
     var a=r.split.appearance.trim();if(!a)return;
-    counts[a]=(counts[a]||0)+1;
-    if(counts[a]>bestN){bestN=counts[a];best=a;}});
-  var variants=Object.keys(counts).length;
+    if(!candidates[a])candidates[a]={text:a,count:0,rank:0};
+    candidates[a].count++;
+    candidates[a].rank=Math.max(candidates[a].rank,
+      confidenceRank[r.split.confidence]||0);});
+  var ranked=Object.keys(candidates).map(function(k){return candidates[k];})
+    .sort(function(x,y){
+      return y.count-x.count||y.rank-x.rank||
+        y.text.length-x.text.length||x.text.localeCompare(y.text);});
+  var best=ranked.length?ranked[0].text:"";
+  var variants=ranked.length;
   var catLabel={};(c.categoryDefs||[]).forEach(function(d){catLabel[d.id]=d.label;});
   var outfitSeen={},outfits=[],perCat={};
-  rows.forEach(function(r){
+  realRows.forEach(function(r){
     var desc=r.split.attire.trim();if(!desc)return;
     var key=(r.categoryId||"")+"|"+desc.toLowerCase().replace(/\s+/g," ");
     if(outfitSeen[key])return;outfitSeen[key]=true;
@@ -1236,15 +1261,19 @@ function migrationProposal(ch,catalogue){
       description:desc,categoryId:r.categoryId,grooming:"",tags:[],
       source:"migrated"});});
   var flags=[];
-  rows.forEach(function(r){r.split.flags.forEach(function(f){
+  realRows.forEach(function(r){r.split.flags.forEach(function(f){
     if(flags.indexOf(f)<0)flags.push(f);});});
+  if(placeholderCount)flags.push(placeholderCount+" placeholder prompt(s) ignored");
+  if(!realRows.length)flags.push("no real prompt to migrate");
   if(variants>1)flags.push(variants+" appearance variants across assets");
-  var confidence=rows.length&&rows.every(function(r){
+  var confidence=realRows.length&&realRows.every(function(r){
       return r.split.confidence==="high";})&&variants<=1?"high":
     (best&&outfits.length?"medium":"low");
   if(confidence!=="high"&&!flags.length)flags.push("review recommended");
-  return {character:ch,rows:rows,appearance:best,appearanceVariants:variants,
-    outfits:outfits,confidence:confidence,flags:flags};}
+  return {character:ch,rows:rows,realRows:realRows,
+    placeholderCount:placeholderCount,appearance:best,
+    appearanceVariants:variants,outfits:outfits,
+    confidence:confidence,flags:flags};}
 function migrationConfidenceBadge(conf){
   return conf==="high"?'<span class="badge">✓ High confidence</span>':
     conf==="medium"?'<span class="badge issue">⚠ Medium confidence</span>':
@@ -1277,6 +1306,9 @@ function migrationHtml(){
     return h;}
   var ch=entry.character,prop=migrationProposal(ch);
   var existing=promptProfileOf(ch);
+  /* A placeholder saved as Appearance by an earlier review is not
+     identity text; do not let it prefill over the real consensus. */
+  if(migrationPromptIsPlaceholder(existing.appearance,true))existing.appearance="";
   var cats=cat().categoryDefs.slice().sort(function(x,y){
     return (x.sortOrder||0)-(y.sortOrder||0);});
   h+='<section class="panel" data-migration-character="'+esc(ch.id)+'">'+
@@ -1321,9 +1353,26 @@ function migrationHtml(){
       '<textarea data-mig-field="description" rows="3">'+esc(o.description)+'</textarea></div>'+
       '<div class="field"><label>Grooming</label><input data-mig-field="grooming" value=""></div>'+
       '</div></div>';});
-  h+='<h3>🖼 Per-image pose / setting ('+prop.rows.length+')</h3>';
+  h+='<h3>🖼 Per-image pose / setting ('+prop.realRows.length+')</h3>';
   prop.rows.forEach(function(r){
     var key="asset-"+r.asset.id,expanded=!!state.migrationExpanded[key];
+    if(r.placeholder){
+      /* Read-only transparency card: no pose/setting proposal and
+         nothing for collectMigrationValues/accept to write. */
+      h+='<div class="outfit-card'+(expanded?" expanded":"")+'" data-migration-placeholder '+
+        'data-asset-id="'+esc(r.asset.id)+'">'+
+        '<button type="button" class="ghost small" data-action="migration-toggle" data-id="'+
+        esc(key)+'" aria-expanded="'+expanded+'"><span data-expand-chevron>'+
+        (expanded?"▾":"▸")+'</span> '+esc(r.asset.title||r.asset.id)+
+        ' <span class="badge issue">○ Placeholder prompt ignored</span>'+
+        ' <span data-expand-label>'+(expanded?"Collapse":"Expand")+'</span></button>'+
+        '<div data-card-body'+(expanded?"":" hidden")+'>'+
+        '<p class="muted small-text">Placeholder prompts do not vote in Appearance '+
+        'consensus and do not generate outfit or pose/setting proposals.</p>'+
+        '<details><summary>Original confirmed prompt (unchanged)</summary><p class="small-text">'+
+        esc(r.asset.prompt)+'</p></details>'+
+        '</div></div>';
+      return;}
     h+='<div class="outfit-card'+(expanded?" expanded":"")+'" data-migration-asset '+
       'data-asset-id="'+esc(r.asset.id)+'" data-category-id="'+esc(r.categoryId||"")+'">'+
       '<button type="button" class="ghost small" data-action="migration-toggle" data-id="'+
@@ -11875,6 +11924,7 @@ window.AnansiGallery={state:state,renderAll:renderAll,newCatalogue:newCatalogue,
   applyWardrobeFilter:applyWardrobeFilter,
   saveWardrobe:saveWardrobe,
   splitPromptHeuristic:splitPromptHeuristic,migrationSentences:migrationSentences,
+  migrationPromptIsPlaceholder:migrationPromptIsPlaceholder,
   normalizePromptMigration:normalizePromptMigration,
   migrationAssetsForCharacter:migrationAssetsForCharacter,
   migrationQueue:migrationQueue,migrationProgress:migrationProgress,

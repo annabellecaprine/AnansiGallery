@@ -212,6 +212,103 @@ function migCatalogue(){
     assert(prop.outfits.every(o=>o.source==="migrated"));
     assert.strictEqual(prop.confidence,"high", prop.flags.join());
   });
+  await test("proposal: America Chavez placeholder cannot outvote real prompt", () => {
+    state.cat=migCatalogue();
+    const americaPrompt="American superhero comic illustration of a powerful athletic young adult Latina woman with warm medium-brown skin, dark brown eyes, thick shoulder-length dark brown hair and strong expressive eyebrows. Wearing a cropped blue denim jacket over a fitted navy-blue shirt featuring a large white five-pointed star across the chest, red and white striped accents, fitted dark denim jeans and red high-top sneakers. Confident, independent expression with a slightly defiant smile, one hand resting on her hip. Subtle glowing blue star-shaped dimensional energy in the background. Standing inside a modern superhero headquarters. Single character portrait, three-quarter body composition. Highly detailed hand-inked American superhero comic artwork, bold variable-weight outlines, intricate crosshatching, rich saturated colors, dramatic directional lighting and natural adult anatomy.";
+    state.cat.characters.push({id:"ch-america",universeId:"u1",
+      name:"America Chavez",alias:"",baseDescription:"",priority:"Normal",
+      coverAssetId:null,sortOrder:3});
+    state.cat.assets.push(
+      asset("a-america-placeholder","America — placeholder","GPT"),
+      asset("a-america-real","America — Costume",americaPrompt));
+    state.cat.placements.push(
+      {id:"p-america-placeholder",assetId:"a-america-placeholder",
+       collectionType:"character",collectionId:"ch-america",
+       categoryId:"cat-costume",isPrimary:true},
+      {id:"p-america-real",assetId:"a-america-real",
+       collectionType:"character",collectionId:"ch-america",
+       categoryId:"cat-costume",isPrimary:true});
+    AG.normalizeCatalogue(state.cat);
+    const america=state.cat.characters.find(c=>c.id==="ch-america");
+    const prop=AG.migrationProposal(america,state.cat);
+    assert(prop.appearance.includes("Latina woman"), prop.appearance);
+    assert.notStrictEqual(prop.appearance,"GPT");
+    assert.strictEqual(prop.appearanceVariants,1,
+      "placeholder is not an appearance variant");
+    assert.strictEqual(prop.placeholderCount,1);
+    assert.strictEqual(prop.realRows.length,1);
+    assert.strictEqual(prop.outfits.length,1);
+    assert(prop.outfits[0].description.includes("denim jacket"));
+    assert.strictEqual(prop.confidence,"high", prop.flags.join("; "));
+    assert(!prop.flags.some(f=>f.includes("appearance variants")), prop.flags.join());
+    assert(!prop.flags.some(f=>f.includes("no attire")), prop.flags.join());
+    /* Even a placeholder saved by an earlier buggy review must not
+       prefill over the real consensus in the review UI. */
+    america.promptProfile={appearance:"GPT",signature:"",palette:"",outfits:[]};
+    state.migrationExpanded={}; state.migrationCharacterId="ch-america";
+    const h=AG.migrationHtml();
+    assert(h.includes("America Chavez"));
+    assert(h.includes("Latina woman"), "real appearance in review field");
+    assert(!h.includes(">GPT</textarea>"), "GPT not proposed as Appearance");
+    assert(h.includes("Placeholder prompt ignored"));
+    assert(h.includes("Per-image pose / setting (1)"));
+    assert.strictEqual(h.split("data-migration-asset").length-1,1,
+      "only the real asset gets a pose/setting proposal");
+    assert.strictEqual(h.split("data-migration-placeholder").length-1,1);
+  });
+  await test("proposal: placeholder-only character has blank appearance, low confidence", () => {
+    state.cat=migCatalogue(); AG.normalizeCatalogue(state.cat);
+    const zed=state.cat.characters.find(c=>c.id==="ch-zed");
+    const prop=AG.migrationProposal(zed,state.cat);
+    assert.strictEqual(prop.appearance,"");
+    assert.strictEqual(prop.appearanceVariants,0);
+    assert.strictEqual(prop.outfits.length,0);
+    assert.strictEqual(prop.realRows.length,0);
+    assert.strictEqual(prop.placeholderCount,1);
+    assert.strictEqual(prop.confidence,"low");
+    assert(prop.flags.some(f=>f.includes("placeholder")), prop.flags.join());
+    assert.strictEqual(AG.migrationPromptIsPlaceholder("Unknown"),true);
+    assert.strictEqual(AG.migrationPromptIsPlaceholder("Wearing a red dress."),true);
+    assert.strictEqual(AG.migrationPromptIsPlaceholder(PROMPT_DICK),false);
+  });
+  await test("proposal: consensus majority, then confidence/longest on ties", () => {
+    state.cat=migCatalogue();
+    const medium="A tall adult woman with long silver hair and violet eyes. Wearing a black evening gown with silver embroidery.";
+    const medium2="A tall adult woman with long silver hair and violet eyes. Wearing a tailored white business suit with a violet blouse.";
+    state.cat.characters.push(
+      {id:"ch-tie",universeId:"u1",name:"Tie Case",alias:"",
+       baseDescription:"",priority:"Normal",coverAssetId:null,sortOrder:3},
+      {id:"ch-majority",universeId:"u1",name:"Majority Case",alias:"",
+       baseDescription:"",priority:"Normal",coverAssetId:null,sortOrder:4});
+    state.cat.assets.push(
+      asset("a-tie-medium","Tie — Dinner",medium),
+      asset("a-tie-high","Tie — Costume",PROMPT_DICK),
+      asset("a-majority-1","Majority — Dinner",medium),
+      asset("a-majority-2","Majority — Casual",medium2),
+      asset("a-majority-high","Majority — Costume",PROMPT_DICK));
+    state.cat.placements.push(
+      {id:"p-tie-1",assetId:"a-tie-medium",collectionType:"character",
+       collectionId:"ch-tie",categoryId:"cat-dinner",isPrimary:true},
+      {id:"p-tie-2",assetId:"a-tie-high",collectionType:"character",
+       collectionId:"ch-tie",categoryId:"cat-costume",isPrimary:true},
+      {id:"p-majority-1",assetId:"a-majority-1",collectionType:"character",
+       collectionId:"ch-majority",categoryId:"cat-dinner",isPrimary:true},
+      {id:"p-majority-2",assetId:"a-majority-2",collectionType:"character",
+       collectionId:"ch-majority",categoryId:"cat-casual",isPrimary:true},
+      {id:"p-majority-3",assetId:"a-majority-high",collectionType:"character",
+       collectionId:"ch-majority",categoryId:"cat-costume",isPrimary:true});
+    AG.normalizeCatalogue(state.cat);
+    const tie=AG.migrationProposal(
+      state.cat.characters.find(c=>c.id==="ch-tie"),state.cat);
+    assert(tie.appearance.includes("jet-black hair"),
+      "1-1 tie prefers high-confidence appearance: "+tie.appearance);
+    assert.strictEqual(tie.appearanceVariants,2);
+    const majority=AG.migrationProposal(
+      state.cat.characters.find(c=>c.id==="ch-majority"),state.cat);
+    assert(majority.appearance.includes("silver hair"),
+      "majority appearance still wins: "+majority.appearance);
+    assert.strictEqual(majority.appearanceVariants,2);
+  });
   await test("queue/progress: only prompted primary characters eligible", () => {
     state.cat=migCatalogue(); AG.normalizeCatalogue(state.cat);
     const q=AG.migrationQueue(state.cat);

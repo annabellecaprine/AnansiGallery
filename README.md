@@ -104,7 +104,10 @@ gated save. Slice 2 adds prompt migration: a deterministic heuristic
 splitter (Appearance → "Wearing…" attire → pose/setting, style tail
 recognized; opening style prefixes and costume-noun attire handled)
 proposes a consensus Appearance, named outfits per category, and
-per-image pose/setting, reviewed character-by-character in the
+per-image pose/setting (placeholder prompts such as "GPT"/"Unknown"
+or very short stubs are ignored for consensus and proposals; a
+placeholder-only character proposes blank Appearance at low
+confidence), reviewed character-by-character in the
 🔀 Prompt migration view (sidebar badge shows remaining). Confidence
 is icon+text with flags spelled out; outfit/asset cards are collapsed
 by default. Accept merges into any existing profile without
