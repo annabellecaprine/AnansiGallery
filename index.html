@@ -773,7 +773,92 @@ function newCatalogue(){var t=nowIso();return {schemaVersion:1,revision:0,create
   universes:[],categoryDefs:defaultCategoryDefs(),characters:[],characterCategories:[],
   recipes:[defaultRecipe()],assets:[],placements:[],assetCharacters:[],recentCharacterIds:[],
   ensembles:[],projects:[],ensembleMembers:[],projectMembers:[],recentEnsembleIds:[],recentProjectIds:[],
-  trashedAssets:[],nearDupIgnore:[],dupNameIgnore:[],deletedRecords:[],deletedProjects:[],lastUndo:null};}
+  trashedAssets:[],nearDupIgnore:[],dupNameIgnore:[],deletedRecords:[],deletedProjects:[],lastUndo:null,
+  promptPresets:{poses:[],settings:[],interactions:[]}};}
+/* ===== Prompt Builder slice 1: additive prompt-component schema =====
+   (spec v1.0, Bradley Dec 27, 2026) asset.prompt stays the canonical
+   assembled string; these fields are components/provenance only.
+   Malformed additive data is dropped on load, never bricks a catalogue:
+   character.promptProfile, recipe.promptTemplate, asset.promptParts,
+   catalogue.promptPresets (global, universe-taggable). */
+function promptStr(v){return typeof v==="string"?v:"";}
+function promptStrMap(v){
+  var out={};
+  if(!v||typeof v!=="object"||Array.isArray(v))return out;
+  Object.keys(v).forEach(function(k){
+    if(typeof v[k]==="string"&&v[k].trim())out[k]=v[k];});
+  return out;}
+function normalizePromptProfile(p){
+  if(!p||typeof p!=="object"||Array.isArray(p))return null;
+  var out={appearance:promptStr(p.appearance),signature:promptStr(p.signature),
+    palette:promptStr(p.palette),
+    attireByCategory:promptStrMap(p.attireByCategory),
+    groomingByCategory:promptStrMap(p.groomingByCategory)};
+  if(["manual","migrated","llm"].indexOf(p.source)>=0)out.source=p.source;
+  if(["high","low"].indexOf(p.confidence)>=0)out.confidence=p.confidence;
+  var empty=!out.appearance.trim()&&!out.signature.trim()&&!out.palette.trim()&&
+    !Object.keys(out.attireByCategory).length&&
+    !Object.keys(out.groomingByCategory).length;
+  return empty?null:out;}
+var PROMPT_ASSEMBLY_FIELDS=["opening","appearance","signature","palette",
+  "attire","grooming","pose","setting","text","interaction","composition","avoid"];
+function normalizePromptTemplate(t){
+  if(!t||typeof t!=="object"||Array.isArray(t))return null;
+  var out={opening:promptStr(t.opening),composition:promptStr(t.composition),
+    avoid:promptStr(t.avoid)};
+  if(Array.isArray(t.assemblyOrder)){
+    var order=t.assemblyOrder.filter(function(f,i){
+      return PROMPT_ASSEMBLY_FIELDS.indexOf(f)>=0&&t.assemblyOrder.indexOf(f)===i;});
+    if(order.length)out.assemblyOrder=order;}
+  var empty=!out.opening.trim()&&!out.composition.trim()&&!out.avoid.trim()&&
+    !out.assemblyOrder;
+  return empty?null:out;}
+function normalizePromptParts(pp){
+  if(!pp||typeof pp!=="object"||Array.isArray(pp))return null;
+  var out={pose:promptStr(pp.pose),setting:promptStr(pp.setting),
+    text:promptStr(pp.text),interaction:promptStr(pp.interaction)};
+  if(Array.isArray(pp.cast)){
+    out.cast=pp.cast.filter(function(m){
+      return m&&typeof m==="object"&&typeof m.characterId==="string"&&m.characterId;
+    }).map(function(m){
+      var c={characterId:m.characterId};
+      if(typeof m.placement==="string"&&m.placement)c.placement=m.placement;
+      if(typeof m.role==="string"&&m.role)c.role=m.role;
+      if(m.foreground===true)c.foreground=true;
+      return c;});
+    if(!out.cast.length)delete out.cast;}
+  if(pp.assembledFrom&&typeof pp.assembledFrom==="object"&&
+     !Array.isArray(pp.assembledFrom)){
+    var af={};
+    ["characterId","categoryId","recipeId"].forEach(function(k){
+      if(typeof pp.assembledFrom[k]==="string"&&pp.assembledFrom[k])
+        af[k]=pp.assembledFrom[k];});
+    if(Object.keys(af).length)out.assembledFrom=af;}
+  var empty=!out.pose.trim()&&!out.setting.trim()&&!out.text.trim()&&
+    !out.interaction.trim()&&!out.cast&&!out.assembledFrom;
+  return empty?null:out;}
+function normalizePromptPresetList(v){
+  if(!Array.isArray(v))return [];
+  return v.filter(function(x){
+    return x&&typeof x==="object"&&typeof x.id==="string"&&x.id&&
+      typeof x.text==="string"&&x.text.trim();
+  }).map(function(x){
+    var out={id:x.id,name:promptStr(x.name),text:x.text};
+    if(Array.isArray(x.universeIds)){
+      var u=x.universeIds.filter(function(id,i){
+        return typeof id==="string"&&id&&x.universeIds.indexOf(id)===i;});
+      if(u.length)out.universeIds=u;}
+    return out;});}
+function normalizePromptPresets(p){
+  if(!p||typeof p!=="object"||Array.isArray(p))
+    return {poses:[],settings:[],interactions:[]};
+  return {poses:normalizePromptPresetList(p.poses),
+    settings:normalizePromptPresetList(p.settings),
+    interactions:normalizePromptPresetList(p.interactions)};}
+function promptProfileOf(ch){
+  return (ch&&normalizePromptProfile(ch.promptProfile))||
+    {appearance:"",signature:"",palette:"",attireByCategory:{},
+     groomingByCategory:{}};}
 /* validateCatalogue lives in the SAFETY-PURE section above. */
 /* Backward-compatible/* Backward-compatible defaults, applied on every load/restore. */
 function normalizeCatalogue(c){
@@ -785,6 +870,18 @@ function normalizeCatalogue(c){
     if(r.coverAssetId===undefined)r.coverAssetId=null;
     if(r.sortOrder==null)r.sortOrder=0;});
   c.placements.forEach(function(p){if(p.categoryId===undefined)p.categoryId=null;});
+  /* Prompt Builder slice 1 additive fields: absent in old catalogues,
+     malformed values dropped, valid values preserved verbatim. */
+  c.promptPresets=normalizePromptPresets(c.promptPresets);
+  c.characters.forEach(function(ch){
+    var prof=normalizePromptProfile(ch.promptProfile);
+    if(prof)ch.promptProfile=prof;else delete ch.promptProfile;});
+  c.recipes.forEach(function(r){
+    var tpl=normalizePromptTemplate(r.promptTemplate);
+    if(tpl)r.promptTemplate=tpl;else delete r.promptTemplate;});
+  c.assets.forEach(function(a){
+    var parts=normalizePromptParts(a.promptParts);
+    if(parts)a.promptParts=parts;else delete a.promptParts;});
   c.lastUndo=normalizeLastUndoShape(c.lastUndo);
   return c;}
 /* Restore the persisted one-level undo into the dock state after load. */
@@ -2272,6 +2369,65 @@ function clearDeletedRecords(){
   return mutate(function(){cat().deletedRecords=[];clearLastUndoIf("delete-record",null);});}
 function clearDeletedProjects(){
   return mutate(function(){cat().deletedProjects=[];clearLastUndoIf("delete-projects",null);});}
+/* Prompt Builder slice 1 fields UI: identity components on the
+   character (Appearance/Signature/Palette + Attire/Grooming per
+   category). Text + icon state, never color alone. Saving goes
+   through gated mutate; asset.prompt strings are untouched. */
+function promptFieldBadge(val){
+  return String(val||"").trim()
+    ?'<span class="badge prompt-done">✓ ● Filled</span>'
+    :'<span class="badge">○ Empty</span>';}
+function promptProfileHtml(ch){
+  var prof=promptProfileOf(ch);
+  var cats=cat().categoryDefs.slice()
+    .sort(function(x,y){return (x.sortOrder||0)-(y.sortOrder||0);});
+  var attireFilled=cats.filter(function(c){
+    return String(prof.attireByCategory[c.id]||"").trim();}).length;
+  var h='<section class="panel" id="prompt-profile"><h2>✎ Prompt profile — reusable components</h2>'+
+    '<p class="muted small-text" style="margin-top:0">Identity pieces the Prompt Builder '+
+    'will assemble (slice 3). <strong>Appearance</strong> stays stable across every image; '+
+    '<strong>Attire</strong> and <strong>Grooming</strong> are stored per category, so a '+
+    'Dinner look never rewrites the Costume. Existing image prompts are not changed. '+
+    'Attire filled: <strong>'+attireFilled+'/'+cats.length+' categories</strong>.</p>'+
+    '<div class="field"><label for="pp-appearance">Appearance '+promptFieldBadge(prof.appearance)+
+    ' <span class="faint">(age, build, face, hair, eyes, distinguishing anatomy)</span></label>'+
+    '<textarea id="pp-appearance" rows="3" placeholder="Stable physical identity…">'+
+    esc(prof.appearance)+'</textarea></div>'+
+    '<div class="grid2"><div class="field"><label for="pp-signature">Signature '+
+    promptFieldBadge(prof.signature)+
+    ' <span class="faint">(the one visual tell in every image)</span></label>'+
+    '<textarea id="pp-signature" rows="2" placeholder="Scar, emblem placement, hair silhouette…">'+
+    esc(prof.signature)+'</textarea></div>'+
+    '<div class="field"><label for="pp-palette">Palette '+promptFieldBadge(prof.palette)+
+    ' <span class="faint">(color anchors)</span></label>'+
+    '<textarea id="pp-palette" rows="2" placeholder="Colors that keep variants recognizably them…">'+
+    esc(prof.palette)+'</textarea></div></div>';
+  cats.forEach(function(c){
+    h+='<h3 style="margin:16px 0 8px">'+esc(c.label)+' attire '+
+      promptFieldBadge(prof.attireByCategory[c.id])+'</h3>'+
+      '<div class="grid2"><div class="field"><label for="pp-attire-'+esc(c.id)+'">Attire — '+
+      esc(c.label)+' <span class="faint">(clothing, costume, accessories, equipment)</span></label>'+
+      '<textarea id="pp-attire-'+esc(c.id)+'" rows="2" placeholder="What they wear for '+
+      esc(c.label)+'…">'+esc(prof.attireByCategory[c.id]||"")+'</textarea></div>'+
+      '<div class="field"><label for="pp-grooming-'+esc(c.id)+'">Grooming variant — '+
+      esc(c.label)+' '+promptFieldBadge(prof.groomingByCategory[c.id])+
+      ' <span class="faint">(hair up/down, mask on/off)</span></label>'+
+      '<textarea id="pp-grooming-'+esc(c.id)+'" rows="2" placeholder="Presentation for '+
+      esc(c.label)+'…">'+esc(prof.groomingByCategory[c.id]||"")+'</textarea></div></div>';});
+  h+='<div class="btn-row"><button type="button" data-action="save-prompt-profile" data-id="'+
+    esc(ch.id)+'">Save prompt profile</button>'+
+    '<span class="muted small-text" id="pp-feedback" role="status"></span></div></section>';
+  return h;}
+function savePromptProfile(charId,values){
+  return mutate(function(){
+    var ch=characterById(charId);
+    if(!ch)throw new Error("Character no longer exists.");
+    var prof=normalizePromptProfile({
+      appearance:values.appearance,signature:values.signature,
+      palette:values.palette,attireByCategory:values.attireByCategory,
+      groomingByCategory:values.groomingByCategory,source:"manual"});
+    if(prof)ch.promptProfile=prof;else delete ch.promptProfile;
+  });}
 function characterHtml(){
   var ch=characterById(state.characterId);
   var cats=assignedCategories(ch.id);
@@ -2293,8 +2449,10 @@ function characterHtml(){
     '<strong class="grow">'+esc(ch.name)+'</strong>'+
     '<button type="button" class="secondary small" data-action="jump-to" data-target="all-images">🖼 Edit images &amp; prompts</button>'+
     '<button type="button" class="secondary small" data-action="jump-to" data-target="category-section">⬇ Import new image files</button>'+
+    '<button type="button" class="secondary small" data-action="jump-to" data-target="prompt-profile">✎ Prompt profile</button>'+
     '<button type="button" class="ghost small" data-action="jump-to" data-target="character-record">✎ Character record</button></div>';
   h+=allImagesHtml(ch);
+  h+=promptProfileHtml(ch);
 
   /* edit panel */
   h+='<section class="panel" id="character-record"><h2>Character record</h2><div class="grid3">'+
@@ -3584,6 +3742,16 @@ function recipesDialog(editId,notice){
     '<div class="field"><label for="rec-strength">LoRA strength</label><input id="rec-strength" inputmode="decimal" value="'+
       esc(r&&r.loraStrength!=null?r.loraStrength:"")+'" placeholder="0.8"></div></div>'+
     '<div class="field"><label for="rec-notes">Notes</label><textarea id="rec-notes" rows="2">'+esc(r?r.notes||"":"")+'</textarea></div>'+
+    '<h3 style="margin-top:16px">Prompt template <span class="faint">(Prompt Builder components)</span></h3>'+
+    '<div class="field"><label for="rec-opening">Opening <span class="faint">(establishes the style)</span></label>'+
+    '<textarea id="rec-opening" rows="2" placeholder="American superhero comic illustration…">'+
+    esc(r&&r.promptTemplate?r.promptTemplate.opening||"":"")+'</textarea></div>'+
+    '<div class="field"><label for="rec-composition">Composition &amp; Style <span class="faint">(framing, linework, color, lighting)</span></label>'+
+    '<textarea id="rec-composition" rows="2">'+
+    esc(r&&r.promptTemplate?r.promptTemplate.composition||"":"")+'</textarea></div>'+
+    '<div class="field"><label for="rec-avoid">Avoid <span class="faint">(steer away, phrased positively where possible)</span></label>'+
+    '<textarea id="rec-avoid" rows="2">'+
+    esc(r&&r.promptTemplate?r.promptTemplate.avoid||"":"")+'</textarea></div>'+
     '<div class="btn-row"><button type="button" data-action="save-recipe">'+(r?"Save recipe":"Add recipe")+'</button>'+
     (r?'<button type="button" class="ghost" data-action="open-recipes">Cancel edit</button>':"")+'</div>';
   openModal(h,true);
@@ -9248,6 +9416,21 @@ var actions={
       if(f)f.textContent=val.trim()?"✓ Prompt saved.":"✓ Prompt cleared — marked needed again.";
       var t2=document.getElementById("img-prompt-"+a.id);
       if(t2)t2.scrollIntoView({block:"center"});});},
+  "save-prompt-profile":function(el){
+    var ch=characterById(el.getAttribute("data-id"));if(!ch)return;
+    var values={appearance:$("pp-appearance").value,
+      signature:$("pp-signature").value,palette:$("pp-palette").value,
+      attireByCategory:{},groomingByCategory:{}};
+    cat().categoryDefs.forEach(function(c){
+      var a=document.getElementById("pp-attire-"+c.id);
+      var g=document.getElementById("pp-grooming-"+c.id);
+      if(a)values.attireByCategory[c.id]=a.value;
+      if(g)values.groomingByCategory[c.id]=g.value;});
+    savePromptProfile(ch.id,values).then(function(){
+      var f=document.getElementById("pp-feedback");
+      if(f)f.textContent="✓ Prompt profile saved.";
+      var t=document.getElementById("prompt-profile");
+      if(t)t.scrollIntoView({block:"start"});});},
   "clear-deleted-records":function(){
     var n=(cat().deletedRecords||[]).length;if(!n)return;
     confirmDialog("Clear deleted-record restore entries?",
@@ -9415,6 +9598,10 @@ var actions={
       r.name=name;r.platform=$("rec-platform").value.trim();
       r.baseModel=$("rec-model").value.trim();r.lora=$("rec-lora").value.trim();
       r.loraStrength=strength;r.notes=$("rec-notes").value;
+      var tpl=normalizePromptTemplate({opening:$("rec-opening").value,
+        composition:$("rec-composition").value,avoid:$("rec-avoid").value,
+        assemblyOrder:r.promptTemplate?r.promptTemplate.assemblyOrder:undefined});
+      if(tpl)r.promptTemplate=tpl;else delete r.promptTemplate;
       if(!state.importPanel.recipeId)state.importPanel.recipeId=r.id;
     },function(){recipesDialog(null);renderAll();});},
   "open-inbox":function(){state.view="inbox";ensureAssignDefaults();renderAll();window.scrollTo(0,0);},
@@ -10352,6 +10539,12 @@ window.AnansiGallery={state:state,renderAll:renderAll,newCatalogue:newCatalogue,
   computeDHash:computeDHash,hammingHex:hammingHex,nearDupGroups:nearDupGroups,dupNormName:dupNormName,dupNameTier:dupNameTier,
   duplicateNameGroups:duplicateNameGroups,duplicateNameData:duplicateNameData,
   dupFlagFor:dupFlagFor,duplicatesHtml:duplicatesHtml,dupPairKey:dupPairKey,
+  normalizePromptProfile:normalizePromptProfile,
+  normalizePromptTemplate:normalizePromptTemplate,
+  normalizePromptParts:normalizePromptParts,
+  normalizePromptPresets:normalizePromptPresets,
+  promptProfileOf:promptProfileOf,promptProfileHtml:promptProfileHtml,
+  savePromptProfile:savePromptProfile,
   promptStatusFor:promptStatusFor,promptProgress:promptProgress,promptLightHtml:promptLightHtml,
   scanNearDuplicates:scanNearDuplicates,integrityCheck:integrityCheck,
   integrityFix:integrityFix,catalogueSummary:catalogueSummary,

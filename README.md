@@ -60,7 +60,17 @@ labeled "Import NEW image files" to distinguish adding files from changing an
 existing image's category. Remove-from-collection, delete-record-only, and
 trash-file are labeled with their consequences; Maintenance counts all
 trash/deleted accumulation in one place and can clear restore records without
-touching files.
+touching files. Prompt Builder slice 1 (spec v1.0) adds the additive
+prompt-component schema — `character.promptProfile` (Appearance /
+Signature / Palette + Attire and Grooming per category),
+`recipe.promptTemplate` (Opening / Composition & Style / Avoid),
+`asset.promptParts` provenance, and global universe-taggable
+`catalogue.promptPresets` — with a Prompt profile editor high on the
+character page (✓ Filled / ○ Empty badges, attire x/y categories) and
+template fields in the recipe dialog. `asset.prompt` remains the
+canonical assembled string; old catalogues load unchanged and malformed
+additive data is dropped on load. Migration (slice 2) and the builder
+view (slice 3) are not built yet.
 
 - Specification: [docs/AnansiGallery-V1.2-Project-Specification.md](docs/AnansiGallery-V1.2-Project-Specification.md)
 - App: `index.html` (serve from HTTPS or `http://localhost` in Chrome/Edge;
@@ -82,4 +92,5 @@ node tests/nav.test.js           # sidebar order, universe tabs + memory
 node tests/duplicate-names.test.js # duplicate-name tiers, grouping, filters
 node tests/prompt-light.test.js  # prompt light derivation, override, progress
 node tests/image-mgmt-friction.test.js # all-images editor, category change, trash cleanup
+node tests/prompt-builder-slice1.test.js # prompt schema + profile fields UI
 ```
