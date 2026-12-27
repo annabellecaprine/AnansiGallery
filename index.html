@@ -163,6 +163,11 @@ main{padding:20px 22px 64px;min-width:0}
 .outfit-card h3{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
 .outfit-card .field{margin-bottom:10px}
 .outfit-card textarea{min-height:64px}
+.wardrobe-applicable{border:1.5px solid var(--line2);border-radius:12px;padding:12px 14px;margin:0 0 12px;background:var(--panel2)}
+.wardrobe-applicable h4{margin:0 0 6px;display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+.wardrobe-applicable p{margin:0 0 8px}
+.wardrobe-select{display:flex;gap:8px;align-items:center;margin:0 0 8px}
+.wardrobe-select input{width:22px;height:22px;min-height:22px;accent-color:var(--gold)}
 .empty-state{background:var(--panel);border:1px dashed var(--line2);border-radius:14px;padding:28px;text-align:center;color:var(--muted)}
 .empty-state p{margin:0 0 14px}
 
@@ -536,7 +541,7 @@ function validateCatalogue(c){
   for(var i=0;i<keys.length;i++){if(!Array.isArray(c[keys[i]]))return "Missing or invalid array: "+keys[i];}
   /* Optional-on-disk arrays (older catalogues load as-is); if present they
      must be arrays. normalizeCatalogue fills the defaults. */
-  var optKeys=["ensembles","projects","ensembleMembers","projectMembers","recentCharacterIds","recentEnsembleIds","recentProjectIds","trashedAssets","nearDupIgnore","dupNameIgnore","deletedRecords","deletedProjects"];
+  var optKeys=["ensembles","projects","ensembleMembers","projectMembers","recentCharacterIds","recentEnsembleIds","recentProjectIds","trashedAssets","nearDupIgnore","dupNameIgnore","deletedRecords","deletedProjects","wardrobe"];
   for(var j=0;j<optKeys.length;j++){
     if(c[optKeys[j]]!=null&&!Array.isArray(c[optKeys[j]]))return "Invalid array: "+optKeys[j];}
   if(typeof c.revision!=="number"||!isFinite(c.revision)||c.revision<0)
@@ -782,11 +787,13 @@ function defaultCategoryDefs(){return [
 function defaultRecipe(){return {id:uid(),name:"Tensor comic — Krea-2 + MK Brutal Dark Comics",
   platform:"Tensor",baseModel:"Krea-2 - Turbo (KREA_2)",lora:"MK Brutal Dark Comics DBX - krea2",
   loraStrength:0.8,notes:""};}
-function newCatalogue(){var t=nowIso();return {schemaVersion:1,revision:0,createdAt:t,updatedAt:t,
-  universes:[],categoryDefs:defaultCategoryDefs(),characters:[],characterCategories:[],
+function newCatalogue(){var t=nowIso(),cats=defaultCategoryDefs();
+  return {schemaVersion:1,revision:0,createdAt:t,updatedAt:t,
+  universes:[],categoryDefs:cats,characters:[],characterCategories:[],
   recipes:[defaultRecipe()],assets:[],placements:[],assetCharacters:[],recentCharacterIds:[],
   ensembles:[],projects:[],ensembleMembers:[],projectMembers:[],recentEnsembleIds:[],recentProjectIds:[],
   trashedAssets:[],nearDupIgnore:[],dupNameIgnore:[],deletedRecords:[],deletedProjects:[],lastUndo:null,
+  wardrobe:seedWardrobeOutfits(cats),
   promptPresets:{poses:[],settings:[],interactions:[]}};}
 /* ===== Prompt Builder: additive prompt-component schema =====
    (spec v1.0/v1.1 outfits, Bradley Dec 27, 2026) asset.prompt stays the canonical
@@ -815,24 +822,139 @@ function normalizeOutfitTags(v){
     var tag=t.trim();
     if(tag&&out.indexOf(tag)<0)out.push(tag);});
   return out;}
+function normalizeOutfitShape(o){
+  if(!o||typeof o!=="object"||Array.isArray(o))return null;
+  if(typeof o.id!=="string"||!o.id.trim())return null;
+  var name=promptStr(o.name),description=promptStr(o.description);
+  if(!name.trim()&&!description.trim())return null;
+  return {id:o.id,name:name,description:description,
+    categoryId:(typeof o.categoryId==="string"&&o.categoryId.trim())
+      ?o.categoryId.trim():null,
+    grooming:promptStr(o.grooming),tags:normalizeOutfitTags(o.tags),
+    source:["manual","migrated","llm","seeded"].indexOf(o.source)>=0?o.source:"manual"};}
 function normalizePromptOutfits(v){
   if(!Array.isArray(v))return [];
   var seen={},seenDefault=false,out=[];
   v.forEach(function(o){
-    if(!o||typeof o!=="object"||Array.isArray(o))return;
-    if(typeof o.id!=="string"||!o.id.trim()||seen[o.id])return;
-    var name=promptStr(o.name),description=promptStr(o.description);
-    if(!name.trim()&&!description.trim())return;
-    seen[o.id]=true;
-    var outfit={id:o.id,name:name,description:description,
-      categoryId:(typeof o.categoryId==="string"&&o.categoryId.trim())
-        ?o.categoryId.trim():null,
-      grooming:promptStr(o.grooming),tags:normalizeOutfitTags(o.tags),
-      source:["manual","migrated","llm"].indexOf(o.source)>=0?o.source:"manual"};
+    var outfit=normalizeOutfitShape(o);
+    if(!outfit||seen[outfit.id])return;
+    seen[outfit.id]=true;
     /* At most one default: the first default outfit wins. */
     if(o.default===true&&!seenDefault){outfit.default=true;seenDefault=true;}
     out.push(outfit);});
   return out;}
+/* Wardrobe scopes (spec v1.2, Bradley Dec 27, 2026): three levels of
+   wardrobe. Character-specific outfits stay on promptProfile.outfits
+   (scope "character" implicit); catalogue.wardrobe[] holds the shared
+   levels — "universal" (anyone: tuxedo, evening gown...) and "team"
+   (organization outfits scoped by ensembleIds and/or universeIds:
+   X-Men training uniform, Starfleet uniform...). Same outfit shape
+   plus scope/owner refs. Resolution by name: character > team >
+   universal, so a character's own "Training uniform" shadows the
+   team's, which shadows a universal one. */
+function normalizeOwnerIds(v){
+  if(!Array.isArray(v))return [];
+  var out=[];
+  v.forEach(function(id){
+    if(typeof id==="string"&&id.trim()&&out.indexOf(id.trim())<0)
+      out.push(id.trim());});
+  return out;}
+function normalizeWardrobeOutfits(v){
+  if(!Array.isArray(v))return [];
+  var seen={},out=[];
+  v.forEach(function(o){
+    var outfit=normalizeOutfitShape(o);
+    if(!outfit||seen[outfit.id])return;
+    seen[outfit.id]=true;
+    outfit.scope=o.scope==="team"?"team":"universal";
+    outfit.ensembleIds=outfit.scope==="team"?normalizeOwnerIds(o.ensembleIds):[];
+    outfit.universeIds=outfit.scope==="team"?normalizeOwnerIds(o.universeIds):[];
+    out.push(outfit);});
+  return out;}
+/* Starter universal wardrobe (the five Bradley named). Seeded only
+   when catalogue.wardrobe is absent (new or pre-v1.2 catalogue); an
+   explicit empty array stays empty, so deleting every seed sticks.
+   Seeds are ordinary editable/deletable entries. */
+function seedWardrobeOutfits(categoryDefs){
+  var byKey={};
+  (Array.isArray(categoryDefs)?categoryDefs:[]).forEach(function(c){
+    if(c&&typeof c.id==="string"&&c.id&&typeof c.key==="string")byKey[c.key]=c.id;});
+  function seed(id,name,description,catKey,tags){
+    return {id:"seed-"+id,name:name,description:description,
+      categoryId:byKey[catKey]||null,grooming:"",tags:tags,source:"seeded",
+      scope:"universal",ensembleIds:[],universeIds:[]};}
+  return [
+    seed("tuxedo","Tuxedo",
+      "classic black tuxedo with satin lapels, white dress shirt, black bow tie, cummerbund, polished black dress shoes",
+      "dinner",["formal","evening"]),
+    seed("little-black-dress","Little black dress",
+      "elegant little black cocktail dress, simple neckline, heels, minimal jewelry",
+      "dinner",["formal","evening"]),
+    seed("business-suit","Business suit",
+      "tailored business suit with dress shirt and tie, polished dress shoes",
+      "casual",["formal","work"]),
+    seed("pajamas","Pajamas",
+      "comfortable pajamas, soft sleep shirt and pajama pants, bare feet or slippers",
+      "casual",["sleep","home"]),
+    seed("evening-gown","Evening gown",
+      "floor-length evening gown with elegant draping, formal heels, evening jewelry",
+      "dinner",["formal","evening"])];}
+function normalizeWardrobe(v,categoryDefs){
+  if(v===undefined)return seedWardrobeOutfits(categoryDefs);
+  return normalizeWardrobeOutfits(v);}
+function wardrobeScopeLabel(scope){
+  return scope==="character"?"👤 Character-specific":
+    scope==="team"?"👥 Team / Organization":"🌐 Universal";}
+function outfitNameKey(name){
+  return String(name||"").trim().toLowerCase().replace(/\s+/g," ");}
+/* Shared wardrobe applicable to a character: every universal outfit,
+   plus team outfits whose ensembleIds include an ensemble the
+   character belongs to or whose universeIds include their universe.
+   catalogue defaults to the live catalogue; pass one for pure use. */
+function applicableWardrobeForCharacter(ch,catalogue){
+  var c=catalogue||(typeof state!=="undefined"?state.cat:null);
+  if(!ch||!c)return [];
+  var wardrobe=normalizeWardrobe(c.wardrobe,c.categoryDefs);
+  var ensembleIds={};
+  (c.ensembleMembers||[]).forEach(function(m){
+    if(m&&m.characterId===ch.id)ensembleIds[m.ensembleId]=true;});
+  return wardrobe.filter(function(o){
+    if(o.scope==="universal")return true;
+    if(o.ensembleIds.some(function(id){return ensembleIds[id];}))return true;
+    return !!(ch.universeId&&o.universeIds.indexOf(ch.universeId)>=0);});}
+/* Every outfit a character can wear, best scope first, with same-name
+   shadowing resolved character > team > universal. Entries:
+   {outfit,scope,shadowedBy} — shadowedBy is the winning scope when a
+   broader-scope outfit loses to a narrower one of the same name. */
+function availableOutfitsForCharacter(ch,catalogue){
+  var c=catalogue||(typeof state!=="undefined"?state.cat:null);
+  if(!ch||!c)return [];
+  var prof=normalizePromptProfile(ch.promptProfile,c.categoryDefs)||{outfits:[]};
+  var applicable=applicableWardrobeForCharacter(ch,c);
+  var entries=[];
+  prof.outfits.forEach(function(o){
+    entries.push({outfit:o,scope:"character",shadowedBy:null});});
+  applicable.filter(function(o){return o.scope==="team";}).forEach(function(o){
+    entries.push({outfit:o,scope:"team",shadowedBy:null});});
+  applicable.filter(function(o){return o.scope==="universal";}).forEach(function(o){
+    entries.push({outfit:o,scope:"universal",shadowedBy:null});});
+  var winnerByName={};
+  entries.forEach(function(e){
+    var key=outfitNameKey(e.outfit.name);
+    if(!key)return;
+    if(winnerByName[key])e.shadowedBy=winnerByName[key];
+    else winnerByName[key]=e.scope;});
+  return entries;}
+/* Resolve one outfit by name for the builder (slice 3 consumes this):
+   character-specific beats team beats universal. Null when absent. */
+function resolveOutfitForCharacter(ch,name,catalogue){
+  var key=outfitNameKey(name);
+  if(!key)return null;
+  var entries=availableOutfitsForCharacter(ch,catalogue);
+  for(var i=0;i<entries.length;i++)
+    if(!entries[i].shadowedBy&&outfitNameKey(entries[i].outfit.name)===key)
+      return {outfit:entries[i].outfit,scope:entries[i].scope};
+  return null;}
 function legacyOutfits(attireByCategory,groomingByCategory,categoryDefs,existingIds){
   var attire=promptStrMap(attireByCategory),grooming=promptStrMap(groomingByCategory);
   var defs=Array.isArray(categoryDefs)?categoryDefs.filter(function(c){
@@ -946,6 +1068,9 @@ function normalizeCatalogue(c){
   /* Prompt Builder slice 1 additive fields: absent in old catalogues,
      malformed values dropped, valid values preserved verbatim. */
   c.promptPresets=normalizePromptPresets(c.promptPresets);
+  /* Wardrobe scopes v1.2: absent -> seeded universal starters;
+     explicit [] stays empty; malformed entries dropped. */
+  c.wardrobe=normalizeWardrobe(c.wardrobe,c.categoryDefs||[]);
   c.characters.forEach(function(ch){
     var prof=normalizePromptProfile(ch.promptProfile,c.categoryDefs||[]);
     if(prof)ch.promptProfile=prof;else delete ch.promptProfile;});
@@ -1657,6 +1782,7 @@ function renderAll(){renderToolbar();renderBanners();setSaveStatus();syncToolbar
      state.view==="issues"?issuesHtml():
      state.view==="duplicates"?duplicatesHtml():
      state.view==="maintenance"?maintenanceHtml():
+     state.view==="wardrobe"?wardrobeHtml():
      state.view==="character"&&characterById(state.characterId)?characterHtml():
      state.view==="ensembles"?collectionListHtml("ensemble"):
      state.view==="ensemble"&&ensembleById(state.ensembleId)?collectionDetailHtml("ensemble",ensembleById(state.ensembleId)):
@@ -1734,6 +1860,8 @@ function sidebarHtml(){
     navItem("nav-projects","🗂 Projects",
       state.view==="projects"||state.view==="project",
       '<span class="count">'+cat().projects.length+'</span>')+
+    navItem("nav-wardrobe","👔 Wardrobe",state.view==="wardrobe",
+      '<span class="count">'+(cat().wardrobe||[]).length+' shared</span>')+
     '<h2 style="margin-top:18px">Retrieval</h2>'+
     navItem("nav-search","🔎 Search",state.view==="search",
       '<span class="kbd" aria-hidden="true">/</span>')+
@@ -2587,6 +2715,7 @@ function promptProfileHtml(ch){
   prof.outfits.forEach(function(o){
     var vi=visible.indexOf(o);
     h+=outfitCardHtml(ch,o,cats,filter,vi,visible.length);});
+  h+=applicableWardrobeHtml(ch);
   h+='<div class="btn-row"><button type="button" data-action="save-prompt-profile" data-id="'+
     esc(ch.id)+'">Save prompt profile</button>'+
     '<span class="muted small-text" id="pp-feedback" role="status"></span></div></section>';
@@ -2649,6 +2778,224 @@ function showPromptProfileSaved(message,outfitId,focusAction){
 function saveOutfitChange(charId,values,message,outfitId,focusAction){
   return savePromptProfile(charId,values).then(function(){
     showPromptProfileSaved(message,outfitId,focusAction);});}
+
+/* Applicable shared wardrobe on the character page (spec v1.2):
+   universal + team outfits this character can wear, read-only and
+   selectable as a reference (radio + copy) until the builder (slice 3)
+   consumes resolveOutfitForCharacter. Editing lives in Wardrobe view.
+   Scope is icon + text, never color alone; same-name shadowing is
+   spelled out. */
+function wardrobeOwnerLabel(o){
+  var names=[];
+  (o.ensembleIds||[]).forEach(function(id){
+    var e=ensembleById(id);names.push(e?e.name:"⚠ unknown ensemble ("+id+")");});
+  (o.universeIds||[]).forEach(function(id){
+    var u=universeById(id);names.push(u?u.name+" (universe)":"⚠ unknown universe ("+id+")");});
+  return names.join(", ");}
+function applicableWardrobeHtml(ch){
+  var entries=availableOutfitsForCharacter(ch)
+    .filter(function(e){return e.scope!=="character";});
+  var cats=cat().categoryDefs||[];
+  function catLabel(id){
+    var found=null;
+    cats.forEach(function(c){if(c.id===id)found=c.label;});
+    return found;}
+  var h='<h3 style="margin:18px 0 4px">👔 Applicable shared wardrobe ('+entries.length+')</h3>'+
+    '<p class="muted small-text" style="margin-top:0">Universal outfits anyone can wear, '+
+    'plus team / organization outfits for ensembles and universes this character belongs to. '+
+    'Read-only reference here — select one to inspect or copy its description; edit shared '+
+    'outfits in the Wardrobe view. When names collide, character-specific beats team beats '+
+    'universal.</p>'+
+    '<div class="btn-row"><button type="button" class="secondary small" '+
+    'data-action="nav-wardrobe">👔 Manage wardrobe</button>'+
+    '<span class="muted small-text" id="wardrobe-copy-feedback" role="status"></span></div>';
+  if(!entries.length)
+    return h+'<p class="muted small-text">○ No shared wardrobe applies yet — '+
+      'add universal or team outfits in the Wardrobe view.</p>';
+  ["team","universal"].forEach(function(scope){
+    var group=entries.filter(function(e){return e.scope===scope;});
+    if(!group.length)return;
+    h+='<h4 style="margin:14px 0 8px">'+wardrobeScopeLabel(scope)+' ('+group.length+')</h4>';
+    group.forEach(function(e){
+      var o=e.outfit,title=o.name.trim()||"Untitled outfit";
+      var label=catLabel(o.categoryId);
+      h+='<div class="wardrobe-applicable" data-applicable-wardrobe data-wardrobe-id="'+
+        esc(o.id)+'" data-scope="'+esc(e.scope)+'">'+
+        '<div class="wardrobe-select"><input type="radio" name="applicable-wardrobe" '+
+        'id="aw-'+esc(o.id)+'" value="'+esc(o.id)+'">'+
+        '<label for="aw-'+esc(o.id)+'">Select reference</label></div>'+
+        '<h4><span>'+(e.scope==="team"?"👥 ":"🌐 ")+esc(title)+'</span>'+
+        '<span class="badge">'+wardrobeScopeLabel(e.scope)+'</span>'+
+        '<span class="badge">'+(label?"🏷 "+esc(label):"○ No category")+'</span>'+
+        (o.source==="seeded"?'<span class="badge">🌱 Seeded starter</span>':"")+
+        promptFieldBadge(o.description)+'</h4>';
+      if(e.scope==="team")
+        h+='<p class="small-text"><strong>Team / organization:</strong> '+
+          esc(wardrobeOwnerLabel(o)||"⚠ no owner assigned")+'</p>';
+      if(e.shadowedBy)
+        h+='<p class="small-text">⚠ <strong>Shadowed</strong> by a '+
+          esc(wardrobeScopeLabel(e.shadowedBy))+' outfit with the same name — '+
+          'the builder resolves to that one.</p>';
+      h+='<p>'+esc(o.description||"○ No description yet.")+'</p>';
+      if(o.grooming)h+='<p class="small-text"><strong>Grooming:</strong> '+esc(o.grooming)+'</p>';
+      if(o.tags&&o.tags.length)
+        h+='<p class="small-text"><strong>Tags:</strong> '+esc(o.tags.join(", "))+'</p>';
+      h+='<div class="btn-row"><button type="button" class="ghost small" '+
+        'data-action="wardrobe-copy" data-id="'+esc(o.id)+'">Copy outfit description</button></div></div>';
+    });});
+  return h;}
+/* Wardrobe management view (spec v1.2): universal + team shared
+   outfits. Structural ops collect every card from the DOM first and
+   save through gated mutate, preserving unsaved edits (outfit pattern). */
+function wardrobeCardHtml(o,cats,ensembles,universes){
+  var catLabel=null;
+  cats.forEach(function(c){if(c.id===o.categoryId)catLabel=c.label;});
+  var title=o.name.trim()||"Untitled outfit";
+  var h='<div class="outfit-card" data-wardrobe-card data-wardrobe-id="'+esc(o.id)+
+    '" data-wardrobe-source="'+esc(o.source||"manual")+'">'+
+    '<h3><span>'+(o.scope==="team"?"👥 ":"🌐 ")+esc(title)+'</span>'+
+    '<span class="badge">'+wardrobeScopeLabel(o.scope)+'</span>'+
+    '<span class="badge">'+(catLabel?"🏷 "+esc(catLabel):"○ No category")+'</span>'+
+    (o.source==="seeded"?'<span class="badge">🌱 Seeded starter</span>':"")+
+    promptFieldBadge(o.description)+'</h3>';
+  if(o.scope==="team"&&!o.ensembleIds.length&&!o.universeIds.length)
+    h+='<p class="small-text">⚠ <strong>No team owner assigned</strong> — this outfit '+
+      'applies to nobody yet. Pick an ensemble and/or universe below.</p>';
+  h+='<div class="grid2"><div class="field"><label for="wd-'+esc(o.id)+
+    '-name">Outfit name</label><input id="wd-'+esc(o.id)+
+    '-name" data-wardrobe-field="name" value="'+esc(o.name)+
+    '" placeholder="Tuxedo, X-Men training uniform…"></div>'+
+    '<div class="field"><label for="wd-'+esc(o.id)+
+    '-scope">Scope</label><select id="wd-'+esc(o.id)+
+    '-scope" data-wardrobe-field="scope">'+
+    '<option value="universal"'+(o.scope==="universal"?" selected":"")+'>🌐 Universal — anyone can wear it</option>'+
+    '<option value="team"'+(o.scope==="team"?" selected":"")+'>👥 Team / Organization — scoped below</option>'+
+    '</select></div></div>'+
+    '<div class="field"><label for="wd-'+esc(o.id)+
+    '-category">Category tag <span class="faint">(filter only)</span></label>'+
+    '<select id="wd-'+esc(o.id)+'-category" data-wardrobe-field="categoryId">'+
+    '<option value=""'+(!o.categoryId?" selected":"")+'>○ No category</option>';
+  cats.forEach(function(c){
+    h+='<option value="'+esc(c.id)+'"'+(c.id===o.categoryId?" selected":"")+'>'+
+      esc(c.label)+'</option>';});
+  if(o.categoryId&&!catLabel)
+    h+='<option value="'+esc(o.categoryId)+'" selected>⚠ Unknown category ('+
+      esc(o.categoryId)+')</option>';
+  h+='</select></div>'+
+    '<div class="field"><label for="wd-'+esc(o.id)+
+    '-description">Outfit description <span class="faint">(clothing, costume, accessories, equipment)</span></label>'+
+    '<textarea id="wd-'+esc(o.id)+'-description" data-wardrobe-field="description" rows="3" '+
+    'placeholder="What the wearer wears in this outfit…">'+esc(o.description)+'</textarea></div>'+
+    '<div class="grid2"><div class="field"><label for="wd-'+esc(o.id)+
+    '-grooming">Grooming for this outfit '+promptFieldBadge(o.grooming)+'</label>'+
+    '<textarea id="wd-'+esc(o.id)+'-grooming" data-wardrobe-field="grooming" rows="2" '+
+    'placeholder="Presentation with this outfit…">'+esc(o.grooming)+'</textarea></div>'+
+    '<div class="field"><label for="wd-'+esc(o.id)+
+    '-tags">Tags <span class="faint">(comma-separated)</span></label>'+
+    '<input id="wd-'+esc(o.id)+'-tags" data-wardrobe-field="tags" value="'+
+    esc((o.tags||[]).join(", "))+'" placeholder="formal, uniform, evening…"></div></div>'+
+    '<div class="grid2"><div class="field"><label for="wd-'+esc(o.id)+
+    '-ensembles">Team ensembles <span class="faint">(team scope; Ctrl/Cmd-click for several)</span></label>'+
+    '<select id="wd-'+esc(o.id)+'-ensembles" data-wardrobe-field="ensembleIds" multiple size="'+
+    Math.min(Math.max(ensembles.length,3),8)+'">';
+  ensembles.forEach(function(e){
+    h+='<option value="'+esc(e.id)+'"'+
+      (o.ensembleIds.indexOf(e.id)>=0?" selected":"")+'>'+esc(e.name)+'</option>';});
+  o.ensembleIds.forEach(function(id){
+    if(!ensembles.some(function(e){return e.id===id;}))
+      h+='<option value="'+esc(id)+'" selected>⚠ Unknown ensemble ('+esc(id)+')</option>';});
+  h+='</select></div><div class="field"><label for="wd-'+esc(o.id)+
+    '-universes">Team universes <span class="faint">(team scope; everyone in the universe)</span></label>'+
+    '<select id="wd-'+esc(o.id)+'-universes" data-wardrobe-field="universeIds" multiple size="'+
+    Math.min(Math.max(universes.length,3),8)+'">';
+  universes.forEach(function(u){
+    h+='<option value="'+esc(u.id)+'"'+
+      (o.universeIds.indexOf(u.id)>=0?" selected":"")+'>'+esc(u.name)+'</option>';});
+  o.universeIds.forEach(function(id){
+    if(!universes.some(function(u){return u.id===id;}))
+      h+='<option value="'+esc(id)+'" selected>⚠ Unknown universe ('+esc(id)+')</option>';});
+  h+='</select></div></div>'+
+    '<div class="btn-row"><button type="button" class="danger small" '+
+    'data-action="wardrobe-delete" data-id="'+esc(o.id)+'">🗑 Delete outfit…</button></div></div>';
+  return h;}
+function wardrobeHtml(){
+  var wardrobe=normalizeWardrobe(cat().wardrobe,cat().categoryDefs);
+  var cats=cat().categoryDefs.slice()
+    .sort(function(x,y){return (x.sortOrder||0)-(y.sortOrder||0);});
+  var ensembles=cat().ensembles.slice()
+    .sort(function(a,b){return a.name.localeCompare(b.name);});
+  var universes=cat().universes.slice()
+    .sort(function(a,b){return (a.sortOrder||0)-(b.sortOrder||0)||a.name.localeCompare(b.name);});
+  var h='<div class="detail-head"><h1>👔 Wardrobe — shared outfits</h1></div>'+
+    '<p class="muted" style="margin:0">Three levels of wardrobe: '+
+    '<strong>🌐 Universal</strong> outfits anyone can wear, '+
+    '<strong>👥 Team / Organization</strong> outfits scoped to ensembles and/or universes, and '+
+    '<strong>👤 Character-specific</strong> outfits on each character’s prompt profile. '+
+    'When names collide the builder resolves character-specific &gt; team &gt; universal. '+
+    'Seeded starters are ordinary entries — edit or delete them freely; deleting all of them sticks.</p>'+
+    '<div class="btn-row"><span class="muted small-text" id="wardrobe-feedback" role="status"></span></div>';
+  [["universal","🌐 Universal outfits","+ Add universal outfit"],
+   ["team","👥 Team / Organization outfits","+ Add team outfit"]].forEach(function(sec){
+    var group=wardrobe.filter(function(o){return o.scope===sec[0];});
+    h+='<section class="panel"><h2>'+sec[1]+' ('+group.length+')</h2>'+
+      '<div class="btn-row"><button type="button" class="secondary small" '+
+      'data-action="wardrobe-add" data-scope="'+sec[0]+'">'+sec[2]+'</button>'+
+      '<span class="muted small-text">Adding or deleting saves the whole wardrobe, '+
+      'including unsaved edits.</span></div>';
+    if(!group.length)
+      h+='<p class="muted small-text">○ No '+sec[0]+' outfits yet.</p>';
+    group.forEach(function(o){h+=wardrobeCardHtml(o,cats,ensembles,universes);});
+    h+='</section>';});
+  h+='<div class="btn-row"><button type="button" data-action="save-wardrobe">Save wardrobe</button>'+
+    '<span class="muted small-text" id="wardrobe-save-feedback" role="status"></span></div>';
+  return h;}
+function collectWardrobeValues(root){
+  root=root||document;
+  var cards=root.querySelectorAll?root.querySelectorAll("[data-wardrobe-card]"):[];
+  var outfits=[];
+  Array.prototype.forEach.call(cards,function(card){
+    function field(name){
+      var el=card.querySelector?card.querySelector('[data-wardrobe-field="'+name+'"]'):null;
+      return el?el.value:"";}
+    function multi(name){
+      var el=card.querySelector?card.querySelector('[data-wardrobe-field="'+name+'"]'):null;
+      if(!el)return [];
+      if(el.selectedOptions)
+        return Array.prototype.map.call(el.selectedOptions,function(o){return o.value;});
+      if(el.options)
+        return Array.prototype.filter.call(el.options,function(o){return o.selected;})
+          .map(function(o){return o.value;});
+      return Array.isArray(el.value)?el.value:[];}
+    var outfit={id:card.getAttribute("data-wardrobe-id"),
+      name:field("name"),description:field("description"),
+      categoryId:field("categoryId")||null,grooming:field("grooming"),
+      tags:normalizeOutfitTags(field("tags")),
+      source:card.getAttribute("data-wardrobe-source")||"manual",
+      scope:field("scope")==="team"?"team":"universal",
+      ensembleIds:multi("ensembleIds"),universeIds:multi("universeIds")};
+    if(!outfit.name.trim()&&!outfit.description.trim()&&
+       (outfit.grooming.trim()||outfit.tags.length||outfit.categoryId||
+        outfit.ensembleIds.length||outfit.universeIds.length))
+      outfit.name="Untitled outfit";
+    outfits.push(outfit);});
+  return outfits;}
+function saveWardrobe(values){
+  return mutate(function(){cat().wardrobe=normalizeWardrobeOutfits(values);});}
+function showWardrobeSaved(message,outfitId){
+  ["wardrobe-feedback","wardrobe-save-feedback"].forEach(function(id){
+    var f=document.getElementById(id);if(f)f.textContent=message;});
+  var card=null;
+  if(outfitId&&document.querySelectorAll)
+    Array.prototype.forEach.call(document.querySelectorAll("[data-wardrobe-card]"),
+      function(c){if(c.getAttribute("data-wardrobe-id")===outfitId)card=c;});
+  if(card){
+    if(card.scrollIntoView)card.scrollIntoView({block:"start"});
+    var name=card.querySelector?card.querySelector('[data-wardrobe-field="name"]'):null;
+    if(name&&name.focus){name.focus({preventScroll:true});
+      if(name.select)name.select();}}}
+function saveWardrobeChange(values,message,outfitId){
+  return saveWardrobe(values).then(function(){
+    showWardrobeSaved(message,outfitId);});}
 function characterHtml(){
   var ch=characterById(state.characterId);
   var cats=assignedCategories(ch.id);
@@ -9742,6 +10089,48 @@ var actions={
     if(empty){empty.style.display=anyVisible?"none":"";
       if(anyVisible)empty.setAttribute("hidden","");
       else empty.removeAttribute("hidden");}},
+  "nav-wardrobe":function(){state.view="wardrobe";state.importResults=null;
+    renderAll();window.scrollTo(0,0);},
+  "save-wardrobe":function(){
+    saveWardrobeChange(collectWardrobeValues(),"✓ Wardrobe saved.",null);},
+  "wardrobe-add":function(el){
+    var scope=el.getAttribute("data-scope")==="team"?"team":"universal";
+    var values=collectWardrobeValues();
+    var names={};
+    values.forEach(function(o){names[o.name.trim().toLowerCase()]=true;});
+    var base=scope==="team"?"New team outfit":"New universal outfit";
+    var name=base,n=2;
+    while(names[name.toLowerCase()])name=base+" "+(n++);
+    var outfit={id:uid(),name:name,description:"",categoryId:null,
+      grooming:"",tags:[],source:"manual",scope:scope,
+      ensembleIds:[],universeIds:[]};
+    values.push(outfit);
+    saveWardrobeChange(values,"✓ Outfit added — wardrobe saved. "+
+      (scope==="team"?"Name it, describe it, and assign its team.":"Name it and describe the look."),
+      outfit.id);},
+  "wardrobe-delete":function(el){
+    var outfitId=el.getAttribute("data-id");
+    var values=collectWardrobeValues();
+    var outfit=values.filter(function(o){return o.id===outfitId;})[0];
+    if(!outfit)return;
+    var label=outfit.name.trim()||"Untitled outfit";
+    confirmDialog("Delete shared outfit?",
+      "<p>Delete the "+esc(wardrobeScopeLabel(outfit.scope))+" outfit <strong>“"+
+      esc(label)+"”</strong> from the shared wardrobe?</p>"+
+      "<p>Characters who could wear it lose that reference. Character-specific "+
+      "outfits, image files, and existing image prompts are not changed. The rest "+
+      "of the wardrobe, including unsaved edits, is saved.</p>",
+      "Delete outfit",true).then(function(ok){
+      if(!ok)return;
+      values=values.filter(function(o){return o.id!==outfitId;});
+      saveWardrobeChange(values,"✓ Outfit “"+label+"” deleted — wardrobe saved.",null);});},
+  "wardrobe-copy":function(el){
+    var outfit=normalizeWardrobe(cat().wardrobe,cat().categoryDefs)
+      .filter(function(o){return o.id===el.getAttribute("data-id");})[0];
+    if(!outfit)return;
+    copyText(outfit.description||outfit.name,
+      document.getElementById("wardrobe-copy-feedback")||
+      document.getElementById("wardrobe-feedback"),el);},
   "clear-deleted-records":function(){
     var n=(cat().deletedRecords||[]).length;if(!n)return;
     confirmDialog("Clear deleted-record restore entries?",
@@ -10861,6 +11250,16 @@ window.AnansiGallery={state:state,renderAll:renderAll,newCatalogue:newCatalogue,
   outfitMatchesFilter:outfitMatchesFilter,
   collectPromptProfileValues:collectPromptProfileValues,
   outfitCardHtml:outfitCardHtml,moveOutfit:moveOutfit,
+  normalizeWardrobe:normalizeWardrobe,
+  normalizeWardrobeOutfits:normalizeWardrobeOutfits,
+  seedWardrobeOutfits:seedWardrobeOutfits,
+  wardrobeScopeLabel:wardrobeScopeLabel,outfitNameKey:outfitNameKey,
+  applicableWardrobeForCharacter:applicableWardrobeForCharacter,
+  availableOutfitsForCharacter:availableOutfitsForCharacter,
+  resolveOutfitForCharacter:resolveOutfitForCharacter,
+  applicableWardrobeHtml:applicableWardrobeHtml,wardrobeHtml:wardrobeHtml,
+  wardrobeCardHtml:wardrobeCardHtml,collectWardrobeValues:collectWardrobeValues,
+  saveWardrobe:saveWardrobe,
   promptStatusFor:promptStatusFor,promptProgress:promptProgress,promptLightHtml:promptLightHtml,
   scanNearDuplicates:scanNearDuplicates,integrityCheck:integrityCheck,
   integrityFix:integrityFix,catalogueSummary:catalogueSummary,

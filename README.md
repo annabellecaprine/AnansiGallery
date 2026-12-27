@@ -78,8 +78,21 @@ identity edits. Legacy `attireByCategory`/`groomingByCategory` maps
 migrate into outfits on load (`legacy-<categoryId>`, named
 "<Category> outfit", source `migrated`) and are dropped. `asset.prompt`
 remains the canonical assembled string; old catalogues load unchanged
-and malformed additive data is dropped on load. Migration (slice 2)
-and the builder view (slice 3) are not built yet.
+and malformed additive data is dropped on load. Spec v1.2 adds
+wardrobe scopes — three levels of wardrobe: 🌐 Universal and
+👥 Team / Organization outfits in `catalogue.wardrobe[]` (team outfits
+scoped by `ensembleIds` and/or `universeIds`), alongside
+👤 Character-specific `promptProfile.outfits[]`. A Wardrobe view
+(sidebar, under Collections) manages the shared levels; each
+character page lists applicable shared wardrobe read-only (selectable
+reference + copy) under their prompt profile. Name resolution for the
+builder is character-specific > team > universal, with shadowing
+spelled out in the UI. Bradley's five universal starters (Tuxedo,
+Little black dress, Business suit, Pajamas, Evening gown) seed only
+when `wardrobe` is absent; they are ordinary editable/deletable
+entries and deleting all of them sticks (explicit `[]` never
+reseeds). Migration (slice 2) and the builder view (slice 3) are not
+built yet.
 
 - Specification: [docs/AnansiGallery-V1.2-Project-Specification.md](docs/AnansiGallery-V1.2-Project-Specification.md)
 - App: `index.html` (serve from HTTPS or `http://localhost` in Chrome/Edge;
@@ -103,4 +116,5 @@ node tests/prompt-light.test.js  # prompt light derivation, override, progress
 node tests/image-mgmt-friction.test.js # all-images editor, category change, trash cleanup
 node tests/prompt-builder-slice1.test.js # prompt schema + profile fields UI
 node tests/prompt-builder-outfits.test.js # outfits list, legacy migration, editor actions
+node tests/wardrobe-scopes.test.js    # wardrobe scopes, seeding, applicability, resolution
 ```
