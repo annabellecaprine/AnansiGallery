@@ -133,6 +133,10 @@ main{padding:20px 22px 64px;min-width:0}
 .badge.high{border-color:var(--gold);color:var(--gold)}
 .badge.issue{border-color:var(--warn);color:var(--warn);background:var(--warn-bg)}
 .badge.dup{border-color:var(--gold);color:var(--gold);border-style:dashed}
+.badge.prompt-needs{border-color:var(--bad);color:var(--bad);background:var(--bad-bg)}
+.badge.prompt-done{border-color:var(--ok);color:var(--ok);background:var(--ok-bg)}
+.prompt-toggle{position:absolute;top:8px;right:8px;z-index:2;min-height:36px;padding:4px 11px;
+  background:rgba(16,12,26,.88);border:1.5px solid var(--line2);border-radius:999px;font-size:.82rem}
 .dup-group{border:1.5px dashed var(--line2);border-radius:12px;padding:12px 14px;margin:0 0 14px}
 .dup-members{display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:10px;margin-top:10px}
 .dup-member{border:1px solid var(--line);border-radius:10px;padding:10px 12px;background:var(--panel2,var(--panel))}
@@ -675,8 +679,8 @@ var state={
   ensembleId:null, projectId:null, collSearch:"", memberSearch:"", castSearch:"",
   search:"", sort:"name", importResults:null, banner:null,
   gridSorts:loadGridSorts(), placementSearch:"",
-  roster:{priority:"all",issuesOnly:false,missingCategoryId:"",dupOnly:false},
-  collDupOnly:false,collSort:"name",
+  roster:{priority:"all",issuesOnly:false,missingCategoryId:"",dupOnly:false,promptOnly:false},
+  collDupOnly:false,collSort:"name",collPromptOnly:false,
   retrieval:{query:"",universe:"all",placementType:"all",categoryId:"",
     reviewState:"all",favoriteOnly:false,hosted:"all",recipeId:"",
     castCharacterId:"",castSearch:"",sort:"newest",limit:120},
@@ -1537,7 +1541,10 @@ function sidebarHtml(){
   var h='<h2>Browse</h2>'+
     navItem("nav-characters","👤 Characters",
       state.view==="roster"||state.view==="character",
-      '<span class="count">'+chars.length+'</span>')+
+      '<span class="count">'+chars.length+'</span>'+
+      (promptProgress("character").remaining
+        ?'<span class="badge prompt-needs" title="Characters still needing prompt text">● '+
+          promptProgress("character").remaining+' prompt</span>':""))+
     navItem("nav-coverage","▦ Coverage",state.view==="coverage",
       '<span class="count">'+chars.length+' char.</span>')+
     '<h2 style="margin-top:18px">Collections</h2>'+
@@ -1701,6 +1708,75 @@ function dupBadgeHtml(kind,id){
     " record(s) in this name group"+(f.crossKind?", spanning characters and projects":""))+'">'+
     label+" ×"+f.count+(f.crossKind?" ⇄":"")+"</span>";}
 function dupTierRank(t){return t==="exact"?0:t==="likely"?1:2;}
+
+/* ===== prompt-completion light (Bradley Dec 27, 2026) =====
+   Backfilling generation prompts across hundreds of records needs a
+   trackable done/needs state. Derived from primary assets: done only
+   when at least one primary asset exists and every primary asset has
+   prompt text, so filling prompts flips the light automatically.
+   promptStatusOverride ("done"|"needs", additive record field) wins
+   when the prompt lives elsewhere. Icon + text, never color alone. */
+var promptStatusCache={key:"",map:null};
+function promptStatusData(){
+  var c=cat();if(!c)return {};
+  var key=c.revision+"|"+c.placements.length+"|"+
+    c.assets.reduce(function(n,a){return n+String(a.prompt||"").trim().length;},0)+"|"+
+    c.characters.concat(c.projects).reduce(function(n,r){
+      return n+(r.promptStatusOverride?r.promptStatusOverride.length:0);},0);
+  if(promptStatusCache.key===key&&promptStatusCache.map)return promptStatusCache.map;
+  var byId={};c.assets.forEach(function(a){byId[a.id]=a;});
+  var map={};
+  function ensure(kind,id){
+    var k=kind+":"+id;
+    if(!map[k])map[k]={kind:kind,id:id,total:0,filled:0};
+    return map[k];}
+  c.characters.forEach(function(r){ensure("character",r.id);});
+  c.projects.forEach(function(r){ensure("project",r.id);});
+  c.placements.forEach(function(pl){
+    if(!pl.isPrimary)return;
+    if(pl.collectionType!=="character"&&pl.collectionType!=="project")return;
+    var st=ensure(pl.collectionType,pl.collectionId),a=byId[pl.assetId];
+    if(!a)return;
+    st.total++;
+    if(String(a.prompt||"").trim())st.filled++;});
+  c.characters.concat(c.projects).forEach(function(r){
+    var kind=c.characters.indexOf(r)>=0?"character":"project";
+    var st=ensure(kind,r.id);
+    st.derived=(st.total>0&&st.filled===st.total)?"done":"needs";
+    st.override=(r.promptStatusOverride==="done"||r.promptStatusOverride==="needs")
+      ?r.promptStatusOverride:null;
+    st.status=st.override||st.derived;});
+  promptStatusCache={key:key,map:map};
+  return map;}
+function promptStatusFor(kind,id){
+  return promptStatusData()[kind+":"+id]||
+    {kind:kind,id:id,total:0,filled:0,derived:"needs",override:null,status:"needs"};}
+function promptProgress(kind){
+  var recs=kind==="project"?cat().projects:cat().characters;
+  var done=recs.filter(function(r){return promptStatusFor(kind,r.id).status==="done";}).length;
+  return {done:done,total:recs.length,remaining:recs.length-done};}
+function promptLightHtml(kind,rec){
+  var st=promptStatusFor(kind,rec.id);
+  var manual=st.override?" (manual)":"";
+  if(st.status==="done")
+    return '<span class="badge prompt-done" title="Prompt complete: '+st.filled+"/"+st.total+
+      ' primary asset(s) have prompt text'+manual+'">✓ ● Prompt done'+manual+"</span>";
+  return '<span class="badge prompt-needs" title="Prompt needed: '+st.filled+"/"+st.total+
+    ' primary asset(s) have prompt text'+manual+'">● Prompt needed ('+st.filled+"/"+st.total+")"+manual+"</span>";}
+function promptToggleHtml(kind,rec){
+  var st=promptStatusFor(kind,rec.id);
+  var next=st.status==="done"?"needs work":"done";
+  return '<button type="button" class="prompt-toggle" data-action="prompt-toggle" data-kind="'+kind+
+    '" data-id="'+esc(rec.id)+'" aria-label="Mark prompt for '+esc(rec.name)+" as "+next+
+    '" title="Prompt: '+st.status+" — click to mark "+next+' (manual override)">'+
+    (st.status==="done"?"✓ ● Prompt":"● Prompt")+"</button>";}
+function promptDetailHtml(kind,rec){
+  var st=promptStatusFor(kind,rec.id);
+  return '<span class="prompt-detail">'+promptLightHtml(kind,rec)+
+    ' <button type="button" class="ghost small" data-action="prompt-toggle" data-kind="'+kind+
+    '" data-id="'+esc(rec.id)+'">Mark prompt '+(st.status==="done"?"needs work":"done")+"</button>"+
+    (st.override?' <button type="button" class="ghost small" data-action="prompt-clear-override" data-kind="'+kind+
+      '" data-id="'+esc(rec.id)+'">Use automatic</button>':"")+"</span>";}
 function duplicatesHtml(){
   var data=duplicateNameData(),groups=data.groups;
   var h='<h1>⧉ Duplicate names</h1><p class="muted" style="margin-top:0">'+
@@ -1751,7 +1827,7 @@ function duplicatesHtml(){
 
 function rosterFiltersActive(){
   var r=state.roster;
-  return r.priority!=="all"||r.issuesOnly||!!r.missingCategoryId||r.dupOnly;}
+  return r.priority!=="all"||r.issuesOnly||!!r.missingCategoryId||r.dupOnly||r.promptOnly;}
 function visibleCharacters(){
   var r=state.roster;
   var list=cat().characters.filter(function(c){
@@ -1761,6 +1837,7 @@ function visibleCharacters(){
     if(r.priority!=="all"&&(c.priority||"Normal")!==r.priority)return false;
     if(r.issuesOnly&&!c.knownGenerationIssues)return false;
     if(r.dupOnly&&!dupFlagFor("character",c.id))return false;
+    if(r.promptOnly&&promptStatusFor("character",c.id).status!=="needs")return false;
     if(r.missingCategoryId&&countIn(c.id,r.missingCategoryId)>0)return false;
     return true;});
   var q=state.search.trim().toLowerCase();
@@ -1775,6 +1852,10 @@ function visibleCharacters(){
       var da=fa?dupTierRank(fa.tier):3,db=fb?dupTierRank(fb.tier):3;
       if(da!==db)return da-db;
       if(fa&&fb&&fa.group!==fb.group)return fa.group-fb.group;}
+    if(state.sort==="prompt"){
+      var pa=promptStatusFor("character",a.id).status==="needs"?0:1,
+          pb=promptStatusFor("character",b.id).status==="needs"?0:1;
+      if(pa!==pb)return pa-pb;}
     if(state.sort==="priority"){var d=(pr[a.priority]==null?1:pr[a.priority])-(pr[b.priority]==null?1:pr[b.priority]);
       if(d)return d;}
     if(state.sort==="recent"){var rd=String(recency[b.id]||"").localeCompare(String(recency[a.id]||""));
@@ -1823,6 +1904,7 @@ function rosterHtml(){
       '<option value="priority"'+(state.sort==="priority"?" selected":"")+'>Sort: Priority</option>'+
       '<option value="recent"'+(state.sort==="recent"?" selected":"")+'>Sort: Recently updated</option>'+
       '<option value="duplicates"'+(state.sort==="duplicates"?" selected":"")+'>Sort: ⧉ Duplicates first</option>'+
+      '<option value="prompt"'+(state.sort==="prompt"?" selected":"")+'>Sort: ● Prompt needed first</option>'+
       '<option value="assets"'+(state.sort==="assets"?" selected":"")+'>Sort: Total assets</option></select>'+
     '<button type="button" data-action="add-character">+ Add Character</button></div>';
   if(state.universeFilter!=="all"&&state.universeFilter!=="unassigned"){
@@ -1858,6 +1940,14 @@ function rosterHtml(){
       '" data-action="roster-dup-toggle" aria-pressed="'+!!r.dupOnly+'">'+
       (r.dupOnly?"☑":"☐")+' ⧉ Duplicate names only ('+
       duplicateNameData().counts.characters+')</button>'+
+    '<button type="button" class="ghost small'+(r.promptOnly?" toggle-on":"")+
+      '" data-action="roster-prompt-toggle" aria-pressed="'+!!r.promptOnly+'">'+
+      (r.promptOnly?"☑":"☐")+' ● Needs prompt only ('+
+      promptProgress("character").remaining+')</button>'+
+    '<span class="badge '+(promptProgress("character").remaining?"prompt-needs":"prompt-done")+
+      '" role="status">'+(promptProgress("character").remaining?"●":"✓ ●")+
+      ' Prompt progress: '+promptProgress("character").done+"/"+promptProgress("character").total+
+      ' done · '+promptProgress("character").remaining+' remaining</span>'+
     (rosterFiltersActive()
       ?'<button type="button" class="secondary small" data-action="roster-clear-filters">Clear character filters</button>':"")+
     '<span class="muted small-text" role="status">Showing '+list.length+' of '+
@@ -1885,7 +1975,8 @@ function rosterHtml(){
 function characterCardHtml(ch){
   var cover=coverAsset(ch);
   var u=ch.universeId?universeById(ch.universeId):null;
-  var h='<button type="button" class="card" data-action="open-character" data-id="'+esc(ch.id)+'">';
+  var h='<div class="collection-card-wrap">'+promptToggleHtml("character",ch)+
+    '<button type="button" class="card" data-action="open-character" data-id="'+esc(ch.id)+'">';
   h+='<span class="cover" style="display:flex">'+(cover?thumbImgHtml(cover,ch.name+" cover"):"No cover art yet")+'</span>';
   h+='<span class="body" style="display:block">';
   h+='<span class="name">'+esc(ch.name)+'</span>';
@@ -1901,14 +1992,13 @@ function characterCardHtml(ch){
   if(missing)line+=(line?" · ":"")+"○ "+missing+" missing";
   if(line)h+='<span class="cat-line">'+line+'</span>';
   var dupB=dupBadgeHtml("character",ch.id);
+  h+='<span class="chips">'+promptLightHtml("character",ch);
   if(pri!=="Normal"||ch.knownGenerationIssues||dupB){
-    h+='<span class="chips">';
     if(pri!=="Normal")h+='<span class="badge'+(pri==="High"?" high":"")+'">'+
       (pri==="High"?"▲":"▼")+" "+esc(pri)+" priority</span>";
     if(ch.knownGenerationIssues)h+='<span class="badge issue">⚠ Known generation issues</span>';
-    if(dupB)h+=dupB;
-    h+='</span>';}
-  h+='</span></button>';
+    if(dupB)h+=dupB;}
+  h+='</span></span></button></div>';
   return h;
 }
 function thumbImgHtml(asset,alt){
@@ -2027,6 +2117,7 @@ function characterHtml(){
     '<h1>'+esc(ch.name)+(ch.alias?' <span class="muted" style="font-size:1.05rem">/ '+esc(ch.alias)+'</span>':"")+'</h1>';
   if(ch.priority&&ch.priority!=="Normal")h+='<span class="badge'+(ch.priority==="High"?" high":"")+'">'+
     (ch.priority==="High"?"▲":"▼")+" "+esc(ch.priority)+" priority</span>";
+  h+=promptDetailHtml("character",ch);
   h+='</div><p class="muted" style="margin:0">'+esc(u?u.name:"Unassigned universe")+'</p>';
 
   /* edit panel */
@@ -2202,12 +2293,18 @@ function visibleCollections(kind){
     return (r.name+" "+(r.description||"")).toLowerCase().indexOf(q)>=0;});
   if(kind==="project"&&state.collDupOnly)
     list=list.filter(function(r){return !!dupFlagFor("project",r.id);});
+  if(kind==="project"&&state.collPromptOnly)
+    list=list.filter(function(r){return promptStatusFor("project",r.id).status==="needs";});
   return list.sort(function(a,b){
     if(kind==="project"&&state.collSort==="duplicates"){
       var fa=dupFlagFor("project",a.id),fb=dupFlagFor("project",b.id);
       var da=fa?dupTierRank(fa.tier):3,db=fb?dupTierRank(fb.tier):3;
       if(da!==db)return da-db;
       if(fa&&fb&&fa.group!==fb.group)return fa.group-fb.group;}
+    if(kind==="project"&&state.collSort==="prompt"){
+      var pa=promptStatusFor("project",a.id).status==="needs"?0:1,
+          pb=promptStatusFor("project",b.id).status==="needs"?0:1;
+      if(pa!==pb)return pa-pb;}
     return a.name.localeCompare(b.name);});
 }
 /* Multi-select on the Projects list (purge duplicate/empty shells in
@@ -2268,11 +2365,20 @@ function collectionListHtml(kind){
     (kind==="project"
       ?'<select id="coll-sort" aria-label="Sort projects">'+
        '<option value="name"'+(state.collSort==="name"?" selected":"")+'>Sort: Name</option>'+
-       '<option value="duplicates"'+(state.collSort==="duplicates"?" selected":"")+'>Sort: ⧉ Duplicates first</option></select>'+
+       '<option value="duplicates"'+(state.collSort==="duplicates"?" selected":"")+'>Sort: ⧉ Duplicates first</option>'+
+       '<option value="prompt"'+(state.collSort==="prompt"?" selected":"")+'>Sort: ● Prompt needed first</option></select>'+
        '<button type="button" class="ghost small'+(state.collDupOnly?" toggle-on":"")+
        '" data-action="coll-dup-toggle" aria-pressed="'+!!state.collDupOnly+'">'+
        (state.collDupOnly?"☑":"☐")+' ⧉ Duplicate names only ('+
-       duplicateNameData().counts.projects+')</button>':"")+
+       duplicateNameData().counts.projects+')</button>'+
+       '<button type="button" class="ghost small'+(state.collPromptOnly?" toggle-on":"")+
+       '" data-action="coll-prompt-toggle" aria-pressed="'+!!state.collPromptOnly+'">'+
+       (state.collPromptOnly?"☑":"☐")+' ● Needs prompt only ('+
+       promptProgress("project").remaining+')</button>'+
+       '<span class="badge '+(promptProgress("project").remaining?"prompt-needs":"prompt-done")+
+       '" role="status">'+(promptProgress("project").remaining?"●":"✓ ●")+
+       ' Prompt progress: '+promptProgress("project").done+"/"+promptProgress("project").total+
+       ' done · '+promptProgress("project").remaining+' remaining</span>':"")+
     '<button type="button" data-action="add-collection" data-kind="'+kind+'">+ New '+kindNoun(kind)+'</button>'+
     '</div></div>';
   h+='<p class="muted small-text" style="margin-top:0">'+
@@ -2313,7 +2419,7 @@ function collectionCardHtml(kind,rec){
      esc(rec.id)+'" aria-pressed="'+selected+'" aria-label="'+
      (selected?"Deselect ":"Select ")+esc(rec.name)+' for bulk delete"'+
      (state.projectSelection.busy?" disabled":"")+'>'+
-     (selected?"☑ Selected":"☐ Select")+'</button>'
+     (selected?"☑ Selected":"☐ Select")+'</button>'+promptToggleHtml("project",rec)
     :"")+
     '<button type="button" class="card" data-action="open-'+kind+'" data-id="'+esc(rec.id)+'">';
   h+='<span class="cover" style="display:flex">'+
@@ -2329,7 +2435,7 @@ function collectionCardHtml(kind,rec){
   if(kind==="project"&&projectMembersOf(rec.id).length)
     h+='<span class="chip">👥 '+projectMembersOf(rec.id).length+' cast</span>';
   h+='<span class="chip'+(nAssets?"":" empty")+'">🖼 '+nAssets+' asset(s)</span>';
-  if(kind==="project")h+=dupBadgeHtml("project",rec.id);
+  if(kind==="project")h+=promptLightHtml("project",rec)+dupBadgeHtml("project",rec.id);
   h+='</span></span></button>'+(kind==="project"?"</div>":"");
   return h;}
 function characterOptionsHtml(excludeIds,search,placeholder){
@@ -2353,6 +2459,7 @@ function collectionDetailHtml(kind,rec){
     '<span class="badge">🖼 '+assets.length+' asset(s)</span>'+
     (kind==="ensemble"?'<span class="badge">👥 '+membersOf(rec.id).length+' member(s)</span>':"")+
     (kind==="project"&&projectMembersOf(rec.id).length?'<span class="badge">👥 '+projectMembersOf(rec.id).length+' cast</span>':"")+
+    (kind==="project"?promptDetailHtml("project",rec):"")+
     '</div><p class="muted" style="margin:0">'+esc(u?u.name:"Unassigned universe")+
     ' · files under <code>'+esc(dest.dirParts.join("/"))+'/</code></p>';
   if(rec.description)h+='<p style="margin:10px 0 0">'+esc(rec.description)+'</p>';
@@ -8424,6 +8531,19 @@ var actions={
   "nav-duplicates":function(){state.view="duplicates";state.importResults=null;renderAll();window.scrollTo(0,0);},
   "roster-dup-toggle":function(){state.roster.dupOnly=!state.roster.dupOnly;renderAll();},
   "coll-dup-toggle":function(){state.collDupOnly=!state.collDupOnly;renderAll();},
+  "roster-prompt-toggle":function(){state.roster.promptOnly=!state.roster.promptOnly;renderAll();},
+  "coll-prompt-toggle":function(){state.collPromptOnly=!state.collPromptOnly;renderAll();},
+  "prompt-toggle":function(el){
+    var kind=el.getAttribute("data-kind"),id=el.getAttribute("data-id");
+    var rec=kind==="project"?projectById(id):characterById(id);
+    if(!rec)return;
+    var next=promptStatusFor(kind,id).status==="done"?"needs":"done";
+    mutate(function(){rec.promptStatusOverride=next;});},
+  "prompt-clear-override":function(el){
+    var kind=el.getAttribute("data-kind"),id=el.getAttribute("data-id");
+    var rec=kind==="project"?projectById(id):characterById(id);
+    if(!rec)return;
+    mutate(function(){delete rec.promptStatusOverride;});},
   "dup-not-duplicates":function(el){
     var g=duplicateNameGroups()[parseInt(el.getAttribute("data-id"),10)];
     if(!g)return;
@@ -8434,7 +8554,7 @@ var actions={
         if(cat().dupNameIgnore.indexOf(key)<0)cat().dupNameIgnore.push(key);}
     },function(){dupNameCache.key="";renderAll();});},
   "roster-clear-filters":function(){
-    state.roster={priority:"all",issuesOnly:false,missingCategoryId:"",dupOnly:false};renderAll();},
+    state.roster={priority:"all",issuesOnly:false,missingCategoryId:"",dupOnly:false,promptOnly:false};renderAll();},
   "coverage-issues-toggle":function(){
     state.coverage.issuesOnly=!state.coverage.issuesOnly;renderAll();},
   "coverage-cell":function(el){
@@ -9956,6 +10076,7 @@ window.AnansiGallery={state:state,renderAll:renderAll,newCatalogue:newCatalogue,
   computeDHash:computeDHash,hammingHex:hammingHex,nearDupGroups:nearDupGroups,dupNormName:dupNormName,dupNameTier:dupNameTier,
   duplicateNameGroups:duplicateNameGroups,duplicateNameData:duplicateNameData,
   dupFlagFor:dupFlagFor,duplicatesHtml:duplicatesHtml,dupPairKey:dupPairKey,
+  promptStatusFor:promptStatusFor,promptProgress:promptProgress,promptLightHtml:promptLightHtml,
   scanNearDuplicates:scanNearDuplicates,integrityCheck:integrityCheck,
   integrityFix:integrityFix,catalogueSummary:catalogueSummary,
   verifyBackupFile:verifyBackupFile,restoreCatalogue:restoreCatalogue,

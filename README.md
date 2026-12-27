@@ -41,7 +41,13 @@ projects (exact, normalized, and similar tiers; cross-kind groups flagged)
 are badged on cards, filterable and sortable ("Duplicates first") in both
 lists, and reviewable side-by-side under Duplicate names in the sidebar;
 "Not duplicates" pairs persist in the catalogue. Detection only — nothing
-auto-merges or deletes.
+auto-merges or deletes. A prompt-completion light on character and project
+cards (● Prompt needed / ✓ ● Prompt done, icon + text) is derived from
+primary-asset prompt text — filling prompts flips it automatically — with a
+manual override toggle on each card (and "Use automatic" on the detail page)
+for records whose prompt lives elsewhere. "Needs prompt only" filter,
+"Prompt needed first" sort, and a done/total progress readout in both lists
+(remaining count also badged in the sidebar) support prompt backfill passes.
 
 - Specification: [docs/AnansiGallery-V1.2-Project-Specification.md](docs/AnansiGallery-V1.2-Project-Specification.md)
 - App: `index.html` (serve from HTTPS or `http://localhost` in Chrome/Edge;
@@ -61,4 +67,5 @@ node tests/project-shells.test.js # shells, Release filter, multi-project delete
 node tests/quick-wins.test.js    # ergonomics: coverage/grid sorts, no-mutate nav
 node tests/nav.test.js           # sidebar order, universe tabs + memory
 node tests/duplicate-names.test.js # duplicate-name tiers, grouping, filters
+node tests/prompt-light.test.js  # prompt light derivation, override, progress
 ```
