@@ -207,6 +207,10 @@ main{padding:20px 22px 64px;min-width:0}
 .detail-head h1{flex:1 1 240px}
 .panel{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:18px;margin:16px 0}
 .panel h2{font-size:1.05rem}
+.bridge-setup{border:1px solid var(--line2);border-radius:12px;padding:12px 14px;margin:12px 0;background:var(--panel2)}
+.bridge-setup summary{cursor:pointer;font-weight:700;min-height:40px;display:flex;align-items:center}
+.bridge-setup pre{white-space:pre-wrap;overflow-wrap:anywhere;background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:10px 12px;font-family:var(--mono);font-size:.88rem}
+.bridge-setup li{margin:6px 0}
 .grid2{display:grid;grid-template-columns:1fr 1fr;gap:0 18px}
 .grid3{display:grid;grid-template-columns:1fr 1fr 1fr;gap:0 18px}
 @media(max-width:720px){.grid2,.grid3{grid-template-columns:1fr}}
@@ -5353,6 +5357,60 @@ function refreshGenerationThumbs(){
           state.generation.thumbUrls[t.id]=URL.createObjectURL(blob);})
         .catch(function(){});});});
   return chain;}
+
+var GENERATION_SETUP_SNIPPETS={
+  updateRepo:"git clone https://github.com/annabellecaprine/AnansiGallery.git\ncd AnansiGallery\n# Already cloned? Update instead:\n# git pull --ff-only",
+  sameMachine:"node courier/server.js --serve-gallery --adapter comfy",
+  lan:'$env:ANANSI_COURIER_HOST = "0.0.0.0"\n$env:ANANSI_COURIER_TOKEN = "choose-a-real-token"\nnode courier/server.js --serve-gallery --adapter comfy',
+  ipconfig:"ipconfig"};
+function generationSetupSnippetHtml(key,label){
+  return '<div class="btn-row"><strong>'+esc(label)+'</strong>'+
+    '<button type="button" class="secondary small" data-action="generation-setup-copy" '+
+    'data-snippet="'+esc(key)+'">📋 Copy</button></div>'+
+    '<pre><code>'+esc(GENERATION_SETUP_SNIPPETS[key])+'</code></pre>';}
+function generationBridgeSetupHtml(){
+  return '<details class="bridge-setup"><summary>🧭 Bridge setup / rebuild instructions</summary>'+
+    '<p class="small-text">Canonical checklist: <strong>Build queue → Local generation bridge → 🧭 Bridge setup / rebuild instructions</strong>. '+
+    'The same checklist is in <code>README.md</code> and <code>courier/README.md</code> under “Bridge setup / rebuild checklist.”</p>'+
+    '<h3>✓ Prerequisites</h3><ul>'+
+    '<li>🟢 <strong>Node.js</strong> installed on the Titan (the machine with the GPU).</li>'+
+    '<li>🟢 <strong>ComfyUI</strong> installed on the Titan with the Krea 2 Turbo model stack available.</li>'+
+    '<li>🔒 Keep ComfyUI private on the Titan at <code>127.0.0.1:8188</code>. Do not port-forward ComfyUI; expose only the courier on your LAN when needed.</li></ul>'+
+    '<h3>1. ⬇ Get or update AnansiGallery on the Titan</h3>'+
+    generationSetupSnippetHtml("updateRepo","PowerShell — clone or update")+
+    '<p class="small-text">⚠ <strong>Zip warning:</strong> extracted zips often create a nested folder such as '+
+    '<code>AnansiGallery-main-aspect\\AnansiGallery-main-aspect\\courier\\server.js</code>. Run commands from the inner folder that contains '+
+    '<code>index.html</code> and <code>courier\\server.js</code>.</p>'+
+    '<h3>2. ▶ Start ComfyUI, then the courier</h3>'+
+    '<p class="small-text">Start ComfyUI first and leave it running. Then choose one courier mode:</p>'+
+    '<h4>🖥 Same machine only</h4>'+
+    generationSetupSnippetHtml("sameMachine","PowerShell — same-machine courier")+
+    '<p class="small-text">Open <code>http://127.0.0.1:8765/</code>. Courier URL is <code>http://127.0.0.1:8765</code>; '+
+    'the test token <code>mock-local</code> is acceptable only on localhost.</p>'+
+    '<h4>🌐 Desktop Gallery → Titan generation (LAN)</h4>'+
+    generationSetupSnippetHtml("lan","PowerShell — LAN courier on Titan")+
+    '<p class="small-text">⚠ <strong>Never use <code>mock-local</code> on the LAN.</strong> Replace '+
+    '<code>choose-a-real-token</code> with a real token and use that same token in desktop Gallery.</p>'+
+    generationSetupSnippetHtml("ipconfig","PowerShell — find Titan LAN IP")+
+    '<p class="small-text">Find the Titan IPv4 address, for example <code>192.168.1.50</code>. If Windows Firewall asks, allow Node on '+
+    '<strong>Private</strong> networks only. On the desktop, set Courier URL to <code>http://&lt;Titan-IP&gt;:8765</code> '+
+    '(for example <code>http://192.168.1.50:8765</code>) and enter the real token.</p>'+
+    '<h3>3. ✓ Connect Gallery and generate</h3><ol>'+
+    '<li>Open <strong>Build queue → Local generation bridge</strong>.</li>'+
+    '<li>Enter Courier URL and pairing token, then click <strong>✓ Save bridge config</strong>.</li>'+
+    '<li>Click <strong>● Check courier health</strong>. It should name the real ComfyUI adapter and workflow.</li>'+
+    '<li>Set <strong>▭ Default aspect ratio</strong> to <strong>3:4 Portrait</strong> for seated/full-body work; use 2:3 for more headroom.</li>'+
+    '<li>On a planned item, click <strong>🎨 Generate locally</strong>. Review the staged take, inspect provenance, then Accept or Reject. Rejected takes go to generation trash for 30 days.</li></ol>'+
+    '<p class="small-text">↩ <strong>Manual fallback:</strong> if the courier or ComfyUI is down, Gallery still works. Use Copy prompt, generate manually, then import/match the image in Build queue.</p>'+
+    '<h3>🛠 Troubleshooting</h3><ul>'+
+    '<li>✕ <strong>Unauthorized / missing or incorrect pairing token:</strong> token in Gallery must exactly match <code>ANANSI_COURIER_TOKEN</code> on the Titan. Save bridge config, then health-check again.</li>'+
+    '<li>✕ <strong>Cannot find module ... courier\\server.js:</strong> you are in the outer extracted folder. <code>cd</code> into the inner repo folder containing <code>courier\\server.js</code>.</li>'+
+    '<li>✕ <strong>Courier offline/unreachable:</strong> confirm the courier PowerShell window is still running, the URL/IP is current, and Windows Firewall allows Node on Private networks.</li>'+
+    '<li>✕ <strong>ComfyUI offline or missing model:</strong> start ComfyUI on the Titan and confirm the exact Krea model stack loads. The bridge fails explicitly; it does not substitute another model.</li>'+
+    '<li>⚠ <strong>Head cropped:</strong> switch the item or bridge default to 3:4 Portrait, or 2:3 for more headroom. Square framing can crop heads even with “full body” wording.</li>'+
+    '<li>⚠ <strong>Stale take:</strong> the queue item changed after generation. Review the diff/source, then regenerate or accept only if the old take is still intended.</li>'+
+    '<li>↻ <strong>Gallery page looks old after a push:</strong> wait for GitHub Pages to refresh, then hard-refresh the browser. Restart the Titan courier from updated code when courier files changed.</li></ul>'+
+    '</details>';}
 function generationBridgePanelHtml(){
   var cfg=generationConfig();
   return '<section class="panel"><h2>🎨 Local generation bridge</h2>'+
@@ -5361,7 +5419,7 @@ function generationBridgePanelHtml(){
     esc(generationAdapterLabel())+' · workflow '+
     esc(GENERATION_REGISTRY_ENTRY.workflowId)+' v'+
     esc(GENERATION_REGISTRY_ENTRY.workflowVersion)+
-    '. Manual copy/import remains available.</p>'+
+    '. Manual copy/import remains available.</p>'+generationBridgeSetupHtml()+
     '<div class="grid2"><div class="field"><label for="generation-courier-url">Courier URL</label>'+
     '<input id="generation-courier-url" value="'+esc(cfg.courierUrl)+'"></div>'+
     '<div class="field"><label for="generation-courier-token">Pairing token</label>'+
@@ -13117,6 +13175,8 @@ var actions={
       "✕ Could not save bridge config to local storage.";
     renderAll();},
   "generation-health":function(){checkGenerationCourierHealth();},
+  "generation-setup-copy":function(el){
+    copyText(GENERATION_SETUP_SNIPPETS[el.getAttribute("data-snippet")]||"",null,el);},
   "generation-generate":function(el){generateQueueItemLocally(el.getAttribute("data-id"));},
   "generation-cancel":function(el){cancelGenerationJob(el.getAttribute("data-id"));},
   "generation-accept":function(el){
@@ -14517,7 +14577,8 @@ window.AnansiGallery={state:state,renderAll:renderAll,newCatalogue:newCatalogue,
   generationTakesForQueueItem:generationTakesForQueueItem,
   generationTakeIsStale:generationTakeIsStale,buildGenerationPackage:buildGenerationPackage,
   checkGenerationCourierHealth:checkGenerationCourierHealth,
-  generationBridgePanelHtml:generationBridgePanelHtml,
+  generationBridgePanelHtml:generationBridgePanelHtml,generationBridgeSetupHtml:generationBridgeSetupHtml,
+  GENERATION_SETUP_SNIPPETS:GENERATION_SETUP_SNIPPETS,
   generationForQueueItemHtml:generationForQueueItemHtml,
   confirmDialog:confirmDialog,openModal:openModal,closeModal:closeModal};
 

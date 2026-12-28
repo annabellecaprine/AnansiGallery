@@ -335,6 +335,38 @@ function envelope(jobId, prompt, aspectRatio) {
       assert.strictEqual(rejected.status, 400);
       assert((await rejected.json()).error.message.includes("unsupported render.aspectRatio"));
     });
+    await test("bridge setup instructions are findable with rebuild checklist", async () => {
+      await setup(base);
+      const panel = AG.generationBridgePanelHtml();
+      const html = AG.generationBridgeSetupHtml();
+      assert(panel.includes("🧭 Bridge setup / rebuild instructions"), panel);
+      for (const text of [
+        "Build queue → Local generation bridge",
+        "Node.js", "ComfyUI", "127.0.0.1:8188", "Do not port-forward",
+        "git clone https://github.com/annabellecaprine/AnansiGallery.git",
+        "git pull --ff-only", "nested folder", "courier\\server.js",
+        "node courier/server.js --serve-gallery --adapter comfy",
+        'ANANSI_COURIER_HOST = &quot;0.0.0.0&quot;',
+        'ANANSI_COURIER_TOKEN = &quot;choose-a-real-token&quot;',
+        "Never use <code>mock-local</code> on the LAN",
+        "ipconfig", "Windows Firewall", "Private",
+        "http://&lt;Titan-IP&gt;:8765", "Save bridge config",
+        "Check courier health", "3:4 Portrait", "Generate locally",
+        "Accept or Reject", "Manual fallback", "Unauthorized",
+        "Cannot find module", "Courier offline/unreachable",
+        "ComfyUI offline or missing model", "Head cropped", "Stale take",
+        "GitHub Pages", "data-action=\"generation-setup-copy\""
+      ]) assert(html.includes(text), "missing setup text: " + text);
+      assert(AG.GENERATION_SETUP_SNIPPETS.lan.includes("ANANSI_COURIER_HOST"));
+      const fs = require("fs"), path = require("path");
+      for (const rel of ["README.md", "courier/README.md"]) {
+        const doc = fs.readFileSync(path.join(__dirname, "..", rel), "utf8");
+        assert(doc.includes("## Bridge setup / rebuild checklist"), rel);
+        assert(doc.includes("🧭 Bridge setup / rebuild instructions"), rel);
+        assert(doc.includes("Never use `mock-local` on the LAN"), rel);
+        assert(doc.includes("ANANSI_COURIER_HOST"), rel);
+      }
+    });
     console.log("\n" + passed + " tests passed");
   } finally {
     await new Promise(resolve => server.close(resolve));

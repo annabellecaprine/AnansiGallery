@@ -203,35 +203,135 @@ node tests/comfy-adapter.test.js     # real ComfyUI adapter against fake ComfyUI
 
 ## Local generation bridge
 
-The Build queue can submit one planned item through a disposable localhost
-Node courier. Adapter selection is explicit: **mock by default**, real
-ComfyUI only with `--adapter comfy` (or `ANANSI_COURIER_ADAPTER=comfy`).
-Gallery owns `.anansigallery/generation-ledger.json`, `_Generation/Staging`,
-`_Generation/Trash`, provenance, and canonical assets. The courier keeps only
-transient in-memory receipts and never writes into the catalogue root.
-Manual copy/import remains available when the courier or ComfyUI is off.
+The Build queue can submit one planned item through a disposable Node
+courier. Gallery owns `.anansigallery/generation-ledger.json`,
+`_Generation/Staging`, `_Generation/Trash`, provenance, and canonical
+assets. The courier keeps only transient in-memory receipts and never writes
+into the catalogue root. Manual copy/import remains available when the
+courier or ComfyUI is off.
 
-Mock test, from the repository root:
+## Bridge setup / rebuild checklist
+
+Canonical in-app copy: **Build queue → Local generation bridge →
+🧭 Bridge setup / rebuild instructions**. If the bridge falls over, rebuild
+from this checklist.
+
+### Prerequisites
+
+- Node.js installed on the Titan (the machine with the GPU).
+- ComfyUI installed on the Titan with the Krea 2 Turbo model stack available.
+- Keep ComfyUI private on the Titan at `127.0.0.1:8188`. Do not port-forward
+  ComfyUI; expose only the courier on your LAN when needed.
+
+### 1. Get or update AnansiGallery on the Titan
 
 ```powershell
-node courier/server.js --serve-gallery
+git clone https://github.com/annabellecaprine/AnansiGallery.git
+cd AnansiGallery
+# Already cloned? Update instead:
+# git pull --ff-only
 ```
 
-Real ComfyUI test — start ComfyUI first, then from the repository root:
+Zip warning: extracted zips often create a nested folder such as
+`AnansiGallery-main-aspect\AnansiGallery-main-aspect\courier\server.js`.
+Run commands from the inner folder that contains `index.html` and
+`courier\server.js`.
+
+### 2. Start ComfyUI, then the courier
+
+Start ComfyUI first and leave it running. Then choose one courier mode.
+
+Same machine only:
 
 ```powershell
 node courier/server.js --serve-gallery --adapter comfy
 ```
 
-Open `http://127.0.0.1:8765/` — the courier serves Gallery and the bridge API
-from the same localhost origin, so no Python/static server is needed. Test
-with a minimal/test library first. Pairing token is `mock-local` unless
-`ANANSI_COURIER_TOKEN` overrides it. ComfyUI defaults to
-`http://127.0.0.1:8188`; override with `ANANSI_COMFY_URL`.
+Open `http://127.0.0.1:8765/`. Courier URL is `http://127.0.0.1:8765`; the
+test token `mock-local` is acceptable only on localhost.
 
-In Gallery, open **Build queue**, save the courier URL/token in **Local
-generation bridge**, check health (it names mock vs real adapter), then use
-**Generate locally** on a planned item. The bridge panel sets a default
-aspect ratio; each queue item can override it in the generation row or Queue
-Edit. Use 3:4 or 2:3 portrait for seated/full-body prompts — square can crop
-heads despite full-body wording. See `courier/README.md`.
+Desktop Gallery → Titan generation (LAN), run on the Titan:
+
+```powershell
+$env:ANANSI_COURIER_HOST = "0.0.0.0"
+$env:ANANSI_COURIER_TOKEN = "choose-a-real-token"
+node courier/server.js --serve-gallery --adapter comfy
+```
+
+Never use `mock-local` on the LAN. Replace `choose-a-real-token` with a real
+token and use that same token in desktop Gallery.
+
+Find the Titan LAN IP:
+
+```powershell
+ipconfig
+```
+
+Use the Titan IPv4 address, for example `192.168.1.50`. If Windows Firewall
+asks, allow Node on **Private** networks only. On the desktop, set Courier
+URL to `http://<Titan-IP>:8765` (for example `http://192.168.1.50:8765`) and
+enter the real token.
+
+Mock adapter, for contract testing without ComfyUI:
+
+```powershell
+node courier/server.js --serve-gallery
+```
+
+Mock is the default; real ComfyUI requires `--adapter comfy` or
+`ANANSI_COURIER_ADAPTER=comfy`. Omit `--serve-gallery` to run only the API.
+No Python/static server is needed.
+
+Defaults and overrides:
+
+- Courier URL: `http://127.0.0.1:8765`
+- Pairing token: `mock-local` (localhost test only)
+- ComfyUI URL: `http://127.0.0.1:8188`
+- Job timeout: 10 minutes
+
+```powershell
+$env:ANANSI_COURIER_PORT = "8765"
+$env:ANANSI_COMFY_URL = "http://127.0.0.1:8188"
+$env:ANANSI_COURIER_JOB_TIMEOUT_MS = "600000"
+```
+
+### 3. Connect Gallery and generate
+
+1. Open **Build queue → Local generation bridge**.
+2. Enter Courier URL and pairing token, then click **Save bridge config**.
+3. Click **Check courier health**. It should name the real ComfyUI adapter
+   and workflow, and verify required node types and the exact Krea model
+   stack. Missing models or offline ComfyUI are explicit failures; no model
+   substitution is made.
+4. Set **Default aspect ratio** to **3:4 Portrait** for seated/full-body
+   work; use 2:3 for more headroom. Each queue item can override aspect in
+   its generation row or Queue Edit.
+5. On a planned item, click **Generate locally**. Review the staged take,
+   inspect provenance, then Accept or Reject. Rejected takes go to
+   generation trash for 30 days.
+
+Manual fallback: if the courier or ComfyUI is down, Gallery still works. Use
+Copy prompt, generate manually, then import/match the image in Build queue.
+
+### Troubleshooting
+
+- **Unauthorized / missing or incorrect pairing token:** token in Gallery
+  must exactly match `ANANSI_COURIER_TOKEN` on the Titan. Save bridge
+  config, then health-check again.
+- **Cannot find module ... courier\server.js:** you are in the outer
+  extracted folder. `cd` into the inner repo folder containing
+  `courier\server.js`.
+- **Courier offline/unreachable:** confirm the courier PowerShell window is
+  still running, the URL/IP is current, and Windows Firewall allows Node on
+  Private networks.
+- **ComfyUI offline or missing model:** start ComfyUI on the Titan and
+  confirm the exact Krea model stack loads. The bridge fails explicitly; it
+  does not substitute another model.
+- **Head cropped:** switch the item or bridge default to 3:4 Portrait, or
+  2:3 for more headroom. Square framing can crop heads even with “full
+  body” wording.
+- **Stale take:** the queue item changed after generation. Review the
+  source, then regenerate or accept only if the old take is still intended.
+- **Gallery page looks old after a push:** wait for GitHub Pages to refresh,
+  then hard-refresh the browser. Restart the Titan courier from updated code
+  when courier files changed.
