@@ -767,6 +767,7 @@ var state={
     propProjectId:"",propSubject:"",propDetails:"",propText:"",propSetting:"",
     polishBrief:"",polishStatus:"",polishProposal:null,polishBusy:false},
   wardrobeUi:{query:"",scope:"all",categoryId:"all",layout:"list"},
+  profileAudit:{search:"",filter:"all",feedback:""},
   inbox:{selected:{},lastClickedId:null,sort:"date",mode:"grid",seqIndex:0,
     assign:{destType:"character",characterId:"",categoryId:"",recipeId:null,prompt:"",search:"",
       ensembleId:"",projectId:"",ensSearch:"",projSearch:""},
@@ -1105,6 +1106,289 @@ function normalizePromptPresets(p){
     settings:normalizePromptPresetList(p.settings),
     interactions:normalizePromptPresetList(p.interactions),
     compositions:normalizePromptPresetList(p.compositions)};}
+
+/* ===== Profile readiness audit (Bradley Dec 28, 2026) =====
+   Deterministic, manual-first, no LLM. Flags are provisional evidence
+   for a human review pass — Delphi discipline: the audit shows which
+   fields it searched and what anchor it could not find; it never
+   edits a profile and never blocks generation. Born from real
+   failures: a profile with no face details rendered white/headless,
+   Jubilee read as 12 without adult anchors, and a five-person
+   ensemble all came out looking like kids. */
+var PROFILE_AUDIT_FIELDS=["appearance","signature","palette"];
+function profileAuditText(prof){
+  prof=prof||{};
+  return PROFILE_AUDIT_FIELDS.map(function(f){
+    return promptStr(prof[f]);}).join(" \n ");}
+function profileAuditMatch(text,patterns){
+  for(var i=0;i<patterns.length;i++){
+    var m=String(text||"").match(patterns[i]);
+    if(m)return m[0];}
+  return "";}
+function profileAuditCheck(key,label,critical,status,message,evidence){
+  return {key:key,label:label,critical:!!critical,status:status,
+    icon:status==="pass"?"✓":status==="weak"?"◐":"⚠",
+    message:message,evidence:evidence||"",
+    fields:PROFILE_AUDIT_FIELDS.slice()};}
+function auditCharacterProfile(ch,catalogue){
+  var defs=catalogue&&catalogue.categoryDefs;
+  var prof=(ch&&normalizePromptProfile(ch.promptProfile,defs))||null;
+  var name=ch?promptStr(ch.name)||"(unnamed)":"(unknown)";
+  if(!prof||!promptStr(prof.appearance).trim()){
+    var missingChecks=[profileAuditCheck("profile","Prompt profile",true,"missing",
+      "○ Missing profile — no appearance text for the model to hold onto.",
+      "Searched appearance / signature / palette; appearance is empty.")];
+    return {characterId:ch?ch.id:"",name:name,status:"missing",
+      label:"○ Missing profile",score:0,total:8,checks:missingChecks,
+      gaps:["profile"],ageRisk:true,provisional:true};}
+  var appearance=promptStr(prof.appearance),signature=promptStr(prof.signature),
+      palette=promptStr(prof.palette);
+  var text=profileAuditText(prof),lower=text.toLowerCase();
+  var checks=[];
+  /* Age: explicit adult anchor required. "woman/man" alone is weak —
+     ensembles of "young women" still rendered as kids. */
+  var adult=profileAuditMatch(lower,[
+    /\badult\b/,/\bmature\b/,/\bgrown(?:-up)?\b/,
+    /\b(?:early|mid|late)[- ](?:20s|30s|40s|50s|60s|twenties|thirties|forties|fifties|sixties)\b/,
+    /\bin (?:her|his|their) (?:20s|30s|40s|50s|60s|70s|twenties|thirties|forties|fifties|sixties|seventies)\b/,
+    /\b(?:1[89]|[2-9][0-9])[- ]year[- ]old\b/,
+    /\bage[d]?\s*(?:1[89]|[2-9][0-9])\b/,
+    /\b(?:twenty|thirty|forty|fifty|sixty)[- ](?:one|two|three|four|five|six|seven|eight|nine)[- ]year[- ]old\b/,
+    /\bmiddle[- ]aged\b/,/\belderly\b/,/\bsenior\b/]);
+  var youthful=profileAuditMatch(lower,[
+    /\byoung\b/,/\byouthful\b/,/\bteen(?:age|ager)?\b/,/\badolescent\b/,
+    /\bboy\b/,/\bgirl\b/,/\bkid\b/,/\bchild(?:like)?\b/,
+    /\bbaby[- ]faced\b/,/\bschoolgirl\b/,/\bschoolboy\b/]);
+  var gendered=profileAuditMatch(lower,[/\bwoman\b/,/\bman\b/,/\blady\b/,/\bgentleman\b/]);
+  if(adult&&youthful)
+    checks.push(profileAuditCheck("age","Age / adult anchor",true,"weak",
+      "◐ Adult anchor present but youthful wording may fight it — check the balance.",
+      "Found adult anchor \u201c"+adult+"\u201d and youthful term \u201c"+youthful+"\u201d in appearance / signature / palette."));
+  else if(adult)
+    checks.push(profileAuditCheck("age","Age / adult anchor",true,"pass",
+      "✓ Explicit adult age anchor found.",
+      "Found \u201c"+adult+"\u201d in appearance / signature / palette."));
+  else if(youthful)
+    checks.push(profileAuditCheck("age","Age / adult anchor",true,"missing",
+      "⚠⚠ Youthful wording with no adult anchor — high risk of rendering too young.",
+      "Found youthful term \u201c"+youthful+"\u201d; no adult / mature / age-range anchor in appearance / signature / palette."));
+  else if(gendered)
+    checks.push(profileAuditCheck("age","Age / adult anchor",true,"weak",
+      "◐ Age anchor weak — \u201c"+gendered+"\u201d alone may still render too young; add adult / mid-20s / mature facial structure.",
+      "Found \u201c"+gendered+"\u201d but no explicit adult age anchor in appearance / signature / palette."));
+  else
+    checks.push(profileAuditCheck("age","Age / adult anchor",true,"missing",
+      "⚠ Age anchor missing — may render too young.",
+      "No adult / mature / age number / age-range anchor in appearance / signature / palette."));
+  function anchorCheck(key,label,critical,patterns,missingMsg,weakPatterns,weakMsg){
+    var found=profileAuditMatch(lower,patterns);
+    if(found)return profileAuditCheck(key,label,critical,"pass",
+      "✓ "+label+" anchor found.","Found \u201c"+found+"\u201d in appearance / signature / palette.");
+    var weak=weakPatterns?profileAuditMatch(lower,weakPatterns):"";
+    if(weak)return profileAuditCheck(key,label,critical,"weak",
+      weakMsg||("◐ "+label+" anchor is weak."),
+      "Only found \u201c"+weak+"\u201d in appearance / signature / palette.");
+    return profileAuditCheck(key,label,critical,"missing",missingMsg,
+      "No "+label.toLowerCase()+" anchor found in appearance / signature / palette.");}
+  checks.push(anchorCheck("face","Face details",true,[
+    /\bface\b/,/\bfacial\b/,/\bjaw(?:line)?\b/,/\bcheek(?:s|bones)?\b/,
+    /\bnose\b/,/\blips?\b/,/\bbrows?\b/,/\bfreckles?\b/,/\bbeard\b/,
+    /\bstubble\b/,/\bmustache\b/,/\bmoustache\b/,/\bgoatee\b/,
+    /\bchin\b/,/\bforehead\b/,/\bwrinkles?\b/,/\bdimples?\b/,
+    /\bscar(?:red)?\b/,/\bfangs?\b/,/\btusks?\b/],
+    "⚠ Face details missing — identity has nothing to hold onto; add jaw, cheeks, nose, brows, facial hair, marks…",
+    [/\bsmile\b/,/\bgrin\b/,/\bexpression\b/],
+    "◐ Face anchor weak — expression only; add structural face details."));
+  checks.push(anchorCheck("skin","Skin tone",true,[
+    /\bskin(?:ned|-tone| tone)?\b/,/\bcomplexion\b/,
+    /\b(?:pale|fair|light|olive|tan|tanned|brown|dark|deep|rich|warm|cool|golden|bronze|ebony|porcelain|ruddy|sallow|ashen|grey|gray|green|blue|red|orange|purple|pink|metallic|furred|scaled)\s+(?:skin|complexion)\b/,
+    /\b(?:dark|brown|light|fair|pale|olive|green|blue|red|orange|grey|gray|purple|pink|golden)-skinned\b/,
+    /\bfur\b/,/\bscales\b/,/\bfeathers\b/],
+    "⚠ Skin tone missing — model may default the character white; state skin tone / complexion explicitly."));
+  checks.push(anchorCheck("hair","Hair",true,[
+    /\bhair\b/,/\bbald\b/,/\bshaved head\b/,/\bponytail\b/,/\bbraids?\b/,
+    /\bmohawk\b/,/\bafro\b/,/\bdreadlocks\b/,/\blocs\b/,/\bbun\b/,
+    /\bbob\b/,/\bpixie cut\b/,/\bbuzz ?cut\b/,/\bcrew cut\b/,
+    /\bheadscarf\b/,/\bhijab\b/,/\bturban\b/],
+    "⚠ Hair anchor missing — add hair color/style/length, or bald/shaved explicitly."));
+  checks.push(anchorCheck("eyes","Eyes",true,[
+    /\beyes?\b/,/\b(?:blue|green|brown|hazel|amber|grey|gray|violet|purple|red|golden|black|white|glowing)-eyed\b/,
+    /\biris(?:es)?\b/,/\bpupils?\b/],
+    "⚠ Eye anchor missing — add eye color/shape, glasses, or glowing eyes."));
+  checks.push(anchorCheck("build","Build / body",true,[
+    /\bbuild\b/,/\bphysique\b/,/\btall\b/,/\bshort\b/,/\blean\b/,
+    /\bmuscular\b/,/\bbroad(?:-shouldered)?\b/,/\bslender\b/,
+    /\bathletic\b/,/\bstocky\b/,/\bpetite\b/,/\bcurvaceous\b/,
+    /\bheavyset\b/,/\bslight\b/,/\blanky\b/,/\bpowerful frame\b/,
+    /\bshoulders\b/,/\bheight\b/,/\b\d\s*(?:ft|feet|')\s*\d/],
+    "⚠ Build/body anchor missing — add height, frame, or build."));
+  if(signature.trim())
+    checks.push(profileAuditCheck("signature","Signature item / mark",false,"pass",
+      "✓ Signature field filled.","Signature: \u201c"+signature.trim().slice(0,90)+"\u201d"));
+  else{
+    var sigWeak=profileAuditMatch(lower,[/\bemblem\b/,/\btattoo\b/,/\bscar\b/,
+      /\bglasses\b/,/\bmask\b/,/\bhat\b/,/\bheadband\b/,/\bshades\b/,
+      /\bsunglasses\b/,/\bearrings?\b/,/\bnecklace\b/,/\bprosthetic\b/,
+      /\bcybernetic\b/,/\bhorns?\b/,/\btail\b/,/\bwings?\b/]);
+    checks.push(sigWeak
+      ?profileAuditCheck("signature","Signature item / mark",false,"weak",
+        "◐ Signature field empty; a possible signature mark appears in appearance.",
+        "Found \u201c"+sigWeak+"\u201d in appearance; signature field is empty.")
+      :profileAuditCheck("signature","Signature item / mark",false,"missing",
+        "⚠ Signature item/mark missing — add the item or mark that makes them recognizable at a glance.",
+        "Signature field empty; no signature mark found in appearance / palette."));}
+  var colorWords=/\b(?:black|white|red|blue|green|yellow|orange|purple|violet|pink|gold|golden|silver|brown|grey|gray|teal|cyan|magenta|crimson|scarlet|emerald|sapphire|ivory|cream|tan|olive|maroon|navy|turquoise|lavender|peach|coral)\b/;
+  if(palette.trim()&&colorWords.test(palette.toLowerCase()))
+    checks.push(profileAuditCheck("palette","Palette",false,"pass",
+      "✓ Palette field names colors.","Palette: \u201c"+palette.trim().slice(0,90)+"\u201d"));
+  else if(palette.trim())
+    checks.push(profileAuditCheck("palette","Palette",false,"weak",
+      "◐ Palette field filled but names no recognizable color.",
+      "Palette: \u201c"+palette.trim().slice(0,90)+"\u201d"));
+  else if(colorWords.test((appearance+" "+signature).toLowerCase()))
+    checks.push(profileAuditCheck("palette","Palette",false,"weak",
+      "◐ Palette field empty; colors appear in appearance/signature only.",
+      "Palette field empty; color words found in appearance / signature."));
+  else
+    checks.push(profileAuditCheck("palette","Palette",false,"missing",
+      "⚠ Palette missing — add signature colors.",
+      "Palette field empty; no color words in appearance / signature."));
+  var gaps=checks.filter(function(c){return c.status!=="pass";})
+    .map(function(c){return c.key;});
+  var criticalGaps=checks.filter(function(c){
+    return c.critical&&c.status!=="pass";});
+  var status=criticalGaps.length||gaps.length?"needs":"ready";
+  return {characterId:ch?ch.id:"",name:name,status:status,
+    label:status==="ready"?"✓ Ready":"⚠ Needs anchors",
+    score:checks.filter(function(c){return c.status==="pass";}).length,
+    total:checks.length,checks:checks,gaps:gaps,
+    ageRisk:checks[0].status!=="pass",provisional:true};}
+function profileReadinessAudit(catalogue){
+  var c=catalogue||(typeof state!=="undefined"?state.cat:null);
+  if(!c)return {rows:[],counts:{ready:0,needs:0,missing:0,total:0,ageRisk:0}};
+  var rows=(c.characters||[]).map(function(ch){
+    return auditCharacterProfile(ch,c);});
+  var order={missing:0,needs:1,ready:2};
+  rows.sort(function(a,b){
+    return order[a.status]-order[b.status]||a.score-b.score||
+      a.name.localeCompare(b.name);});
+  var counts={ready:0,needs:0,missing:0,total:rows.length,ageRisk:0};
+  rows.forEach(function(r){counts[r.status]++;if(r.ageRisk)counts.ageRisk++;});
+  return {rows:rows,counts:counts};}
+function profileAuditExportText(catalogue){
+  var audit=profileReadinessAudit(catalogue),c=audit.counts;
+  var lines=["# Profile readiness audit","",
+    "Provisional deterministic flags — evidence for human review, not verdicts. "+
+    "No profile was auto-edited.","",
+    "- ✓ Ready: "+c.ready,"- ⚠ Needs anchors: "+c.needs,
+    "- ○ Missing profile: "+c.missing,
+    "- ⚠ Age-anchor risk: "+c.ageRisk,"- Total characters: "+c.total,""];
+  audit.rows.forEach(function(r){
+    lines.push("## "+r.label+" — "+r.name+" ("+r.score+"/"+r.total+")");
+    r.checks.forEach(function(chk){
+      lines.push("- "+chk.icon+" **"+chk.label+"** — "+chk.message+
+        (chk.evidence?" Evidence: "+chk.evidence:""));});
+    lines.push("");});
+  return lines.join("\n");}
+function profileReadinessBadgeHtml(ch){
+  if(!ch)return "";
+  var r=auditCharacterProfile(ch,typeof state!=="undefined"?state.cat:null);
+  if(r.status==="ready")
+    return '<span class="badge">✓ Profile ready '+r.score+"/"+r.total+"</span>";
+  var gapLabels=r.checks.filter(function(c){return c.status!=="pass";})
+    .map(function(c){return c.label.toLowerCase();});
+  return '<span class="badge issue" title="Provisional profile readiness flags — human decides">'+
+    esc(r.label)+" "+r.score+"/"+r.total+
+    (gapLabels.length?": "+esc(gapLabels.join(", ")):"")+"</span>";}
+function profileReadinessWarningHtml(ch){
+  if(!ch)return "";
+  var r=auditCharacterProfile(ch,typeof state!=="undefined"?state.cat:null);
+  if(r.status==="ready")
+    return '<p class="muted small-text">✓ Profile readiness: ready ('+
+      r.score+"/"+r.total+' anchors found). Provisional check, not a verdict.</p>';
+  return '<div class="panel" role="status"><strong>'+esc(r.label)+
+    " — "+esc(r.name)+" ("+r.score+"/"+r.total+')</strong>'+
+    '<p class="small-text" style="margin:4px 0">Provisional flags from '+
+    'appearance / signature / palette. The audit never edits the profile; '+
+    'you decide what is deliberate.</p><ul class="builder-field-list small-text">'+
+    r.checks.filter(function(c){return c.status!=="pass";}).map(function(c){
+      return "<li>"+esc(c.message)+
+        (c.evidence?' <span class="faint">Evidence: '+esc(c.evidence)+"</span>":"")+"</li>";}).join("")+
+    '</ul><div class="btn-row"><button type="button" class="secondary small" '+
+    'data-action="builder-open-character" data-id="'+esc(ch.id)+
+    '">✎ Edit prompt profile</button>'+
+    '<button type="button" class="ghost small" data-action="nav-profile-audit">'+
+    '🩺 Open readiness audit</button></div></div>';}
+function profileAuditState(){
+  if(!state.profileAudit)state.profileAudit={search:"",filter:"all",feedback:""};
+  return state.profileAudit;}
+function profileAuditHtml(){
+  var ui=profileAuditState(),audit=profileReadinessAudit(),c=audit.counts;
+  var q=promptStr(ui.search).trim().toLowerCase();
+  var rows=audit.rows.filter(function(r){
+    if(ui.filter!=="all"&&r.status!==ui.filter)return false;
+    if(q&&r.name.toLowerCase().indexOf(q)<0&&
+       r.gaps.join(" ").indexOf(q)<0)return false;
+    return true;});
+  var h='<div class="detail-head"><h1>🩺 Profile readiness audit</h1>'+
+    '<span class="badge">✓ '+c.ready+' ready</span>'+
+    '<span class="badge issue">⚠ '+c.needs+' needs anchors</span>'+
+    '<span class="badge">○ '+c.missing+' missing profile</span>'+
+    '<span class="badge issue">⚠ '+c.ageRisk+' age-anchor risk</span></div>'+
+    '<p class="muted" style="margin-top:0">Deterministic, manual-first check of '+
+    'appearance / signature / palette for generation anchors: explicit age/adult '+
+    'status, face, skin tone, hair, eyes, build, signature item/mark, and palette. '+
+    '<strong>Flags are provisional evidence, not verdicts</strong> — like Delphi, '+
+    'they prompt a look; you decide what is deliberate. Nothing is auto-edited '+
+    'and generation is never blocked.</p>'+
+    '<div class="grid2"><div class="field"><label for="profile-audit-search">Search characters or gaps</label>'+
+    '<input id="profile-audit-search" type="search" value="'+esc(ui.search)+
+    '" placeholder="Name, age, skin, face…"></div>'+
+    '<div class="field"><label>Filter</label><div class="btn-row">'+
+    [["all","All "+c.total],["needs","⚠ Needs anchors "+c.needs],
+     ["missing","○ Missing "+c.missing],["ready","✓ Ready "+c.ready]].map(function(f){
+      var active=ui.filter===f[0];
+      return '<button type="button" class="'+(active?"secondary":"ghost")+
+        ' small" data-action="profile-audit-filter" data-filter="'+f[0]+
+        '" aria-pressed="'+active+'">'+f[1]+"</button>";}).join("")+
+    '</div></div></div>'+
+    '<div class="btn-row"><button type="button" data-action="profile-audit-copy">'+
+    '📋 Copy audit list (Markdown)</button>'+
+    '<button type="button" class="secondary" data-action="profile-audit-download">'+
+    '⬇ Download audit (.md)</button></div>'+
+    '<p class="muted small-text" id="profile-audit-feedback" role="status">'+
+    esc(ui.feedback||"")+"</p>";
+  if(!rows.length)
+    return h+'<div class="empty-state"><p>○ No characters match this filter/search.</p></div>';
+  rows.forEach(function(r){
+    var ch=characterById(r.characterId);
+    h+='<details'+(r.status!=="ready"?" open":"")+'><summary>'+
+      esc(r.label)+" — "+esc(r.name)+" ("+r.score+"/"+r.total+")"+
+      (r.gaps.length?' · gaps: '+esc(r.gaps.join(", ")):"")+"</summary>"+
+      '<ul class="builder-field-list small-text">'+
+      r.checks.map(function(chk){
+        return "<li>"+esc(chk.icon+" "+chk.label+" — "+chk.message)+
+          (chk.evidence?' <span class="faint">Evidence: '+esc(chk.evidence)+"</span>":"")+
+          ' <span class="faint">Fields searched: '+esc(chk.fields.join(" / "))+"</span></li>";}).join("")+
+      '</ul><div class="btn-row">'+
+      '<button type="button" class="secondary small" data-action="builder-open-character" data-id="'+
+      esc(r.characterId)+'">✎ Open profile</button>'+
+      '<button type="button" class="ghost small" data-action="open-builder" data-id="'+
+      esc(r.characterId)+'">🧩 Open in Prompt Builder</button></div>'+
+      (ch&&promptProfileOf(ch).appearance
+        ?'<p class="small-text"><strong>Appearance:</strong> '+
+          esc(promptProfileOf(ch).appearance)+"</p>":"")+
+      "</details>";});
+  return h;}
+function downloadProfileAudit(){
+  var blob=new Blob([profileAuditExportText()],{type:"text/markdown"});
+  var a=document.createElement("a");
+  a.href=URL.createObjectURL(blob);
+  a.download="anansigallery-profile-readiness-audit.md";
+  document.body.appendChild(a);a.click();a.remove();
+  setTimeout(function(){URL.revokeObjectURL(a.href);},4000);
+  profileAuditState().feedback="✓ Audit downloaded as Markdown.";
+  renderAll();}
 
 /* ===== Prompt Builder slice 3: manual single-character assembly =====
    Pure assembly in recipe assemblyOrder (fields the order omits are
@@ -2509,6 +2793,7 @@ function renderAll(){renderToolbar();renderBanners();setSaveStatus();syncToolbar
      state.view==="wardrobe"?wardrobeHtml():
      state.view==="migration"?migrationHtml():
      state.view==="builder"?promptBuilderHtml():
+     state.view==="profile-audit"?profileAuditHtml():
      state.view==="queue"?queueHtml():
      state.view==="character"&&characterById(state.characterId)?characterHtml():
      state.view==="ensembles"?collectionListHtml("ensemble"):
@@ -2595,6 +2880,11 @@ function sidebarHtml(){
         :'<span class="count">done</span>')+
     navItem("nav-builder","🧩 Prompt Builder",state.view==="builder",
       '<span class="count">manual</span>')+
+    navItem("nav-profile-audit","🩺 Profile readiness",state.view==="profile-audit",
+      (function(){var pc=profileReadinessAudit().counts;
+        return pc.needs+pc.missing
+          ?'<span class="badge issue">⚠ '+(pc.needs+pc.missing)+' to review</span>'
+          :'<span class="count">✓ ready</span>';})())+
     navItem("nav-queue","📋 Build queue",state.view==="queue",
       queuePlannedCount()
         ?'<span class="badge prompt-needs">● '+queuePlannedCount()+' planned</span>'
@@ -4471,6 +4761,7 @@ function builderSingleHtml(sel){
     '<select id="builder-outfit">'+builderOutfitOptionsHtml(ch)+'</select></div>'+
     (b.outfitKey==="__none__"?'<div class="field"><label for="builder-custom-outfit">○ Custom one-time outfit <span class="faint">(blank = truly no outfit; not saved to wardrobe)</span></label>'+
       '<textarea id="builder-custom-outfit" rows="2" placeholder="One-time outfit for this build only…">'+esc(b.customOutfit||"")+'</textarea></div>':"");
+  if(ch)h+=profileReadinessWarningHtml(ch);
   if(ch){
     var prof=promptProfileOf(ch);
     h+='<details><summary>Identity fields for '+esc(ch.name)+
@@ -4514,6 +4805,7 @@ function builderEnsembleHtml(){
       (summary.placement===summary.count?'✓':'⚠')+' Placement '+summary.placement+'/'+summary.count+
       (summary.warning?'<br>'+esc(summary.warning):'')+
       (summary.duplicates.length?'<br>⚠ Duplicate member(s): '+esc(summary.duplicates.join(", ")):'')+
+      (function(){var risks=members.map(function(m){return auditCharacterProfile(m.character,cat());}).filter(function(r){return r.status!=="ready";});return risks.length?'<br>🩺 Profile readiness: ⚠ '+risks.length+'/'+members.length+' need anchors ('+esc(risks.map(function(r){return r.name+": "+r.gaps.join(", ");}).join("; "))+')':'';})()+
       '</div>';
     var outfitNames={};
     members.forEach(function(m){availableOutfitsForCharacter(m.character).forEach(function(e){
@@ -4539,7 +4831,7 @@ function builderEnsembleHtml(){
       (m.outfit?' · ✓ outfit':m.outfitKey==="__none__"?(m.customOutfit?' · ✓ custom outfit':' · ○ no outfit'):' · ⚠ outfit missing')+
       (m.pose?' · ✓ pose':' · ⚠ pose missing')+
       (m.position?' · '+esc(m.position):' · ⚠ position missing')+
-      (m.depth?' · '+esc(m.depth):'')+')</summary>'+
+      (m.depth?' · '+esc(m.depth):'')+') '+profileReadinessBadgeHtml(m.character)+'</summary>'+profileReadinessWarningHtml(m.character)+
       '<div class="btn-row">'+
       '<button type="button" class="secondary small" data-action="builder-member-move" data-index="'+i+'" data-delta="-1"'+(i===0?' disabled':'')+'>⬅ Move left</button>'+
       '<button type="button" class="secondary small" data-action="builder-member-move" data-index="'+i+'" data-delta="1"'+(i===members.length-1?' disabled':'')+'>Move right ➡</button>'+
@@ -13398,6 +13690,14 @@ var actions={
   "nav-migration":function(){state.view="migration";state.importResults=null;
     state.migrationCharacterId=null;renderAll();window.scrollTo(0,0);},
   "nav-builder":function(){openPromptBuilder(null,null);},
+  "nav-profile-audit":function(){state.view="profile-audit";state.importResults=null;
+    renderAll();window.scrollTo(0,0);},
+  "profile-audit-filter":function(el){
+    profileAuditState().filter=el.getAttribute("data-filter")||"all";renderAll();},
+  "profile-audit-copy":function(el){
+    copyText(profileAuditExportText(),
+      document.getElementById("profile-audit-feedback"),el);},
+  "profile-audit-download":function(){downloadProfileAudit();},
   "open-builder":function(el){
     openPromptBuilder(el.getAttribute("data-id"),
       el.getAttribute("data-cat"));},
@@ -14377,6 +14677,17 @@ document.addEventListener("input",function(ev){
       if(s&&hadFocus){s.focus();try{s.setSelectionRange(pos,pos);}catch(e){}}
     },150);
   }
+  if(ev.target.id==="profile-audit-search"){
+    profileAuditState().search=ev.target.value;
+    clearTimeout(rosterTimer);
+    rosterTimer=setTimeout(function(){
+      var cur=$("profile-audit-search");
+      var pos=cur?cur.selectionStart:null;
+      var hadFocus=document.activeElement===cur;
+      renderAll();
+      var s=$("profile-audit-search");
+      if(s&&hadFocus){s.focus();try{s.setSelectionRange(pos,pos);}catch(e){}}
+    },150);}
   if(ev.target.id==="builder-search"){
     state.builder.search=ev.target.value;
     var bsel=$("builder-character");
@@ -14884,6 +15195,12 @@ window.AnansiGallery={state:state,renderAll:renderAll,newCatalogue:newCatalogue,
   builderOutfitOptionsHtml:builderOutfitOptionsHtml,
   builderPresetOptionsHtml:builderPresetOptionsHtml,
   promptBuilderHtml:promptBuilderHtml,openPromptBuilder:openPromptBuilder,
+  auditCharacterProfile:auditCharacterProfile,
+  profileReadinessAudit:profileReadinessAudit,
+  profileAuditExportText:profileAuditExportText,
+  profileAuditHtml:profileAuditHtml,
+  profileReadinessBadgeHtml:profileReadinessBadgeHtml,
+  profileReadinessWarningHtml:profileReadinessWarningHtml,
   syncBuilderFromDom:syncBuilderFromDom,saveBuilderPreset:saveBuilderPreset,
   normalizeLlmConfig:normalizeLlmConfig,llmConfig:llmConfig,
   saveLlmConfig:saveLlmConfig,clearLlmApiKey:clearLlmApiKey,

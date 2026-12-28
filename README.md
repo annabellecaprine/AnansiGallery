@@ -172,7 +172,18 @@ Ollama, OpenAI-compatible chat endpoint) and lives in localStorage
 only, key masked, never in the catalogue or backups. Proposals show
 a before/after diff and apply all-or-nothing on accept (stale
 proposals are refused); every success or failure lands in a durable
-status line.
+status line. The 🩺 Profile readiness audit (sidebar) is a deterministic,
+manual-first check of each character's appearance / signature / palette for
+generation anchors — explicit age/adult status, face details, skin tone,
+hair, eyes, build/body, signature item/mark, and palette. Characters sort
+as ○ Missing profile, ⚠ Needs anchors, or ✓ Ready, with search/filter,
+per-check evidence naming the fields searched, copy/download of the audit
+list as Markdown, and readiness warnings in Prompt Builder single mode and
+on ensemble cast cards. Age risk is called out specifically: no explicit
+adult anchor may render too young, and youthful wording without one is a
+stronger flag. Flags are provisional evidence for Bradley's review pass,
+not verdicts — the audit never auto-edits a profile and never blocks
+generation.
 
 - Specification: [docs/AnansiGallery-V1.2-Project-Specification.md](docs/AnansiGallery-V1.2-Project-Specification.md)
 - App: `index.html` (serve from HTTPS or `http://localhost` in Chrome/Edge;
@@ -201,6 +212,7 @@ node tests/wardrobe-density.test.js   # collapsed outfit cards, wardrobe filter/
 node tests/prompt-builder-slice2.test.js # heuristic splitter, migration review queue
 node tests/prompt-splitter-shapes.test.js # splitter failure shapes: opening leak, garment/posture, attire-noun flag
 node tests/prompt-builder-slice3.test.js # manual builder, assembly, presets, planned stub
+node tests/profile-readiness-audit.test.js # profile readiness anchors, age risk, export
 node tests/prompt-builder-slice4.test.js # ensemble/prop modes, presets depth, planned per mode
 node tests/prompt-builder-slice5.test.js # queue management, named build lists, match auto-fill
 node tests/prompt-builder-slice6.test.js # LLM polish: Side A, proposal accept/reject, mock fetch
