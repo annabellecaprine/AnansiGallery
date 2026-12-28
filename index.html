@@ -758,12 +758,12 @@ var state={
      state applied in place, never rerendering unsaved edits away. */
   outfitExpanded:{}, wardrobeExpanded:{}, applicableExpanded:{},
   migrationExpanded:{}, migrationCharacterId:null,
-  builder:{mode:"single",characterId:"",search:"",recipeId:"",outfitKey:"",categoryId:"",
+  builder:{mode:"single",characterId:"",search:"",recipeId:"",outfitKey:"",customOutfit:"",categoryId:"",
     pose:"",setting:"",posePresetId:"",settingPresetId:"",
     posePresetName:"",settingPresetName:"",feedback:"",
     composition:"",compositionPresetId:"",compositionPresetName:"",
     interaction:"",interactionPresetId:"",interactionPresetName:"",
-    presetUniverseId:"",ensembleId:"",ensembleMembers:[],addCharacterId:"",
+    presetUniverseId:"",ensembleId:"",ensembleMembers:[],addCharacterId:"",ensembleBulkOutfit:"",
     propProjectId:"",propSubject:"",propDetails:"",propText:"",propSetting:"",
     polishBrief:"",polishStatus:"",polishProposal:null,polishBusy:false},
   wardrobeUi:{query:"",scope:"all",categoryId:"all",layout:"list"},
@@ -1142,18 +1142,18 @@ function assemblePromptParts(parts,assemblyOrder){
     if(order.indexOf(f)<0)order.push(f);});
   return order.map(function(f){return promptSentence(values[f]);})
     .filter(Boolean).join(" ");}
-function builderPartsFor(ch,recipe,outfit,pose,setting,composition){
+function builderPartsFor(ch,recipe,outfit,pose,setting,composition,customOutfit){
   var prof=ch?promptProfileOf(ch):{appearance:"",signature:"",palette:"",outfits:[]};
   var tpl=(recipe&&normalizePromptTemplate(recipe.promptTemplate))||{};
   return {opening:tpl.opening||"",appearance:prof.appearance||"",
     signature:prof.signature||"",palette:prof.palette||"",
-    attire:outfit?outfit.description||"":"",
+    attire:outfit?outfit.description||"":promptStr(customOutfit).trim(),
     grooming:outfit?outfit.grooming||"":"",
     pose:pose||"",setting:setting||"",text:"",interaction:"",
     composition:promptStr(composition).trim()?composition:(tpl.composition||""),avoid:tpl.avoid||""};}
-function assembleBuilderPrompt(ch,recipe,outfit,pose,setting,composition){
+function assembleBuilderPrompt(ch,recipe,outfit,pose,setting,composition,customOutfit){
   var tpl=(recipe&&normalizePromptTemplate(recipe.promptTemplate))||{};
-  return assemblePromptParts(builderPartsFor(ch,recipe,outfit,pose,setting,composition),
+  return assemblePromptParts(builderPartsFor(ch,recipe,outfit,pose,setting,composition,customOutfit),
     tpl.assemblyOrder);}
 /* ===== Prompt Builder slice 4: ensemble + prop modes =====
    Ensemble: each member contributes identity + outfit + own pose;
@@ -1162,9 +1162,36 @@ function assembleBuilderPrompt(ch,recipe,outfit,pose,setting,composition){
    exact Text (short-text guidance), setting-as-surface. Recipe
    Opening/Composition/Avoid shared by all modes; a composition
    preset/override replaces recipe Composition when filled. */
+var ENSEMBLE_POSITIONS=["far left","left","center-left","center","center-right","right","far right"];
+var ENSEMBLE_DEPTHS=["foreground","midground","background"];
+function normalizeEnsemblePosition(v){v=promptStr(v).trim().toLowerCase();
+  return ENSEMBLE_POSITIONS.indexOf(v)>=0?v:"";}
+function normalizeEnsembleDepth(v,foreground){v=promptStr(v).trim().toLowerCase();
+  if(ENSEMBLE_DEPTHS.indexOf(v)>=0)return v;
+  return foreground===true?"foreground":"";}
+function ensembleMemberPlacement(m){
+  m=m||{};var legacy=promptStr(m.placement).trim().toLowerCase();
+  var position=normalizeEnsemblePosition(m.position)||normalizeEnsemblePosition(legacy);
+  var depth=normalizeEnsembleDepth(m.depth,m.foreground)||
+    (legacy==="background"?"background":"");
+  return {position:position,depth:depth,
+    placement:[position,depth].filter(Boolean).join(", "),
+    foreground:depth==="foreground"||m.foreground===true};}
 function ensembleCastWarning(count){
+  if(count>6)return "⚠⚠ Cast of "+count+" — past ~6, identity blending is likely. "+
+    "Split the scene, reduce visible faces, or stage foreground/background tiers.";
   return count>4?"⚠ Cast of "+count+" — past ~4, identity fidelity "+
     "usually drops. Consider splitting the scene or foregrounding fewer faces.":"";}
+function ensembleSummary(members){
+  var list=Array.isArray(members)?members:[],seen={},dups=[];
+  list.forEach(function(m){var id=m&&m.character?m.character.id:m&&m.characterId;
+    if(id&&seen[id])dups.push(m.character?m.character.name:id);if(id)seen[id]=true;});
+  function count(fn){return list.filter(fn).length;}
+  return {count:list.length,
+    outfit:count(function(m){return !!(m.outfit||m.outfitKey==="__none__");}),
+    pose:count(function(m){return !!promptStr(m.pose).trim();}),
+    placement:count(function(m){var x=ensembleMemberPlacement(m);return !!(x.position||x.depth);}),
+    duplicates:dups,warning:ensembleCastWarning(list.length)};}
 function propTextWarning(text){
   var words=String(text||"").trim().split(/\s+/).filter(Boolean);
   return words.length>10?"⚠ Visible text is "+words.length+" words — "+
@@ -1174,19 +1201,21 @@ function assembleEnsemblePrompt(members,recipe,setting,interaction,composition){
   var list=(Array.isArray(members)?members:[]).filter(function(m){
     return m&&m.character;});
   var segs=[promptSentence(tpl.opening||"")];
-  if(list.length)segs.push(promptSentence("Ensemble scene with "+
-    list.map(function(m){return m.character.name;}).join(", ")));
-  list.forEach(function(m){
+  if(list.length)segs.push(promptSentence("Ensemble scene, left to right: "+
+    list.map(function(m,i){return (i+1)+". "+m.character.name;}).join(", ")));
+  list.forEach(function(m,i){
     var prof=promptProfileOf(m.character);
-    var where=[m.foreground?"foreground":"",promptStr(m.placement).trim()]
-      .filter(Boolean).join(", ");
-    var parts=[m.character.name+(where?" ("+where+")":"")+": "+
+    var place=ensembleMemberPlacement(m);
+    var where=[place.position,place.depth].filter(Boolean).join(", ");
+    var parts=[(i+1)+". "+m.character.name+(where?" ("+where+")":"")+": "+
       (prof.appearance||"identity not yet described")];
     if(prof.signature)parts.push(prof.signature);
     if(prof.palette)parts.push("Color palette: "+prof.palette.trim());
-    if(m.outfit&&m.outfit.description)
-      parts.push(/^wearing\b/i.test(m.outfit.description.trim())
-        ?m.outfit.description:"Wearing "+m.outfit.description.trim());
+    var attire=m.outfit&&m.outfit.description?m.outfit.description:
+      (m.outfitKey==="__none__"?promptStr(m.customOutfit).trim():"");
+    if(attire)
+      parts.push(/^wearing\b/i.test(attire.trim())
+        ?attire:"Wearing "+attire.trim());
     if(m.outfit&&m.outfit.grooming)parts.push(m.outfit.grooming);
     if(promptStr(m.pose).trim())parts.push(m.pose);
     segs.push(parts.map(promptSentence).filter(Boolean).join(" "));});
@@ -1283,18 +1312,27 @@ function normalizePlannedGenerations(v){
      "ensembleId","projectId","buildListId","matchedAssetId","aspectRatio"]
       .forEach(function(k){
         if(typeof r[k]==="string"&&r[k])rec[k]=r[k];});
+    if(typeof r.customOutfit==="string"&&r.customOutfit.trim())rec.customOutfit=r.customOutfit;
     if(rec.aspectRatio&&!generationAspectRatioEntry(rec.aspectRatio))
       delete rec.aspectRatio;
     if(Array.isArray(r.cast)){
       var cast=r.cast.filter(function(m){
         return m&&typeof m==="object"&&typeof m.characterId==="string"&&m.characterId;
       }).map(function(m){
+        var place=ensembleMemberPlacement(m);
         var c={characterId:m.characterId,pose:promptStr(m.pose),
-          placement:promptStr(m.placement)};
+          placement:place.placement||promptStr(m.placement),
+          position:place.position,depth:place.depth,
+          order:typeof m.order==="number"&&isFinite(m.order)?m.order:undefined};
         if(typeof m.outfitId==="string"&&m.outfitId)c.outfitId=m.outfitId;
         if(typeof m.outfitScope==="string"&&m.outfitScope)c.outfitScope=m.outfitScope;
         if(typeof m.outfitKey==="string"&&m.outfitKey)c.outfitKey=m.outfitKey;
-        if(m.foreground===true)c.foreground=true;
+        if(typeof m.posePresetId==="string"&&m.posePresetId)c.posePresetId=m.posePresetId;
+        if(typeof m.customOutfit==="string"&&m.customOutfit.trim())c.customOutfit=m.customOutfit;
+        if(place.foreground)c.foreground=true;
+        if(c.order===undefined)delete c.order;
+        if(!c.position)delete c.position;
+        if(!c.depth)delete c.depth;
         return c;});
       if(cast.length)rec.cast=cast;}
     out.push(rec);});
@@ -3627,11 +3665,11 @@ function applicableWardrobeHtml(ch){
 function builderState(){
   var b=state.builder||(state.builder={});
   var defaults={mode:"single",characterId:"",search:"",recipeId:"",
-    outfitKey:"",categoryId:"",pose:"",setting:"",posePresetId:"",
+    outfitKey:"",customOutfit:"",categoryId:"",pose:"",setting:"",posePresetId:"",
     settingPresetId:"",posePresetName:"",settingPresetName:"",feedback:"",
     composition:"",compositionPresetId:"",compositionPresetName:"",
     interaction:"",interactionPresetId:"",interactionPresetName:"",
-    presetUniverseId:"",ensembleId:"",ensembleMembers:[],addCharacterId:"",
+    presetUniverseId:"",ensembleId:"",ensembleMembers:[],addCharacterId:"",ensembleBulkOutfit:"",
     propProjectId:"",propSubject:"",propDetails:"",propText:"",propSetting:"",
     polishBrief:"",polishStatus:"",polishProposal:null,polishBusy:false};
   Object.keys(defaults).forEach(function(k){
@@ -3693,9 +3731,46 @@ function builderEnsembleMembers(){
     var ch=characterById(m.characterId);
     var entry=ch?availableOutfitsForCharacter(ch).filter(function(e){
       return builderOutfitKey(e)===m.outfitKey;})[0]||null:null;
+    var place=ensembleMemberPlacement(m);
     return {character:ch,entry:entry,outfit:entry?entry.outfit:null,outfitKey:m.outfitKey||"",
-      pose:m.pose||"",placement:m.placement||"",
-      foreground:m.foreground===true};}).filter(function(m){return m.character;});}
+      pose:m.pose||"",posePresetId:m.posePresetId||"",customOutfit:m.customOutfit||"",placement:place.placement,
+      position:place.position,depth:place.depth,foreground:place.foreground};}).filter(function(m){return m.character;});}
+function moveBuilderEnsembleMember(index,delta){
+  var b=builderState(),next=index+delta;
+  if(index<0||next<0||index>=b.ensembleMembers.length||next>=b.ensembleMembers.length)return false;
+  var tmp=b.ensembleMembers[index];b.ensembleMembers[index]=b.ensembleMembers[next];
+  b.ensembleMembers[next]=tmp;return true;}
+function spreadBuilderEnsemblePositions(){
+  var b=builderState(),n=b.ensembleMembers.length;
+  var maps={1:["center"],2:["left","right"],3:["left","center","right"],
+    4:["far left","center-left","center-right","far right"],
+    5:["far left","left","center","right","far right"],
+    6:["far left","left","center-left","center-right","right","far right"]};
+  var positions=maps[n]||b.ensembleMembers.map(function(_,i){
+    return ENSEMBLE_POSITIONS[Math.min(6,Math.floor(i*7/Math.max(1,n)))];});
+  b.ensembleMembers.forEach(function(m,i){m.position=positions[i]||"center";
+    m.placement=ensembleMemberPlacement(m).placement;});
+  return positions;}
+function clearBuilderEnsembleField(field){
+  var b=builderState(),n=0;
+  b.ensembleMembers.forEach(function(m){
+    if(field==="pose"&&m.pose){m.pose="";m.posePresetId="";n++;}
+    if(field==="placement"&&(m.position||m.depth||m.placement||m.foreground)){
+      m.position="";m.depth="";m.placement="";m.foreground=false;n++;}});
+  return n;}
+function applyBuilderEnsembleOutfitName(name){
+  var b=builderState(),needle=promptStr(name).trim().toLowerCase(),applied=0,skipped=[];
+  if(!needle)return {applied:0,skipped:[]};
+  b.ensembleMembers.forEach(function(m){
+    var ch=characterById(m.characterId);if(!ch)return;
+    var cats={};cat().categoryDefs.forEach(function(c){cats[c.id]=c.label;});
+    var entry=availableOutfitsForCharacter(ch).filter(function(e){
+      return !e.shadowedBy&&((e.outfit.name||"").trim().toLowerCase()===needle||
+        (cats[e.outfit.categoryId]||"").trim().toLowerCase()===needle||
+        e.outfit.categoryId===name);})[0];
+    if(entry){m.outfitKey=builderOutfitKey(entry);applied++;}
+    else skipped.push(ch.name);});
+  return {applied:applied,skipped:skipped};}
 function builderAssembledPrompt(){
   var b=builderState(),sel=builderSelection();
   if(b.mode==="ensemble")
@@ -3705,7 +3780,7 @@ function builderAssembledPrompt(){
     return assemblePropPrompt(sel.recipe,b.propSubject,b.propDetails,
       b.propText,b.propSetting,b.composition);
   return assembleBuilderPrompt(sel.character,sel.recipe,sel.outfit,
-    b.pose,b.setting,b.composition);}
+    b.pose,b.setting,b.composition,b.outfitKey==="__none__"?b.customOutfit:"");}
 function builderMissingFields(sel){
   var b=builderState();
   if(b.mode==="ensemble"){
@@ -3725,7 +3800,7 @@ function builderMissingFields(sel){
     if(!b.propSetting.trim())pm.push("Setting / surface");
     return pm;}
   var parts=builderPartsFor(sel.character,sel.recipe,sel.outfit,
-    b.pose,b.setting,b.composition);
+    b.pose,b.setting,b.composition,b.outfitKey==="__none__"?b.customOutfit:"");
   var labels={opening:"Opening (recipe)",appearance:"Appearance",
     signature:"Signature",palette:"Palette",attire:"Outfit description",
     pose:"Pose",setting:"Setting",composition:"Composition & Style"};
@@ -3761,7 +3836,7 @@ function builderOutfitOptionsHtml(ch,selectedKey){
   var entries=availableOutfitsForCharacter(ch);
   var cats={};cat().categoryDefs.forEach(function(c){cats[c.id]=c.label;});
   var h='<option value="__none__"'+(selKey==="__none__"?" selected":"")+
-    '>○ No outfit</option>';
+    '>○ No outfit / custom one-time</option>';
   ["character","team","universal"].forEach(function(scope){
     var group=entries.filter(function(e){return e.scope===scope;});
     if(!group.length)return;
@@ -3872,8 +3947,10 @@ function syncBuilderFromDom(){
   if((v=val("builder-character"))!=null)b.characterId=v;
   if((v=val("builder-recipe"))!=null)b.recipeId=v;
   if((v=val("builder-outfit"))!=null)b.outfitKey=v;
+  if((v=val("builder-custom-outfit"))!=null)b.customOutfit=v;
   if((v=val("builder-ensemble"))!=null)b.ensembleId=v;
   if((v=val("builder-add-character"))!=null)b.addCharacterId=v;
+  if((v=val("builder-ensemble-bulk-outfit"))!=null)b.ensembleBulkOutfit=v;
   if((v=val("builder-prop-project"))!=null)b.propProjectId=v;
   if((v=val("builder-prop-subject"))!=null)b.propSubject=v;
   if((v=val("builder-prop-details"))!=null)b.propDetails=v;
@@ -3918,7 +3995,7 @@ function loadBuilderEnsemble(ensembleId){
   b.ensembleId=ensembleId;
   b.ensembleMembers=membersOf(ensembleId).map(function(ch){
     return {characterId:ch.id,outfitKey:builderDefaultOutfitKey(ch),
-      pose:"",placement:"",foreground:false};});
+      pose:"",posePresetId:"",customOutfit:"",placement:"",position:"",depth:"",foreground:false};});
   if(ens.universeId)b.presetUniverseId=ens.universeId;}
 function saveBuilderPreset(kind){
   syncBuilderFromDom();
@@ -4009,15 +4086,19 @@ function savePlannedGeneration(){
     rec.outfitId=sel.outfit?sel.outfit.id:undefined;
     rec.outfitScope=sel.entry?sel.entry.scope:undefined;
     rec.outfitKey=b.outfitKey||undefined;
+    if(b.outfitKey==="__none__"&&promptStr(b.customOutfit).trim())rec.customOutfit=b.customOutfit.trim();
     rec.pose=b.pose;rec.setting=b.setting;rec.interaction=b.interaction||"";}
   else if(b.mode==="ensemble"){
     rec.ensembleId=b.ensembleId||undefined;
     rec.setting=b.setting;rec.interaction=b.interaction;
-    rec.cast=builderEnsembleMembers().map(function(m){
-      var c={characterId:m.character.id,pose:m.pose,placement:m.placement};
+    rec.cast=builderEnsembleMembers().map(function(m,i){
+      var c={characterId:m.character.id,order:i,pose:m.pose,placement:m.placement,
+        position:m.position||undefined,depth:m.depth||undefined,
+        posePresetId:presetIdIfTextMatches("poses",m.posePresetId,m.pose)};
       if(m.outfit)c.outfitId=m.outfit.id;
       if(m.entry)c.outfitScope=m.entry.scope;
       if(m.outfitKey)c.outfitKey=m.outfitKey;
+      if(m.outfitKey==="__none__"&&promptStr(m.customOutfit).trim())c.customOutfit=m.customOutfit.trim();
       if(m.foreground)c.foreground=true;
       return c;});}
   else{
@@ -4387,7 +4468,9 @@ function builderSingleHtml(sel){
     '<select id="builder-character">'+builderCharacterOptionsHtml()+'</select></div>'+
     '<div class="field"><label for="builder-outfit">Outfit '+
     '<span class="faint">(own + team + universal)</span></label>'+
-    '<select id="builder-outfit">'+builderOutfitOptionsHtml(ch)+'</select></div>';
+    '<select id="builder-outfit">'+builderOutfitOptionsHtml(ch)+'</select></div>'+
+    (b.outfitKey==="__none__"?'<div class="field"><label for="builder-custom-outfit">○ Custom one-time outfit <span class="faint">(blank = truly no outfit; not saved to wardrobe)</span></label>'+
+      '<textarea id="builder-custom-outfit" rows="2" placeholder="One-time outfit for this build only…">'+esc(b.customOutfit||"")+'</textarea></div>':"");
   if(ch){
     var prof=promptProfileOf(ch);
     h+='<details><summary>Identity fields for '+esc(ch.name)+
@@ -4405,6 +4488,7 @@ function builderSingleHtml(sel){
   return h;}
 function builderEnsembleHtml(){
   var b=builderState(),members=builderEnsembleMembers(),h="";
+  var summary=ensembleSummary(members);
   h+='<div class="field"><label for="builder-ensemble">Load ensemble roster '+
     '<span class="faint">(optional; members stay editable here)</span></label>'+
     '<select id="builder-ensemble">'+
@@ -4422,20 +4506,55 @@ function builderEnsembleHtml(){
     '</select></div><div class="field"><label aria-hidden="true">&nbsp;</label>'+
     '<button type="button" class="secondary" data-action="builder-add-member">'+
     '➕ Add to cast</button></div></div>';
+  if(members.length){
+    h+='<div class="panel" role="status"><strong>👥 Cast orchestration:</strong> '+
+      summary.count+' member(s), left to right · '+
+      (summary.outfit===summary.count?'✓':'⚠')+' Outfits '+summary.outfit+'/'+summary.count+' · '+
+      (summary.pose===summary.count?'✓':'⚠')+' Poses '+summary.pose+'/'+summary.count+' · '+
+      (summary.placement===summary.count?'✓':'⚠')+' Placement '+summary.placement+'/'+summary.count+
+      (summary.warning?'<br>'+esc(summary.warning):'')+
+      (summary.duplicates.length?'<br>⚠ Duplicate member(s): '+esc(summary.duplicates.join(", ")):'')+
+      '</div>';
+    var outfitNames={};
+    members.forEach(function(m){availableOutfitsForCharacter(m.character).forEach(function(e){
+      if(!e.shadowedBy&&e.outfit.name&&e.outfit.name.trim())outfitNames[e.outfit.name.trim()]=true;});});
+    cat().categoryDefs.forEach(function(c){outfitNames[c.label]=true;});
+    h+='<div class="grid2"><div class="field"><label for="builder-ensemble-bulk-outfit">Bulk outfit name/category</label>'+
+      '<select id="builder-ensemble-bulk-outfit"><option value="">— Choose outfit theme —</option>'+
+      Object.keys(outfitNames).sort().map(function(n){return '<option value="'+esc(n)+'"'+
+        (b.ensembleBulkOutfit===n?' selected':'')+'>'+esc(n)+'</option>';}).join("")+
+      '</select></div><div class="field"><label aria-hidden="true">&nbsp;</label><div class="btn-row">'+
+      '<button type="button" class="secondary small" data-action="builder-ensemble-bulk-outfit">👕 Apply to matching cast</button>'+
+      '<button type="button" class="secondary small" data-action="builder-ensemble-spread">↔ Spread left-to-right</button>'+
+      '<button type="button" class="ghost small" data-action="builder-ensemble-clear-poses">🧹 Clear poses</button>'+
+      '<button type="button" class="ghost small" data-action="builder-ensemble-clear-placement">🧹 Clear placement</button>'+
+      '</div></div></div>';}
   if(!members.length)
     h+='<p class="muted small-text">○ No cast yet — load an ensemble or add characters.</p>';
   members.forEach(function(m,i){
     var prof=promptProfileOf(m.character);
     h+='<details open><summary>'+(i+1)+'. '+esc(m.character.name)+
+      ' — left-to-right #'+(i+1)+
       ' (Appearance '+promptFieldBadge(prof.appearance)+
-      (m.foreground?" · ⭐ foreground":"")+
-      (m.placement?" · "+esc(m.placement):"")+')</summary>'+
+      (m.outfit?' · ✓ outfit':m.outfitKey==="__none__"?(m.customOutfit?' · ✓ custom outfit':' · ○ no outfit'):' · ⚠ outfit missing')+
+      (m.pose?' · ✓ pose':' · ⚠ pose missing')+
+      (m.position?' · '+esc(m.position):' · ⚠ position missing')+
+      (m.depth?' · '+esc(m.depth):'')+')</summary>'+
+      '<div class="btn-row">'+
+      '<button type="button" class="secondary small" data-action="builder-member-move" data-index="'+i+'" data-delta="-1"'+(i===0?' disabled':'')+'>⬅ Move left</button>'+
+      '<button type="button" class="secondary small" data-action="builder-member-move" data-index="'+i+'" data-delta="1"'+(i===members.length-1?' disabled':'')+'>Move right ➡</button>'+
+      '<button type="button" class="ghost small" data-action="builder-remove-member" data-index="'+i+'">✕ Remove '+esc(m.character.name)+'</button></div>'+
       '<div class="field"><label for="builder-member-outfit-'+i+'">Outfit for '+
       esc(m.character.name)+'</label>'+
       '<select id="builder-member-outfit-'+i+'" data-builder-member="'+i+
       '" data-builder-member-field="outfitKey">'+
       builderOutfitOptionsHtml(m.character,
         b.ensembleMembers[i]?b.ensembleMembers[i].outfitKey:"")+'</select></div>'+
+      (m.outfitKey==="__none__"?'<div class="field"><label for="builder-member-custom-outfit-'+i+'">○ Custom one-time outfit for '+esc(m.character.name)+' <span class="faint">(blank = truly no outfit; not saved to wardrobe)</span></label>'+
+      '<textarea id="builder-member-custom-outfit-'+i+'" rows="2" data-builder-member="'+i+'" data-builder-member-field="customOutfit" placeholder="One-time outfit for this build only…">'+esc(m.customOutfit||"")+'</textarea></div>':"")+
+      '<div class="field"><label for="builder-member-pose-preset-'+i+'">🧍 Pose preset for '+esc(m.character.name)+'</label>'+
+      '<select id="builder-member-pose-preset-'+i+'" data-builder-member-pose-preset="'+i+'">'+
+      builderPresetOptionsHtml("poses",m.posePresetId)+'</select></div>'+
       '<div class="field"><label for="builder-member-pose-'+i+'">🧍 Pose for '+
       esc(m.character.name)+'</label>'+
       '<textarea id="builder-member-pose-'+i+'" rows="2" data-builder-member="'+i+
@@ -4444,22 +4563,20 @@ function builderEnsembleHtml(){
       '<div class="btn-row"><button type="button" class="secondary small" '+
       'data-action="builder-polish" data-kind="poses" data-member="'+i+'"'+
       (b.polishBusy?" disabled":"")+'>✨ Polish pose with AI</button></div>'+
-      '<div class="grid2"><div class="field"><label for="builder-member-placement-'+i+
-      '">Placement</label><select id="builder-member-placement-'+i+
-      '" data-builder-member="'+i+'" data-builder-member-field="placement">'+
-      ["","left","center-left","center","center-right","right","background"]
-        .map(function(pl){
-          return '<option value="'+pl+'"'+(m.placement===pl?" selected":"")+'>'+
-            (pl||"— No placement —")+'</option>';}).join("")+
-      '</select></div>'+
-      '<div class="field"><div class="check-row">'+
-      '<input type="checkbox" id="builder-member-foreground-'+i+
+      '<div class="grid2"><div class="field"><label for="builder-member-position-'+i+'">Position</label>'+
+      '<select id="builder-member-position-'+i+'" data-builder-member="'+i+'" data-builder-member-field="position">'+
+      [''].concat(ENSEMBLE_POSITIONS).map(function(pl){
+        return '<option value="'+pl+'"'+(m.position===pl?" selected":"")+'>'+
+          (pl||"— No position —")+'</option>';}).join("")+'</select></div>'+
+      '<div class="field"><label for="builder-member-depth-'+i+'">Depth</label>'+
+      '<select id="builder-member-depth-'+i+'" data-builder-member="'+i+'" data-builder-member-field="depth">'+
+      [''].concat(ENSEMBLE_DEPTHS).map(function(d){
+        return '<option value="'+d+'"'+(m.depth===d?" selected":"")+'>'+
+          (d||"— No depth —")+'</option>';}).join("")+'</select>'+
+      '<div class="check-row"><input type="checkbox" id="builder-member-foreground-'+i+
       '" data-builder-member="'+i+'" data-builder-member-field="foreground"'+
       (m.foreground?" checked":"")+'><label for="builder-member-foreground-'+i+
-      '">⭐ Foreground</label></div>'+
-      '<button type="button" class="ghost small" data-action="builder-remove-member" '+
-      'data-index="'+i+'">✕ Remove '+esc(m.character.name)+'</button>'+
-      '</div></div></details>';});
+      '">⭐ Foreground</label></div></div></div></details>';});
   h+=builderPresetFieldHtml("interactions")+
      builderPresetFieldHtml("settings");
   return h;}
@@ -4598,7 +4715,7 @@ function queueEditDraftFor(r){
       posePresetId:r.posePresetId||"",settingPresetId:r.settingPresetId||"",
       interactionPresetId:r.interactionPresetId||"",
       compositionPresetId:r.compositionPresetId||"",
-      outfitKey:r.outfitKey||"",aspectRatio:r.aspectRatio||""};
+      outfitKey:r.outfitKey||"",customOutfit:r.customOutfit||"",aspectRatio:r.aspectRatio||""};
     state.queue.editFeedback="";}
   return state.queue.editDraft;}
 function syncQueueEditDraftFromDom(){
@@ -4611,6 +4728,7 @@ function syncQueueEditDraftFromDom(){
   val("queue-edit-setting","setting");val("queue-edit-interaction","interaction");
   val("queue-edit-composition","composition");val("queue-edit-notes","notes");
   val("queue-edit-aspect-ratio","aspectRatio");
+  val("queue-edit-custom-outfit","customOutfit");
   Object.keys(BUILDER_PRESET_FIELDS).forEach(function(kind){
     var f=BUILDER_PRESET_FIELDS[kind];
     d[f.idKey]=presetIdIfTextMatches(kind,d[f.idKey],d[f.textKey])||"";});
@@ -4686,8 +4804,14 @@ function editQueueItem(id,fields){
         if(typeof fields.interaction==="string")r.interaction=fields.interaction;
         if(typeof fields.composition==="string")r.composition=fields.composition;
         if(typeof fields.notes==="string")r.notes=fields.notes;
+        if(typeof fields.customOutfit==="string"){
+          if(fields.customOutfit.trim()){r.customOutfit=fields.customOutfit.trim();r.outfitKey="__none__";
+            if(queuePresetCompareText(r.prompt).indexOf(queuePresetCompareText(fields.customOutfit))<0)
+              r.prompt=r.prompt.trim()+" "+promptSentence(/^wearing\b/i.test(fields.customOutfit.trim())?fields.customOutfit:"Wearing "+fields.customOutfit.trim());}
+          else delete r.customOutfit;}
         ["posePresetId","settingPresetId","interactionPresetId",
          "compositionPresetId","outfitKey","aspectRatio"].forEach(function(k){
+          if(k==="outfitKey"&&typeof fields.customOutfit==="string"&&fields.customOutfit.trim())return;
           if(Object.prototype.hasOwnProperty.call(fields,k)){
             if(typeof fields[k]==="string"&&fields[k]&&
                (k!=="aspectRatio"||generationAspectRatioEntry(fields[k])))
@@ -5812,6 +5936,7 @@ function queueHtml(){
       var draft=queueEditDraftFor(r);
       h+='<div class="field"><label for="queue-edit-prompt">Prompt</label>'+
         '<textarea id="queue-edit-prompt" rows="5">'+esc(draft.prompt)+'</textarea></div>'+
+        ((draft.outfitKey==="__none__"||draft.customOutfit)?'<div class="field"><label for="queue-edit-custom-outfit">○ Custom one-time outfit <span class="faint">(blank = no custom outfit; prompt remains canonical)</span></label><textarea id="queue-edit-custom-outfit" rows="2">'+esc(draft.customOutfit||"")+'</textarea></div>':"")+
         queueEditPresetHtml(draft)+
         '<div class="grid2"><div class="field"><label for="queue-edit-pose">Pose</label>'+
         '<input id="queue-edit-pose" value="'+esc(draft.pose||"")+'"></div>'+
@@ -13347,7 +13472,7 @@ var actions={
       settingPresetId:draft.settingPresetId||"",
       interactionPresetId:draft.interactionPresetId||"",
       compositionPresetId:draft.compositionPresetId||"",
-      outfitKey:draft.outfitKey||"",aspectRatio:draft.aspectRatio||""});},
+      outfitKey:draft.outfitKey||"",customOutfit:draft.customOutfit||"",aspectRatio:draft.aspectRatio||""});},
   "queue-delete":function(el){
     var r=queueItemById(el.getAttribute("data-id"));
     confirmDialog("Delete queue item?",
@@ -13416,16 +13541,39 @@ var actions={
   "builder-add-member":function(){
     syncBuilderFromDom();var b=builderState();
     var ch=characterById(b.addCharacterId);
-    if(ch&&!b.ensembleMembers.some(function(m){return m.characterId===ch.id;})){
+    if(ch&&b.ensembleMembers.some(function(m){return m.characterId===ch.id;}))
+      b.feedback="⚠ "+ch.name+" is already in the cast — duplicate not added.";
+    else if(ch){
       b.ensembleMembers.push({characterId:ch.id,
-        outfitKey:builderDefaultOutfitKey(ch),pose:"",placement:"",
-        foreground:false});
+        outfitKey:builderDefaultOutfitKey(ch),pose:"",posePresetId:"",
+        placement:"",position:"",depth:"",customOutfit:"",foreground:false});
       b.addCharacterId="";b.feedback="";}
     renderAll();},
   "builder-remove-member":function(el){
     syncBuilderFromDom();var b=builderState();
     b.ensembleMembers.splice(Number(el.getAttribute("data-index")),1);
     b.feedback="";renderAll();},
+  "builder-member-move":function(el){
+    syncBuilderFromDom();
+    moveBuilderEnsembleMember(Number(el.getAttribute("data-index")),
+      Number(el.getAttribute("data-delta")));
+    state.builder.feedback="";renderAll();},
+  "builder-ensemble-spread":function(){
+    syncBuilderFromDom();spreadBuilderEnsemblePositions();
+    state.builder.feedback="✓ Cast spread left-to-right.";renderAll();},
+  "builder-ensemble-clear-poses":function(){
+    syncBuilderFromDom();var n=clearBuilderEnsembleField("pose");
+    state.builder.feedback="✓ Cleared "+n+" pose(s).";renderAll();},
+  "builder-ensemble-clear-placement":function(){
+    syncBuilderFromDom();var n=clearBuilderEnsembleField("placement");
+    state.builder.feedback="✓ Cleared placement for "+n+" member(s).";renderAll();},
+  "builder-ensemble-bulk-outfit":function(){
+    syncBuilderFromDom();var b=builderState();
+    var r=applyBuilderEnsembleOutfitName(b.ensembleBulkOutfit);
+    b.feedback=r.applied?"✓ Outfit applied to "+r.applied+" member(s)"+
+      (r.skipped.length?"; no match for "+r.skipped.join(", "):"")+".":
+      "⚠ No cast member has outfit/category “"+(b.ensembleBulkOutfit||"")+"”.";
+    renderAll();},
   "builder-save-preset":function(el){saveBuilderPreset(el.getAttribute("data-kind"));},
   "builder-delete-preset":function(el){deleteBuilderPreset(el.getAttribute("data-kind"));},
   "builder-save-pose-preset":function(){saveBuilderPreset("poses");},
@@ -14233,6 +14381,7 @@ document.addEventListener("input",function(ev){
     state.builder.search=ev.target.value;
     var bsel=$("builder-character");
     if(bsel)bsel.innerHTML=builderCharacterOptionsHtml();}
+  if(ev.target.id==="builder-custom-outfit"){syncBuilderFromDom();updateBuilderPreview();}
   if(["builder-pose","builder-setting","builder-interaction",
       "builder-composition","builder-prop-subject","builder-prop-details",
       "builder-prop-text"].indexOf(ev.target.id)>=0){
@@ -14365,9 +14514,21 @@ document.addEventListener("change",function(ev){
     state.builder.feedback="";renderAll();}
   if(ev.target.id==="builder-outfit"){
     syncBuilderFromDom();state.builder.outfitKey=ev.target.value;
-    state.builder.feedback="";updateBuilderPreview();}
+    state.builder.feedback="";renderAll();}
   if(ev.target.getAttribute&&ev.target.getAttribute("data-builder-member")!=null){
-    syncBuilderFromDom();state.builder.feedback="";updateBuilderPreview();}
+    syncBuilderFromDom();state.builder.feedback="";
+    if(ev.target.getAttribute("data-builder-member-field")==="outfitKey")renderAll();
+    else updateBuilderPreview();}
+  var memberPosePreset=ev.target.getAttribute?
+    ev.target.getAttribute("data-builder-member-pose-preset"):null;
+  if(memberPosePreset!=null){
+    syncBuilderFromDom();
+    var mm=state.builder.ensembleMembers[Number(memberPosePreset)];
+    var mp=normalizePromptPresets(cat().promptPresets).poses
+      .filter(function(pr){return pr.id===ev.target.value;})[0];
+    if(mm&&mp){mm.pose=mp.text;mm.posePresetId=mp.id;}
+    else if(mm)mm.posePresetId="";
+    state.builder.feedback="";renderAll();return;}
   if(ev.target.id==="builder-ensemble"){
     syncBuilderFromDom();
     if(ev.target.value)loadBuilderEnsemble(ev.target.value);
@@ -14706,7 +14867,12 @@ window.AnansiGallery={state:state,renderAll:renderAll,newCatalogue:newCatalogue,
   builderPartsFor:builderPartsFor,assembleBuilderPrompt:assembleBuilderPrompt,
   assembleEnsemblePrompt:assembleEnsemblePrompt,
   assemblePropPrompt:assemblePropPrompt,
-  ensembleCastWarning:ensembleCastWarning,propTextWarning:propTextWarning,
+  ensembleCastWarning:ensembleCastWarning,ensembleSummary:ensembleSummary,
+  moveBuilderEnsembleMember:moveBuilderEnsembleMember,
+  spreadBuilderEnsemblePositions:spreadBuilderEnsemblePositions,
+  clearBuilderEnsembleField:clearBuilderEnsembleField,
+  applyBuilderEnsembleOutfitName:applyBuilderEnsembleOutfitName,
+  propTextWarning:propTextWarning,
   builderState:builderState,builderEnsembleMembers:builderEnsembleMembers,
   builderWarnings:builderWarnings,loadBuilderEnsemble:loadBuilderEnsemble,
   deleteBuilderPreset:deleteBuilderPreset,

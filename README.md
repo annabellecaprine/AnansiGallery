@@ -138,9 +138,16 @@ planned generation writes an additive `catalogue.plannedGenerations[]`
 record (prompt, character/category/recipe/outfit refs, pose/setting,
 status `planned`) through the gated save — queue management is
 slice 5, LLM polish slice 6. Slice 4 adds ensemble mode
-(load an ensemble roster or build cast by hand; per-character
-outfit/pose/placement/⭐ foreground, shared setting/interaction/
-composition, ⚠ cast-size warning past ~4) and prop/scenery mode
+(load an ensemble roster or build cast by hand; numbered left-to-right
+cast cards with move-left/right, structured position/depth, per-member
+outfit/pose preset/pose, bulk outfit-name/category apply, spread
+left-to-right, clear poses/placement, cast summary with outfit/pose/
+placement coverage and duplicate warnings, shared setting/interaction/
+composition, ⚠ cast-size warning past ~4 and stronger past ~6).
+Selecting **○ No outfit / custom one-time** in single or ensemble mode
+shows a custom outfit text box: blank means truly no outfit text, while
+nonblank text is a one-time outfit for that build/planned record only and
+is not saved to the wardrobe and prop/scenery mode
 (subject, details/materials, exact visible text with short-text
 guidance, setting-as-surface, optional project link), entered from
 ensemble/project pages or the builder mode tabs. Presets deepen to

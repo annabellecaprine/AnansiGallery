@@ -167,8 +167,8 @@ async function gatedSetup() {
     state.builder.interaction = "Back-to-back, watching opposite streets";
     state.builder.setting = "Rooftop at night";
     const prompt = AG.builderAssembledPrompt();
-    assert(prompt.startsWith("American superhero comic illustration. Ensemble scene with Dick Grayson, Koriand'r."), prompt);
-    assert(prompt.includes("Dick Grayson (foreground, left): lean acrobatic man"), prompt);
+    assert(prompt.startsWith("American superhero comic illustration. Ensemble scene, left to right: 1. Dick Grayson, 2. Koriand'r."), prompt);
+    assert(prompt.includes("1. Dick Grayson (left, foreground): lean acrobatic man"), prompt);
     assert(prompt.includes("Wearing a Dick Grayson costume"), prompt);
     assert(prompt.includes("Hovering, hair aflame"), prompt);
     assert(prompt.includes("Back-to-back"), prompt);
@@ -285,6 +285,103 @@ async function gatedSetup() {
       [{ id: "x", prompt: "P", mode: "bogus", cast: [{ nope: 1 }] }]);
     assert.strictEqual(norm[0].mode, "single");
     assert(!("cast" in norm[0]));
+  });
+
+  await test("ensemble orchestration: reorder, spread, summary, bulk helpers", () => {
+    state.cat = catalogue(); AG.normalizeCatalogue(state.cat); resetBuilder();
+    AG.openPromptBuilder(null, null, "ensemble", null);
+    state.cat.characters.forEach(ch => state.builder.ensembleMembers.push(
+      { characterId: ch.id, outfitKey: "", pose: "Standing", placement: "", foreground: false }));
+    AG.builderEnsureSelection();
+    assert.strictEqual(AG.moveBuilderEnsembleMember(4, -1), true);
+    assert.strictEqual(state.builder.ensembleMembers[3].characterId, "ch-vic");
+    assert.deepStrictEqual(plain(AG.spreadBuilderEnsemblePositions()),
+      ["far left", "left", "center", "right", "far right"]);
+    state.builder.ensembleMembers[0].depth = "foreground";
+    state.builder.ensembleMembers[4].depth = "background";
+    const prompt = AG.builderAssembledPrompt();
+    assert(prompt.includes("left to right: 1. Dick Grayson"), prompt);
+    assert(prompt.includes("(far left, foreground)"), prompt);
+    assert(prompt.includes("(far right, background)"), prompt);
+    const summary = AG.ensembleSummary(AG.builderEnsembleMembers());
+    assert.strictEqual(summary.count, 5);
+    assert.strictEqual(summary.pose, 5);
+    assert.strictEqual(summary.placement, 5);
+    assert(summary.warning.includes("Cast of 5"));
+    assert(AG.ensembleCastWarning(7).includes("Cast of 7"));
+    const bulk = AG.applyBuilderEnsembleOutfitName("Costume");
+    assert.strictEqual(bulk.applied, 5);
+    assert.strictEqual(AG.clearBuilderEnsembleField("pose"), 5);
+    assert.strictEqual(AG.clearBuilderEnsembleField("placement"), 5);
+    const html = AG.promptBuilderHtml();
+    assert(html.includes("Cast orchestration"));
+    assert(html.includes("Move left") && html.includes("Spread left-to-right"));
+    assert(html.includes("builder-member-pose-preset-0"));
+  });
+  await test("duplicate guard summary + planned cast metadata retention", async () => {
+    const root = await gatedSetup();
+    AG.openPromptBuilder(null, null, "ensemble", "e1");
+    state.builder.ensembleMembers.push({ characterId: "ch-dick", outfitKey: "__none__",
+      customOutfit: "a borrowed tuxedo", pose: "Smiling", position: "center",
+      depth: "foreground", foreground: true });
+    const summary = AG.ensembleSummary(AG.builderEnsembleMembers());
+    assert(summary.duplicates.includes("Dick Grayson"));
+    state.builder.ensembleMembers.pop();
+    state.builder.ensembleMembers[0].position = "far left";
+    state.builder.ensembleMembers[0].depth = "foreground";
+    state.builder.ensembleMembers[0].pose = "Perched";
+    sandbox.document.getElementById("builder-recipe").value = "r1";
+    sandbox.document.getElementById("builder-ensemble").value = "e1";
+    sandbox.document.getElementById("builder-setting").value = "Rooftop";
+    sandbox.document.getElementById("builder-interaction").value = "Back-to-back";
+    const rec = await AG.savePlannedGeneration();
+    assert.strictEqual(rec.cast[0].order, 0);
+    assert.strictEqual(rec.cast[0].position, "far left");
+    assert.strictEqual(rec.cast[0].depth, "foreground");
+    const norm = AG.normalizePlannedGenerations([rec]);
+    assert.strictEqual(norm[0].cast[0].position, "far left");
+    assert.strictEqual(norm[0].cast[0].depth, "foreground");
+  });
+  await test("No Outfit custom text: single blank/custom + ensemble custom", async () => {
+    await gatedSetup();
+    AG.openPromptBuilder("ch-dick", null, "single", null);
+    state.builder.outfitKey = "__none__"; state.builder.customOutfit = "";
+    state.builder.pose = "Standing"; state.builder.setting = "Rooftop";
+    let prompt = AG.builderAssembledPrompt();
+    assert(!prompt.includes("Dick Grayson costume"), prompt);
+    assert(!AG.builderMissingFields(AG.builderSelection()).includes("Outfit description"));
+    assert(AG.promptBuilderHtml().includes("builder-custom-outfit"));
+    state.builder.customOutfit = "a borrowed tuxedo with a blue pocket square";
+    prompt = AG.builderAssembledPrompt();
+    assert(prompt.includes("borrowed tuxedo"), prompt);
+    sandbox.document.getElementById("builder-recipe").value = "r1";
+    sandbox.document.getElementById("builder-character").value = "ch-dick";
+    sandbox.document.getElementById("builder-outfit").value = "__none__";
+    sandbox.document.getElementById("builder-custom-outfit").value = state.builder.customOutfit;
+    sandbox.document.getElementById("builder-pose").value = "Standing";
+    sandbox.document.getElementById("builder-setting").value = "Rooftop";
+    const rec = await AG.savePlannedGeneration();
+    assert.strictEqual(rec.outfitKey, "__none__");
+    assert.strictEqual(rec.customOutfit, "a borrowed tuxedo with a blue pocket square");
+    assert.strictEqual(AG.normalizePlannedGenerations([rec])[0].customOutfit, rec.customOutfit);
+    AG.openPromptBuilder(null, null, "ensemble", "e1");
+    state.builder.ensembleMembers[0].outfitKey = "__none__";
+    state.builder.ensembleMembers[0].customOutfit = "a little black dress";
+    state.builder.ensembleMembers[0].pose = "Laughing";
+    state.builder.ensembleMembers[1].pose = "Hovering";
+    state.builder.setting = "Rooftop"; state.builder.interaction = "Arm in arm";
+    prompt = AG.builderAssembledPrompt();
+    assert(prompt.includes("Wearing a little black dress"), prompt);
+    assert(AG.promptBuilderHtml().includes("builder-member-custom-outfit-0"));
+    sandbox.document.getElementById("builder-recipe").value = "r1";
+    sandbox.document.getElementById("builder-ensemble").value = "e1";
+    sandbox.document.getElementById("builder-setting").value = "Rooftop";
+    sandbox.document.getElementById("builder-interaction").value = "Arm in arm";
+    const erec = await AG.savePlannedGeneration();
+    assert.strictEqual(erec.cast[0].outfitKey, "__none__");
+    assert.strictEqual(erec.cast[0].customOutfit, "a little black dress");
+    assert.strictEqual(AG.normalizePlannedGenerations([erec])[0].cast[0].customOutfit,
+      "a little black dress");
   });
   console.log("\n" + passed + " tests passed");
 })().catch(e => { console.error(e); process.exit(1); });
