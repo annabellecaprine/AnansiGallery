@@ -3603,7 +3603,7 @@ function builderEnsureSelection(){
   if(!recipeById(b.recipeId))
     b.recipeId=cat().recipes.length?cat().recipes[0].id:"";
   var ch=characterById(b.characterId);
-  if(ch){
+  if(ch&&b.outfitKey!=="__none__"){
     var entries=availableOutfitsForCharacter(ch);
     var current=entries.filter(function(e){
       return builderOutfitKey(e)===b.outfitKey&&!e.shadowedBy;})[0];
@@ -3622,7 +3622,7 @@ function builderEnsureSelection(){
     return m&&characterById(m.characterId);});
   b.ensembleMembers.forEach(function(m){
     var mc=characterById(m.characterId);
-    var ok=availableOutfitsForCharacter(mc).some(function(e){
+    var ok=m.outfitKey==="__none__"||availableOutfitsForCharacter(mc).some(function(e){
       return builderOutfitKey(e)===m.outfitKey&&!e.shadowedBy;});
     if(!ok)m.outfitKey=builderDefaultOutfitKey(mc);});
   return b;}
@@ -3640,7 +3640,7 @@ function builderEnsembleMembers(){
     var ch=characterById(m.characterId);
     var entry=ch?availableOutfitsForCharacter(ch).filter(function(e){
       return builderOutfitKey(e)===m.outfitKey;})[0]||null:null;
-    return {character:ch,entry:entry,outfit:entry?entry.outfit:null,
+    return {character:ch,entry:entry,outfit:entry?entry.outfit:null,outfitKey:m.outfitKey||"",
       pose:m.pose||"",placement:m.placement||"",
       foreground:m.foreground===true};}).filter(function(m){return m.character;});}
 function builderAssembledPrompt(){
@@ -3661,7 +3661,7 @@ function builderMissingFields(sel){
     members.forEach(function(m){
       var prof=promptProfileOf(m.character);
       if(!prof.appearance.trim())missing.push(m.character.name+" Appearance");
-      if(!m.outfit)missing.push(m.character.name+" outfit");
+      if(!m.outfit&&m.outfitKey!=="__none__")missing.push(m.character.name+" outfit");
       if(!String(m.pose||"").trim())missing.push(m.character.name+" pose");});
     if(!b.interaction.trim())missing.push("Interaction");
     if(!b.setting.trim())missing.push("Setting");
@@ -3677,6 +3677,7 @@ function builderMissingFields(sel){
     signature:"Signature",palette:"Palette",attire:"Outfit description",
     pose:"Pose",setting:"Setting",composition:"Composition & Style"};
   return Object.keys(labels).filter(function(k){
+    if(k==="attire"&&b.outfitKey==="__none__")return false;
     return !String(parts[k]||"").trim();})
     .map(function(k){return labels[k];});}
 function builderWarnings(){
@@ -3706,7 +3707,7 @@ function builderOutfitOptionsHtml(ch,selectedKey){
   var selKey=selectedKey===undefined?builderState().outfitKey:selectedKey;
   var entries=availableOutfitsForCharacter(ch);
   var cats={};cat().categoryDefs.forEach(function(c){cats[c.id]=c.label;});
-  var h='<option value=""'+(!selKey?" selected":"")+
+  var h='<option value="__none__"'+(selKey==="__none__"?" selected":"")+
     '>○ No outfit</option>';
   ["character","team","universal"].forEach(function(scope){
     var group=entries.filter(function(e){return e.scope===scope;});

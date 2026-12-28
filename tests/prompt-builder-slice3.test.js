@@ -191,6 +191,19 @@ async function waitFor(fn, what) {
     assert(prompt.endsWith("Avoid: blurry faces."), prompt);
     assert.deepStrictEqual(plain(AG.builderMissingFields(sel)), []);
   });
+  await test("explicit no outfit clears attire from live prompt", () => {
+    state.cat = catalogue(); AG.normalizeCatalogue(state.cat); resetBuilder();
+    AG.openPromptBuilder("ch-dick", "cat-dinner");
+    assert(AG.builderAssembledPrompt().includes("classic black tuxedo"));
+    state.builder.outfitKey = "__none__";
+    const sel = AG.builderSelection();
+    assert.strictEqual(sel.outfit, null);
+    assert.strictEqual(sel.entry, null);
+    assert(!AG.builderAssembledPrompt().includes("tuxedo"), AG.builderAssembledPrompt());
+    assert(!AG.builderMissingFields(sel).includes("Outfit description"));
+    assert(AG.builderOutfitOptionsHtml(state.cat.characters[0])
+      .includes('value="__none__" selected'));
+  });
   await test("outfit picker: grouped scopes, shadowed flagged and disabled", () => {
     state.cat = catalogue(); AG.normalizeCatalogue(state.cat); resetBuilder();
     AG.builderSelection();
