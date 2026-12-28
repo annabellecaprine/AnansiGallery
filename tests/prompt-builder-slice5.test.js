@@ -126,7 +126,15 @@ function catalogue() {
     projectMembers: [], recentCharacterIds: [], recentEnsembleIds: [],
     recentProjectIds: [], trashedAssets: [], nearDupIgnore: [], dupNameIgnore: [],
     deletedRecords: [], deletedProjects: [], lastUndo: null, wardrobe: [],
-    promptPresets: { poses: [], settings: [], interactions: [] } };
+    promptPresets: {
+      poses: [{ id: "pose-salute", name: "Wakandan Salute",
+        text: "Forearms crossed over chest in an X, fists clenched" }],
+      settings: [{ id: "set-throne", name: "Throne room",
+        text: "Seated on a carved throne" }],
+      interactions: [{ id: "int-rivals", name: "Rivals",
+        text: "Facing off as rivals" }],
+      compositions: [{ id: "comp-theme", name: "Wakandan theming",
+        text: "Full figure visible head to toe, generous headroom, gold geometric Wakandan theming" }] } };
 }
 function resetBuilder() {
   state.builder = { mode: "single", characterId: "", search: "", recipeId: "",
@@ -167,7 +175,7 @@ function seedQueue() {
       createdAt: "2026-12-27T03:00:00Z" }];
   state.cat.buildLists = [];
   state.queue = { selected: {}, filter: "all", buildListId: "all",
-    feedback: "", editId: "", matchListId: "" };
+    feedback: "", editId: "", matchListId: "", editDraft: null, editFeedback: "" };
 }
 
 (async () => {
@@ -202,6 +210,89 @@ function seedQueue() {
     await waitFor(async () =>
       (await readPath(root, ".anansigallery/catalogue.json")).includes("Dick prompt edited"),
       "queue gated save");
+  });
+  await test("queue edit preset apply: draft only, duplicate-safe, metadata saved", async () => {
+    await gatedSetup(); seedQueue();
+    const norm = AG.normalizePlannedGenerations([{
+      id: "qx", prompt: "Prompt", mode: "ensemble", composition: "Theme",
+      posePresetId: "p1", settingPresetId: "s1", interactionPresetId: "i1",
+      compositionPresetId: "c1", outfitKey: "__none__",
+      cast: [{ characterId: "ch-dick", outfitKey: "__none__" }] }])[0];
+    assert.strictEqual(norm.composition, "Theme");
+    assert.strictEqual(norm.compositionPresetId, "c1");
+    assert.strictEqual(norm.outfitKey, "__none__");
+    assert.strictEqual(norm.cast[0].outfitKey, "__none__");
+
+    state.queue.editId = "q1";
+    const html = AG.queueHtml();
+    assert(html.includes("🧩 Apply preset"), html.slice(0, 500));
+    assert(html.includes("Composition &amp; Style preset"));
+    assert(html.includes("Wakandan theming"));
+    assert(html.includes('data-action="queue-apply-preset" data-kind="compositions"'));
+
+    const draft = AG.queueEditDraftFor(AG.queueItemById("q1"));
+    const comp = state.cat.promptPresets.compositions[0];
+    let result = AG.applyQueuePresetToDraft(draft, "compositions", comp);
+    assert.strictEqual(result.applied, true);
+    assert.strictEqual(result.duplicate, false);
+    assert(draft.prompt.endsWith(comp.text + "."), draft.prompt);
+    assert.strictEqual(draft.composition, comp.text);
+    assert.strictEqual(draft.compositionPresetId, "comp-theme");
+    assert.strictEqual(AG.queueItemById("q1").prompt, "Dick prompt one",
+      "apply alone does not mutate catalogue");
+    result = AG.applyQueuePresetToDraft(draft, "compositions", comp);
+    assert.strictEqual(result.duplicate, true);
+    assert.strictEqual(draft.prompt.split(comp.text).length - 1, 1,
+      "preset text not duplicated");
+
+    const pose = state.cat.promptPresets.poses[0];
+    result = AG.applyQueuePresetToDraft(draft, "poses", pose);
+    assert.strictEqual(draft.pose, pose.text);
+    assert.strictEqual(draft.posePresetId, "pose-salute");
+    assert(draft.prompt.includes(pose.text + "."), draft.prompt);
+
+    const setting = state.cat.promptPresets.settings[0];
+    draft.prompt += " " + setting.text + ".";
+    result = AG.applyQueuePresetToDraft(draft, "settings", setting);
+    assert.strictEqual(result.duplicate, true);
+    assert.strictEqual(draft.setting, setting.text);
+    assert.strictEqual(draft.settingPresetId, "set-throne");
+
+    await AG.editQueueItem("q1", draft);
+    const saved = AG.queueItemById("q1");
+    assert.strictEqual(saved.prompt, draft.prompt);
+    assert.strictEqual(saved.composition, comp.text);
+    assert.strictEqual(saved.compositionPresetId, "comp-theme");
+    assert.strictEqual(saved.posePresetId, "pose-salute");
+    assert.strictEqual(saved.settingPresetId, "set-throne");
+    assert.strictEqual(state.queue.editDraft, null);
+  });
+  await test("planned record stores builder composition, presets, explicit no outfit", async () => {
+    await gatedSetup(); seedQueue();
+    AG.openPromptBuilder("ch-dick", null, "single");
+    const set = (id, value) => { sandbox.document.getElementById(id).value = value; };
+    set("builder-character", "ch-dick");
+    set("builder-recipe", "r1");
+    set("builder-outfit", "__none__");
+    set("builder-pose", state.cat.promptPresets.poses[0].text);
+    set("builder-setting", state.cat.promptPresets.settings[0].text);
+    set("builder-interaction", state.cat.promptPresets.interactions[0].text);
+    set("builder-composition", state.cat.promptPresets.compositions[0].text);
+    state.builder.posePresetId = "pose-salute";
+    state.builder.settingPresetId = "set-throne";
+    state.builder.interactionPresetId = "int-rivals";
+    state.builder.compositionPresetId = "comp-theme";
+    const rec = await AG.savePlannedGeneration();
+    assert.strictEqual(rec.outfitKey, "__none__");
+    assert(!rec.outfitId, "explicit no outfit has no outfit id");
+    assert.strictEqual(rec.composition, state.cat.promptPresets.compositions[0].text);
+    assert.strictEqual(rec.posePresetId, "pose-salute");
+    assert.strictEqual(rec.settingPresetId, "set-throne");
+    assert.strictEqual(rec.interactionPresetId, "int-rivals");
+    assert.strictEqual(rec.compositionPresetId, "comp-theme");
+    const retained = AG.normalizePlannedGenerations([rec])[0];
+    assert.strictEqual(retained.compositionPresetId, "comp-theme");
+    assert.strictEqual(retained.outfitKey, "__none__");
   });
   await test("build list create from selection, export clean, delete unassigns", async () => {
     await gatedSetup(); seedQueue();

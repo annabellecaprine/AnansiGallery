@@ -744,7 +744,7 @@ var state={
     castCharacterId:"",castSearch:"",sort:"newest",limit:120},
   coverage:{universe:"all",priority:"all",issuesOnly:false,sort:"missing"},
   importPanel:{recipeId:"",prompt:"",hostedUrl:"",rename:true,buildListId:""},
-  queue:{selected:{},filter:"all",buildListId:"all",feedback:"",editId:"",matchListId:""},
+  queue:{selected:{},filter:"all",buildListId:"all",feedback:"",editId:"",matchListId:"",editDraft:null,editFeedback:""},
   generation:{ledger:null,loadedRevision:null,feedback:"",health:"",busy:{},thumbUrls:{},config:null,adapter:null,registryEntry:null},
   assetId:null, relinkAssetId:null, assetDraft:null,
   outfitFilter:"all", /* prompt-profile outfit list view filter: all|none|<categoryId> */
@@ -1060,7 +1060,8 @@ function normalizePromptTemplate(t){
 function normalizePromptParts(pp){
   if(!pp||typeof pp!=="object"||Array.isArray(pp))return null;
   var out={pose:promptStr(pp.pose),setting:promptStr(pp.setting),
-    text:promptStr(pp.text),interaction:promptStr(pp.interaction)};
+    text:promptStr(pp.text),interaction:promptStr(pp.interaction),
+    composition:promptStr(pp.composition)};
   if(Array.isArray(pp.cast)){
     out.cast=pp.cast.filter(function(m){
       return m&&typeof m==="object"&&typeof m.characterId==="string"&&m.characterId;
@@ -1079,7 +1080,7 @@ function normalizePromptParts(pp){
         af[k]=pp.assembledFrom[k];});
     if(Object.keys(af).length)out.assembledFrom=af;}
   var empty=!out.pose.trim()&&!out.setting.trim()&&!out.text.trim()&&
-    !out.interaction.trim()&&!out.cast&&!out.assembledFrom;
+    !out.interaction.trim()&&!out.composition.trim()&&!out.cast&&!out.assembledFrom;
   return empty?null:out;}
 function normalizePromptPresetList(v){
   if(!Array.isArray(v))return [];
@@ -1226,10 +1227,12 @@ function normalizePlannedGenerations(v){
       sortOrder:typeof r.sortOrder==="number"&&isFinite(r.sortOrder)?r.sortOrder:out.length,
       mode:["single","ensemble","prop"].indexOf(r.mode)>=0?r.mode:"single",
       pose:promptStr(r.pose),setting:promptStr(r.setting),
-      interaction:promptStr(r.interaction),text:promptStr(r.text),
+      interaction:promptStr(r.interaction),composition:promptStr(r.composition),
+      text:promptStr(r.text),
       subject:promptStr(r.subject),details:promptStr(r.details),
       notes:promptStr(r.notes),createdAt:promptStr(r.createdAt)};
-    ["characterId","categoryId","recipeId","outfitId","outfitScope",
+    ["characterId","categoryId","recipeId","outfitId","outfitScope","outfitKey",
+     "posePresetId","settingPresetId","interactionPresetId","compositionPresetId",
      "ensembleId","projectId","buildListId","matchedAssetId"]
       .forEach(function(k){
         if(typeof r[k]==="string"&&r[k])rec[k]=r[k];});
@@ -1241,6 +1244,7 @@ function normalizePlannedGenerations(v){
           placement:promptStr(m.placement)};
         if(typeof m.outfitId==="string"&&m.outfitId)c.outfitId=m.outfitId;
         if(typeof m.outfitScope==="string"&&m.outfitScope)c.outfitScope=m.outfitScope;
+        if(typeof m.outfitKey==="string"&&m.outfitKey)c.outfitKey=m.outfitKey;
         if(m.foreground===true)c.foreground=true;
         return c;});
       if(cast.length)rec.cast=cast;}
@@ -3755,6 +3759,12 @@ function builderPresetOptionsHtml(kind,selectedId){
       esc((pr.name.trim()||pr.text.slice(0,60))+
         (uni?" — 🌐 "+uni:" — global"))+'</option>';});
   return h;}
+function presetIdIfTextMatches(kind,id,text){
+  if(!id)return undefined;
+  var preset=(normalizePromptPresets(cat().promptPresets)[kind]||[])
+    .filter(function(pr){return pr.id===id;})[0];
+  if(!preset)return id;
+  return String(preset.text).trim()===String(text||"").trim()?id:undefined;}
 function builderPresetFieldHtml(kind){
   var b=builderState(),f=BUILDER_PRESET_FIELDS[kind];
   var textKey=builderPresetTextKey(kind);
@@ -3935,13 +3945,22 @@ function savePlannedGeneration(){
     renderAll();return Promise.resolve(null);}
   var rec={id:uid(),mode:b.mode,prompt:prompt,
     recipeId:sel.recipe?sel.recipe.id:undefined,
+    composition:b.composition||"",
+    posePresetId:presetIdIfTextMatches("poses",b.posePresetId,b.pose),
+    settingPresetId:presetIdIfTextMatches("settings",b.settingPresetId,
+      b.mode==="prop"?b.propSetting:b.setting),
+    interactionPresetId:presetIdIfTextMatches("interactions",
+      b.interactionPresetId,b.interaction),
+    compositionPresetId:presetIdIfTextMatches("compositions",
+      b.compositionPresetId,b.composition),
     status:"planned",createdAt:nowIso()};
   if(b.mode==="single"){
     rec.characterId=sel.character.id;
     rec.categoryId=(sel.outfit&&sel.outfit.categoryId)||b.categoryId||undefined;
     rec.outfitId=sel.outfit?sel.outfit.id:undefined;
     rec.outfitScope=sel.entry?sel.entry.scope:undefined;
-    rec.pose=b.pose;rec.setting=b.setting;}
+    rec.outfitKey=b.outfitKey||undefined;
+    rec.pose=b.pose;rec.setting=b.setting;rec.interaction=b.interaction||"";}
   else if(b.mode==="ensemble"){
     rec.ensembleId=b.ensembleId||undefined;
     rec.setting=b.setting;rec.interaction=b.interaction;
@@ -3949,6 +3968,7 @@ function savePlannedGeneration(){
       var c={characterId:m.character.id,pose:m.pose,placement:m.placement};
       if(m.outfit)c.outfitId=m.outfit.id;
       if(m.entry)c.outfitScope=m.entry.scope;
+      if(m.outfitKey)c.outfitKey=m.outfitKey;
       if(m.foreground)c.foreground=true;
       return c;});}
   else{
@@ -4520,6 +4540,90 @@ function moveQueueItem(id,dir){
   var tmp=items[i];items[i]=items[j];items[j]=tmp;
   return mutate(function(){saveQueueItems(items);}).then(function(){
     renderAll();});}
+function queueEditDraftFor(r){
+  if(!r)return null;
+  if(!state.queue.editDraft||state.queue.editDraft.id!==r.id){
+    state.queue.editDraft={id:r.id,prompt:r.prompt||"",pose:r.pose||"",
+      setting:r.setting||"",interaction:r.interaction||"",
+      composition:r.composition||"",notes:r.notes||"",
+      posePresetId:r.posePresetId||"",settingPresetId:r.settingPresetId||"",
+      interactionPresetId:r.interactionPresetId||"",
+      compositionPresetId:r.compositionPresetId||"",
+      outfitKey:r.outfitKey||""};
+    state.queue.editFeedback="";}
+  return state.queue.editDraft;}
+function syncQueueEditDraftFromDom(){
+  var r=queueItemById(state.queue.editId);
+  if(!r)return null;
+  var d=queueEditDraftFor(r);
+  function val(id,key){var el=document.getElementById(id);
+    if(el)d[key]=el.value;}
+  val("queue-edit-prompt","prompt");val("queue-edit-pose","pose");
+  val("queue-edit-setting","setting");val("queue-edit-interaction","interaction");
+  val("queue-edit-composition","composition");val("queue-edit-notes","notes");
+  Object.keys(BUILDER_PRESET_FIELDS).forEach(function(kind){
+    var f=BUILDER_PRESET_FIELDS[kind];
+    d[f.idKey]=presetIdIfTextMatches(kind,d[f.idKey],d[f.textKey])||"";});
+  return d;}
+function queuePresetCompareText(text){
+  return String(text||"").toLowerCase().replace(/\s+/g," ").trim()
+    .replace(/[.!?]+$/,"");}
+function applyQueuePresetToDraft(draft,kind,preset){
+  var f=BUILDER_PRESET_FIELDS[kind];
+  if(!draft||!f||!preset||!String(preset.text||"").trim())
+    return {applied:false,duplicate:false,
+      feedback:"○ Pick a "+(f?f.label.toLowerCase():"")+" preset first."};
+  var text=String(preset.text).trim();
+  var duplicate=queuePresetCompareText(draft.prompt)
+    .indexOf(queuePresetCompareText(text))>=0;
+  draft[f.textKey]=text;
+  draft[f.idKey]=preset.id;
+  if(!duplicate){
+    var base=String(draft.prompt||"").trim();
+    draft.prompt=(base?base+" ":"")+promptSentence(text);}
+  var name=String(preset.name||"").trim()||text.slice(0,60);
+  return {applied:true,duplicate:duplicate,
+    feedback:duplicate
+      ?"ℹ "+f.label+" preset “"+name+"” is already in the prompt — "+
+        "field updated, not duplicated. Save edit to keep it."
+      :"✓ "+f.label+" preset “"+name+"” applied to the draft prompt. "+
+        "Save edit to keep it."};}
+function applyQueuePreset(kind,presetId){
+  var draft=syncQueueEditDraftFromDom();
+  var preset=normalizePromptPresets(cat().promptPresets)[kind]
+    ?normalizePromptPresets(cat().promptPresets)[kind]
+      .filter(function(pr){return pr.id===presetId;})[0]:null;
+  var result=applyQueuePresetToDraft(draft,kind,preset);
+  state.queue.editFeedback=result.feedback;
+  renderAll();return result;}
+function queuePresetOptionsHtml(kind,selectedId){
+  var presets=normalizePromptPresets(cat().promptPresets)[kind]||[];
+  var h='<option value="">— Pick a preset —</option>';
+  presets.slice().sort(function(x,y){
+    return (x.name||x.text).localeCompare(y.name||y.text);}).forEach(function(pr){
+    var uni=(pr.universeIds||[]).map(function(id){
+      var u=universeById(id);return u?u.name:id;}).join(", ");
+    h+='<option value="'+esc(pr.id)+'"'+(pr.id===selectedId?" selected":"")+'>'+
+      esc((pr.name.trim()||pr.text.slice(0,60))+
+        (uni?" — 🌐 "+uni:" — global"))+'</option>';});
+  return h;}
+function queueEditPresetHtml(draft){
+  var h='<div class="panel" style="margin:10px 0"><h3 style="margin-top:0">🧩 Apply preset</h3>'+
+    '<p class="muted small-text">Applying updates this edit draft only — '+
+    'nothing is saved until <strong>Save edit</strong>. Preset text is appended '+
+    'as a sentence unless it is already in the prompt.</p><div class="grid2">';
+  Object.keys(BUILDER_PRESET_FIELDS).forEach(function(kind){
+    var f=BUILDER_PRESET_FIELDS[kind];
+    h+='<div class="field"><label for="queue-edit-preset-'+kind+'">'+
+      f.icon+" "+esc(f.label)+' preset</label><div class="btn-row">'+
+      '<select id="queue-edit-preset-'+kind+'" style="flex:1 1 220px">'+
+      queuePresetOptionsHtml(kind,draft[f.idKey])+'</select>'+
+      '<button type="button" class="secondary small" '+
+      'data-action="queue-apply-preset" data-kind="'+kind+'">Apply</button>'+
+      '</div></div>';});
+  h+='</div><p class="small-text" role="status">'+
+    esc(state.queue.editFeedback||"")+'</p></div>';
+  return h;}
 function editQueueItem(id,fields){
   if(!fields||typeof fields.prompt!=="string"||!fields.prompt.trim()){
     state.queue.feedback="○ Prompt cannot be empty — edit not saved.";
@@ -4529,10 +4633,18 @@ function editQueueItem(id,fields){
       if(r.id===id){r.prompt=fields.prompt.trim();
         if(typeof fields.pose==="string")r.pose=fields.pose;
         if(typeof fields.setting==="string")r.setting=fields.setting;
-        if(typeof fields.notes==="string")r.notes=fields.notes;}
+        if(typeof fields.interaction==="string")r.interaction=fields.interaction;
+        if(typeof fields.composition==="string")r.composition=fields.composition;
+        if(typeof fields.notes==="string")r.notes=fields.notes;
+        ["posePresetId","settingPresetId","interactionPresetId",
+         "compositionPresetId","outfitKey"].forEach(function(k){
+          if(Object.prototype.hasOwnProperty.call(fields,k)){
+            if(typeof fields[k]==="string"&&fields[k])r[k]=fields[k];
+            else delete r[k];}});}
       return r;}));
   }).then(function(){
-    state.queue.editId="";state.queue.feedback="✓ Queue item updated.";
+    state.queue.editId="";state.queue.editDraft=null;state.queue.editFeedback="";
+    state.queue.feedback="✓ Queue item updated.";
     renderAll();});}
 function deleteQueueItems(ids,typed){
   if(!ids.length)return Promise.resolve(null);
@@ -4600,6 +4712,7 @@ function queueMatchSummary(item,asset){
     "? Auto-fill: prompt ("+item.prompt.length+" chars)"+
     (item.pose?", pose":"")+(item.setting?", setting":"")+
     (item.text?", text":"")+(item.interaction?", interaction":"")+
+    (item.composition?", composition":"")+
     (item.recipeId?", recipe":"")+
     ". Item marked ✓ Done. Existing asset prompt "+
     (asset.prompt&&asset.prompt.trim()
@@ -4613,7 +4726,7 @@ function applyQueueMatch(itemId,assetId,generationProvenance){
     a.prompt=item.prompt;
     if(item.recipeId)a.recipeId=item.recipeId;
     var parts=normalizePromptParts({pose:item.pose,setting:item.setting,
-      text:item.text,interaction:item.interaction,
+      text:item.text,interaction:item.interaction,composition:item.composition,
       cast:item.cast?item.cast.map(function(m){
         var c={characterId:m.characterId,placement:m.placement};
         if(m.foreground)c.foreground=true;return c;}):undefined,
@@ -5338,14 +5451,20 @@ function queueHtml(){
       '<button type="button" class="ghost small" data-action="queue-edit" data-id="'+esc(r.id)+'">✎ Edit</button>'+
       '<button type="button" class="ghost small" data-action="queue-delete" data-id="'+esc(r.id)+'">🗑 Delete</button></div>';
     if(q.editId===r.id){
+      var draft=queueEditDraftFor(r);
       h+='<div class="field"><label for="queue-edit-prompt">Prompt</label>'+
-        '<textarea id="queue-edit-prompt" rows="5">'+esc(r.prompt)+'</textarea></div>'+
+        '<textarea id="queue-edit-prompt" rows="5">'+esc(draft.prompt)+'</textarea></div>'+
+        queueEditPresetHtml(draft)+
         '<div class="grid2"><div class="field"><label for="queue-edit-pose">Pose</label>'+
-        '<input id="queue-edit-pose" value="'+esc(r.pose||"")+'"></div>'+
+        '<input id="queue-edit-pose" value="'+esc(draft.pose||"")+'"></div>'+
         '<div class="field"><label for="queue-edit-setting">Setting</label>'+
-        '<input id="queue-edit-setting" value="'+esc(r.setting||"")+'"></div></div>'+
+        '<input id="queue-edit-setting" value="'+esc(draft.setting||"")+'"></div>'+
+        '<div class="field"><label for="queue-edit-interaction">Interaction</label>'+
+        '<input id="queue-edit-interaction" value="'+esc(draft.interaction||"")+'"></div>'+
+        '<div class="field"><label for="queue-edit-composition">Composition &amp; Style</label>'+
+        '<input id="queue-edit-composition" value="'+esc(draft.composition||"")+'"></div></div>'+
         '<div class="field"><label for="queue-edit-notes">Notes</label>'+
-        '<input id="queue-edit-notes" value="'+esc(r.notes||"")+'"></div>'+
+        '<input id="queue-edit-notes" value="'+esc(draft.notes||"")+'"></div>'+
         '<div class="btn-row"><button type="button" data-action="queue-edit-save" data-id="'+esc(r.id)+'">✓ Save edit</button>'+
         '<button type="button" class="ghost" data-action="queue-edit-cancel">Cancel</button></div>';}
     h+=generationForQueueItemHtml(r);
@@ -12844,14 +12963,27 @@ var actions={
   "queue-copy":function(el){
     var r=queueItemById(el.getAttribute("data-id"));
     if(r)copyText(r.prompt,null,el);},
-  "queue-edit":function(el){state.queue.editId=el.getAttribute("data-id");renderAll();},
-  "queue-edit-cancel":function(){state.queue.editId="";renderAll();},
+  "queue-edit":function(el){
+    state.queue.editId=el.getAttribute("data-id");
+    state.queue.editDraft=null;state.queue.editFeedback="";
+    queueEditDraftFor(queueItemById(state.queue.editId));renderAll();},
+  "queue-edit-cancel":function(){
+    state.queue.editId="";state.queue.editDraft=null;
+    state.queue.editFeedback="";renderAll();},
+  "queue-apply-preset":function(el){
+    var kind=el.getAttribute("data-kind");
+    var sel=$("queue-edit-preset-"+kind);
+    applyQueuePreset(kind,sel?sel.value:"");},
   "queue-edit-save":function(el){
+    var draft=syncQueueEditDraftFromDom()||{};
     editQueueItem(el.getAttribute("data-id"),{
-      prompt:$("queue-edit-prompt")?$("queue-edit-prompt").value:"",
-      pose:$("queue-edit-pose")?$("queue-edit-pose").value:"",
-      setting:$("queue-edit-setting")?$("queue-edit-setting").value:"",
-      notes:$("queue-edit-notes")?$("queue-edit-notes").value:""});},
+      prompt:draft.prompt||"",pose:draft.pose||"",setting:draft.setting||"",
+      interaction:draft.interaction||"",composition:draft.composition||"",
+      notes:draft.notes||"",posePresetId:draft.posePresetId||"",
+      settingPresetId:draft.settingPresetId||"",
+      interactionPresetId:draft.interactionPresetId||"",
+      compositionPresetId:draft.compositionPresetId||"",
+      outfitKey:draft.outfitKey||""});},
   "queue-delete":function(el){
     var r=queueItemById(el.getAttribute("data-id"));
     confirmDialog("Delete queue item?",
@@ -14225,6 +14357,9 @@ window.AnansiGallery={state:state,renderAll:renderAll,newCatalogue:newCatalogue,
   queueItemById:queueItemById,queueLabel:queueLabel,queueHtml:queueHtml,
   setQueueStatus:setQueueStatus,moveQueueItem:moveQueueItem,
   editQueueItem:editQueueItem,deleteQueueItems:deleteQueueItems,
+  queueEditDraftFor:queueEditDraftFor,syncQueueEditDraftFromDom:syncQueueEditDraftFromDom,
+  applyQueuePresetToDraft:applyQueuePresetToDraft,applyQueuePreset:applyQueuePreset,
+  queuePresetOptionsHtml:queuePresetOptionsHtml,queueEditPresetHtml:queueEditPresetHtml,
   createBuildList:createBuildList,assignQueueToBuildList:assignQueueToBuildList,
   deleteBuildList:deleteBuildList,exportBuildListText:exportBuildListText,
   queueMatchSummary:queueMatchSummary,applyQueueMatch:applyQueueMatch,

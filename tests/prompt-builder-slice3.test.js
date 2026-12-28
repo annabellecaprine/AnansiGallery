@@ -307,7 +307,7 @@ async function waitFor(fn, what) {
     assert.deepStrictEqual(plain(AG.normalizePlannedGenerations(
       [{ id: "x" }, null, { id: "y", prompt: "P", status: "bogus" }])),
       [{ id: "y", prompt: "P", status: "planned", sortOrder: 0, mode: "single",
-         pose: "", setting: "", interaction: "", text: "", subject: "",
+         pose: "", setting: "", interaction: "", composition: "", text: "", subject: "",
          details: "", notes: "", createdAt: "" }]);
   });
   console.log("\n" + passed + " tests passed");
