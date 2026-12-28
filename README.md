@@ -137,7 +137,19 @@ warnings. Copy sends the assembled prompt to the clipboard; Save
 planned generation writes an additive `catalogue.plannedGenerations[]`
 record (prompt, character/category/recipe/outfit refs, pose/setting,
 status `planned`) through the gated save — queue management is
-slice 5, ensemble/prop modes slice 4, LLM polish slice 6.
+slice 5, LLM polish slice 6. Slice 4 adds ensemble mode
+(load an ensemble roster or build cast by hand; per-character
+outfit/pose/placement/⭐ foreground, shared setting/interaction/
+composition, ⚠ cast-size warning past ~4) and prop/scenery mode
+(subject, details/materials, exact visible text with short-text
+guidance, setting-as-surface, optional project link), entered from
+ensemble/project pages or the builder mode tabs. Presets deepen to
+pose/setting/interaction/composition with save/load/delete, global
+or 🌐 universe-tagged (matching presets sort first; re-saving an
+existing preset can add a universe tag); a filled composition
+preset overrides recipe Composition in every mode. Planned
+generations record mode plus ensemble cast or prop subject/text;
+`asset.prompt` remains canonical and untouched.
 
 - Specification: [docs/AnansiGallery-V1.2-Project-Specification.md](docs/AnansiGallery-V1.2-Project-Specification.md)
 - App: `index.html` (serve from HTTPS or `http://localhost` in Chrome/Edge;
@@ -166,4 +178,5 @@ node tests/wardrobe-density.test.js   # collapsed outfit cards, wardrobe filter/
 node tests/prompt-builder-slice2.test.js # heuristic splitter, migration review queue
 node tests/prompt-splitter-shapes.test.js # splitter failure shapes: opening leak, garment/posture, attire-noun flag
 node tests/prompt-builder-slice3.test.js # manual builder, assembly, presets, planned stub
+node tests/prompt-builder-slice4.test.js # ensemble/prop modes, presets depth, planned per mode
 ```

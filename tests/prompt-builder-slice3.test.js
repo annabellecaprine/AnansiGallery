@@ -293,7 +293,8 @@ async function waitFor(fn, what) {
     /* malformed planned entries dropped on load */
     assert.deepStrictEqual(plain(AG.normalizePlannedGenerations(
       [{ id: "x" }, null, { id: "y", prompt: "P", status: "bogus" }])),
-      [{ id: "y", prompt: "P", status: "planned", pose: "", setting: "", createdAt: "" }]);
+      [{ id: "y", prompt: "P", status: "planned", mode: "single", pose: "",
+         setting: "", interaction: "", text: "", subject: "", createdAt: "" }]);
   });
   console.log("\n" + passed + " tests passed");
 })().catch(e => { console.error(e); process.exit(1); });

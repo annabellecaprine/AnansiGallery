@@ -131,7 +131,7 @@ async function test(name, fn) { await fn(); passed++; console.log("ok - " + name
     assert.strictEqual(AG.validateCatalogue(c), null);
     AG.normalizeCatalogue(c);
     assert.deepStrictEqual(plain(c.promptPresets),
-      { poses: [], settings: [], interactions: [] });
+      { poses: [], settings: [], interactions: [], compositions: [] });
     assert.strictEqual(c.characters[0].promptProfile, undefined);
     assert.strictEqual(c.recipes[0].promptTemplate, undefined);
     assert.strictEqual(c.assets[0].promptParts, undefined);
@@ -195,7 +195,7 @@ async function test(name, fn) { await fn(); passed++; console.log("ok - " + name
     assert.strictEqual(AG.validateCatalogue(c), null);
     AG.normalizeCatalogue(c);
     assert.deepStrictEqual(plain(c.promptPresets),
-      { poses: [], settings: [], interactions: [] });
+      { poses: [], settings: [], interactions: [], compositions: [] });
     assert.strictEqual(c.characters[0].promptProfile.appearance, "");
     // legacy attire map migrates: numeric entry dropped, gown outfit kept
     assert.deepStrictEqual(plain(c.characters[0].promptProfile.outfits),
@@ -285,7 +285,7 @@ async function test(name, fn) { await fn(); passed++; console.log("ok - " + name
       "blank outfit omitted, named outfit persisted");
     assert.strictEqual(manifest.assets[0].prompt, "CONFIRMED PROMPT");
     assert.deepStrictEqual(manifest.promptPresets,
-      { poses: [], settings: [], interactions: [] });
+      { poses: [], settings: [], interactions: [], compositions: [] });
     await AG.savePromptProfile("ch1", { appearance: "", signature: "", palette: "",
       outfits: [] });
     manifest = JSON.parse(await readPath(root, ".anansigallery/catalogue.json"));
