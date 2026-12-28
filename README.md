@@ -149,7 +149,23 @@ or 🌐 universe-tagged (matching presets sort first; re-saving an
 existing preset can add a universe tag); a filled composition
 preset overrides recipe Composition in every mode. Planned
 generations record mode plus ensemble cast or prop subject/text;
-`asset.prompt` remains canonical and untouched.
+`asset.prompt` remains canonical and untouched. Slice 5 adds the
+📋 Build queue: planned generations with planned/done/skipped status,
+reorder, edit, typed-`DELETE` bulk delete, named build lists with
+clean batch prompt export, and batch-import tagging with
+click-to-match auto-fill (prompt/parts/cast, review-and-confirm).
+Slice 6 adds optional ✨ LLM polish (manual-first; the builder works
+fully without AI): Pose / Setting / Interaction — including ensemble
+member poses — may be rewritten freely from the field text plus an
+optional brief, while Appearance / Signature / Palette / outfit /
+exact Text / composition are never polish targets and are never sent
+(Side A only: no identity, paths, or URLs). Provider config follows
+the Forge multi-model standard (Chutes savable models or local
+Ollama, OpenAI-compatible chat endpoint) and lives in localStorage
+only, key masked, never in the catalogue or backups. Proposals show
+a before/after diff and apply all-or-nothing on accept (stale
+proposals are refused); every success or failure lands in a durable
+status line.
 
 - Specification: [docs/AnansiGallery-V1.2-Project-Specification.md](docs/AnansiGallery-V1.2-Project-Specification.md)
 - App: `index.html` (serve from HTTPS or `http://localhost` in Chrome/Edge;
@@ -180,4 +196,5 @@ node tests/prompt-splitter-shapes.test.js # splitter failure shapes: opening lea
 node tests/prompt-builder-slice3.test.js # manual builder, assembly, presets, planned stub
 node tests/prompt-builder-slice4.test.js # ensemble/prop modes, presets depth, planned per mode
 node tests/prompt-builder-slice5.test.js # queue management, named build lists, match auto-fill
+node tests/prompt-builder-slice6.test.js # LLM polish: Side A, proposal accept/reject, mock fetch
 ```

@@ -759,7 +759,8 @@ var state={
     composition:"",compositionPresetId:"",compositionPresetName:"",
     interaction:"",interactionPresetId:"",interactionPresetName:"",
     presetUniverseId:"",ensembleId:"",ensembleMembers:[],addCharacterId:"",
-    propProjectId:"",propSubject:"",propDetails:"",propText:"",propSetting:""},
+    propProjectId:"",propSubject:"",propDetails:"",propText:"",propSetting:"",
+    polishBrief:"",polishStatus:"",polishProposal:null,polishBusy:false},
   wardrobeUi:{query:"",scope:"all",categoryId:"all",layout:"list"},
   inbox:{selected:{},lastClickedId:null,sort:"date",mode:"grid",seqIndex:0,
     assign:{destType:"character",characterId:"",categoryId:"",recipeId:null,prompt:"",search:"",
@@ -3574,7 +3575,8 @@ function builderState(){
     composition:"",compositionPresetId:"",compositionPresetName:"",
     interaction:"",interactionPresetId:"",interactionPresetName:"",
     presetUniverseId:"",ensembleId:"",ensembleMembers:[],addCharacterId:"",
-    propProjectId:"",propSubject:"",propDetails:"",propText:"",propSetting:""};
+    propProjectId:"",propSubject:"",propDetails:"",propText:"",propSetting:"",
+    polishBrief:"",polishStatus:"",polishProposal:null,polishBusy:false};
   Object.keys(defaults).forEach(function(k){
     if(b[k]===undefined)b[k]=defaults[k];});
   if(["single","ensemble","prop"].indexOf(b.mode)<0)b.mode="single";
@@ -3769,6 +3771,10 @@ function builderPresetFieldHtml(kind){
     f.label.toLowerCase()+' preset</button>'+
     '<button type="button" class="ghost" data-action="builder-delete-preset" '+
     'data-kind="'+kind+'"'+(b[f.idKey]?"":" disabled")+'>🗑 Delete selected</button>'+
+    (LLM_POLISH_FIELDS[kind]
+      ?'<button type="button" class="secondary" data-action="builder-polish" '+
+       'data-kind="'+kind+'"'+(b.polishBusy?" disabled":"")+'>✨ Polish '+
+       f.label.toLowerCase()+' with AI</button>':"")+
     '</div></div></div>';}
 function builderPreviewHtml(){
   var b=builderState(),sel=builderSelection();
@@ -3809,6 +3815,7 @@ function syncBuilderFromDom(){
   if((v=val("builder-prop-details"))!=null)b.propDetails=v;
   if((v=val("builder-prop-text"))!=null)b.propText=v;
   if((v=val("builder-preset-universe"))!=null)b.presetUniverseId=v;
+  if((v=val("builder-polish-brief"))!=null)b.polishBrief=v;
   Object.keys(BUILDER_PRESET_FIELDS).forEach(function(kind){
     var f=BUILDER_PRESET_FIELDS[kind],base="builder-"+kind.slice(0,-1);
     var t=val(base);
@@ -3837,7 +3844,7 @@ function openPromptBuilder(characterId,categoryId,mode,collectionId){
     loadBuilderEnsemble(collectionId);
   if(mode==="prop"&&collectionId&&projectById(collectionId))
     b.propProjectId=collectionId;
-  b.feedback="";
+  b.feedback="";b.polishProposal=null;b.polishStatus="";
   builderEnsureSelection();
   state.view="builder";state.importResults=null;
   renderAll();window.scrollTo(0,0);}
@@ -3951,6 +3958,311 @@ function savePlannedGeneration(){
     b.feedback="✓ Planned generation saved ("+b.mode+", "+
       prompt.length+" characters). Manage it in 📋 Build queue.";
     renderAll();return rec;});}
+/* ===== Prompt Builder slice 6: LLM polish (optional, manual-first) =====
+   Polish may rewrite Pose / Setting / Interaction freely (spec v1.0
+   decision 10); Appearance / Signature / Palette / outfit / exact
+   Text / composition are never polish targets and are never sent.
+   Side A / key pattern: the model receives only the target field's
+   current text plus the user's brief — no character identity, no
+   file paths, no URLs, nothing from the catalogue. The proposal
+   returns as an order form; Transport-side (here, the builder)
+   plugs it into the one field only on all-or-nothing accept.
+   Model config follows the Forge multi-model standard (Chutes
+   savable models / Ollama local, OpenAI-compatible chat endpoint)
+   and lives in localStorage only: never in the catalogue, never in
+   backups, key masked in the UI. Every outcome — success, refusal,
+   HTTP/network/parse failure — lands in a durable status line;
+   silent failure is impossible. */
+var LLM_POLISH_FIELDS={poses:{label:"Pose"},settings:{label:"Setting"},
+  interactions:{label:"Interaction"}};
+var LLM_CONFIG_KEY="anansigallery.llmPolish.v1";
+var LLM_PROVIDER_DEFAULTS={
+  chutes:{label:"Chutes",baseUrl:"https://llm.chutes.ai/v1",needsKey:true},
+  ollama:{label:"Ollama (local)",baseUrl:"http://localhost:11434/v1",needsKey:false}};
+function normalizeLlmConfig(v){
+  var c=(v&&typeof v==="object"&&!Array.isArray(v))?v:{};
+  var provider=LLM_PROVIDER_DEFAULTS[c.provider]?c.provider:"chutes";
+  return {provider:provider,
+    model:typeof c.model==="string"?c.model.trim():"",
+    apiKey:typeof c.apiKey==="string"?c.apiKey.trim():"",
+    baseUrl:typeof c.baseUrl==="string"?c.baseUrl.trim():""};}
+function llmConfig(){
+  if(!state.llmConfig){
+    var raw=null;
+    try{raw=localStorage.getItem(LLM_CONFIG_KEY);}catch(e){}
+    var parsed=null;
+    try{parsed=raw?JSON.parse(raw):null;}catch(e){parsed=null;}
+    state.llmConfig=normalizeLlmConfig(parsed);}
+  return state.llmConfig;}
+function saveLlmConfig(patch){
+  var c=normalizeLlmConfig(Object.assign({},llmConfig(),patch||{}));
+  state.llmConfig=c;
+  var stored=true;
+  try{localStorage.setItem(LLM_CONFIG_KEY,JSON.stringify(c));}
+  catch(e){stored=false;}
+  return {config:c,stored:stored};}
+function clearLlmApiKey(){
+  syncBuilderFromDom();
+  var r=saveLlmConfig({apiKey:""});
+  var b=builderState();
+  b.polishStatus=r.stored?"✓ API key cleared from this browser.":
+    "✕ Could not update local storage; key may still be saved.";
+  renderAll();return r;}
+function llmEndpoint(cfg){
+  var c=normalizeLlmConfig(cfg||llmConfig());
+  var base=(c.baseUrl||LLM_PROVIDER_DEFAULTS[c.provider].baseUrl)
+    .replace(/\/+$/,"");
+  if(!/^https?:\/\//i.test(base))return "";
+  if(/\/chat\/completions$/i.test(base))return base;
+  return base+"/chat/completions";}
+function llmConfigSummary(cfg){
+  var c=normalizeLlmConfig(cfg||llmConfig());
+  var parts=[LLM_PROVIDER_DEFAULTS[c.provider].label,
+    c.model?("model "+c.model):"○ no model set"];
+  parts.push(c.apiKey?"🔑 key saved (masked)":
+    (LLM_PROVIDER_DEFAULTS[c.provider].needsKey?"○ no API key":"no key needed"));
+  return parts.join(" · ");}
+function syncLlmConfigFromDom(){
+  function val(id){var el=document.getElementById(id);return el?el.value:null;}
+  var patch={},v;
+  if((v=val("builder-llm-provider"))!=null)patch.provider=v;
+  if((v=val("builder-llm-model"))!=null)patch.model=v;
+  if((v=val("builder-llm-base"))!=null)patch.baseUrl=v;
+  /* Blank key field keeps the saved key; the saved key is never
+     rendered back into the page. */
+  if((v=val("builder-llm-key"))!=null&&v.trim())patch.apiKey=v.trim();
+  return saveLlmConfig(patch);}
+function saveLlmConfigFromDom(){
+  syncBuilderFromDom();
+  var r=syncLlmConfigFromDom(),b=builderState();
+  b.polishStatus=r.stored
+    ?"✓ Model config saved in this browser only — "+llmConfigSummary(r.config)+"."
+    :"✕ Could not save model config to local storage.";
+  renderAll();return r;}
+function polishTarget(kind,memberIndex){
+  var b=builderState();
+  if(!LLM_POLISH_FIELDS[kind])return null;
+  if(kind==="poses"&&memberIndex!=null){
+    var m=b.ensembleMembers[memberIndex];
+    if(!m)return null;
+    var ch=characterById(m.characterId);
+    return {kind:kind,memberIndex:memberIndex,
+      label:"Pose"+(ch?" for "+ch.name:""),
+      get:function(){var mm=builderState().ensembleMembers[memberIndex];
+        return mm?String(mm.pose||""):"";},
+      set:function(text){var mm=builderState().ensembleMembers[memberIndex];
+        if(mm)mm.pose=text;}};}
+  var textKey=builderPresetTextKey(kind);
+  return {kind:kind,memberIndex:null,label:LLM_POLISH_FIELDS[kind].label,
+    get:function(){return String(builderState()[textKey]||"");},
+    set:function(text){builderState()[textKey]=text;}};}
+function buildPolishMessages(label,current,brief,mode){
+  var system="You polish one field of an image-generation prompt: the "+
+    label+". Rewrite it freely into vivid, concrete, visual language "+
+    "that preserves the user's intent. Describe only the "+label+
+    " itself. Keep the result to one or two sentences. "+
+    "Return only the rewritten "+label+" text, with no label, "+
+    "quotes, explanation, or markdown.";
+  var user="Builder mode: "+mode+"\n"+
+    (brief&&brief.trim()?"What I need: "+brief.trim()+"\n":"")+
+    (current&&current.trim()
+      ?"Current "+label+": "+current.trim()+"\nRewrite it."
+      :"Write a "+label+" from the brief above.");
+  return [{role:"system",content:system},{role:"user",content:user}];}
+function sanitizePolishText(raw,label){
+  var t=typeof raw==="string"?raw:"";
+  t=t.replace(/```[a-z]*\n?/gi,"").replace(/```/g,"").trim();
+  var labelRe=new RegExp("^"+label.replace(/[.*+?^${}()|[\]\\]/g,"\\$&")+
+    "\\s*:\\s*","i");
+  t=t.replace(labelRe,"").trim();
+  if(t.length>1&&((t[0]==='"'&&t[t.length-1]==='"')||
+     (t[0]==="“"&&t[t.length-1]==="”")))t=t.slice(1,-1).trim();
+  t=t.replace(/\s+/g," ").trim();
+  if(!t)return {error:"the model returned empty text"};
+  if(t.length>2000)return {error:"the model returned over 2,000 characters"};
+  if(/https?:\/\/|www\.|[A-Za-z]:\\|\/(home|Users|var|tmp)\//.test(t))
+    return {error:"the proposal contained a URL or file path and was refused"};
+  return {text:t};}
+function polishFail(b,message){
+  b.polishBusy=false;b.polishProposal=null;
+  b.polishStatus="✕ Polish failed: "+message+
+    " Your field text is unchanged.";
+  renderAll();return null;}
+function polishBuilderField(kind,memberIndex,opts){
+  syncBuilderFromDom();
+  var b=builderState(),target=polishTarget(kind,memberIndex);
+  if(!target)
+    return Promise.resolve(polishFail(b,
+      "only Pose, Setting, and Interaction can be polished; "+
+      "identity fields stay exactly as you wrote them."));
+  if(b.polishBusy){
+    b.polishStatus="⏳ A polish request is already running — "+
+      "wait for its proposal or failure status.";
+    renderAll();return Promise.resolve(null);}
+  var cfg=(opts&&opts.config)?normalizeLlmConfig(opts.config)
+    :syncLlmConfigFromDom().config;
+  var current=target.get(),brief=String(b.polishBrief||"");
+  if(!current.trim()&&!brief.trim())
+    return Promise.resolve(polishFail(b,
+      "write a "+target.label.toLowerCase()+
+      " or a brief first — there is nothing to polish."));
+  if(!cfg.model)
+    return Promise.resolve(polishFail(b,
+      "no model is configured. Set a model in ✨ LLM polish below."));
+  if(LLM_PROVIDER_DEFAULTS[cfg.provider].needsKey&&!cfg.apiKey)
+    return Promise.resolve(polishFail(b,
+      LLM_PROVIDER_DEFAULTS[cfg.provider].label+
+      " needs an API key. Add one in ✨ LLM polish below."));
+  var url=llmEndpoint(cfg);
+  if(!url)
+    return Promise.resolve(polishFail(b,
+      "the endpoint base URL must start with http:// or https://."));
+  var pageProtocol=(typeof location!=="undefined"&&location.protocol)||"";
+  if(pageProtocol==="https:"&&/^http:\/\//i.test(url))
+    return Promise.resolve(polishFail(b,
+      "this page is served over https://, so the browser blocks the "+
+      "http:// local endpoint. Run Gallery from http://localhost "+
+      "for Ollama, or use Chutes."));
+  var fetchFn=(opts&&opts.fetchFn)||
+    (typeof fetch!=="undefined"?fetch:null);
+  if(!fetchFn)
+    return Promise.resolve(polishFail(b,"fetch is unavailable in this browser."));
+  b.polishBusy=true;b.polishProposal=null;
+  b.polishStatus="⏳ Polishing "+target.label+" with "+
+    LLM_PROVIDER_DEFAULTS[cfg.provider].label+" · "+cfg.model+"…";
+  renderAll();
+  var headers={"Content-Type":"application/json"};
+  if(cfg.apiKey)headers.Authorization="Bearer "+cfg.apiKey;
+  var controller=(typeof AbortController!=="undefined")
+    ?new AbortController():null;
+  var timer=controller?setTimeout(function(){controller.abort();},60000):null;
+  var request={method:"POST",headers:headers,
+    body:JSON.stringify({model:cfg.model,temperature:0.8,max_tokens:400,
+      messages:buildPolishMessages(target.label,current,brief,b.mode)})};
+  if(controller)request.signal=controller.signal;
+  return Promise.resolve().then(function(){return fetchFn(url,request);})
+    .then(function(resp){
+      if(timer)clearTimeout(timer);
+      return Promise.resolve(resp.json()).then(function(data){
+        return {resp:resp,data:data};},function(){
+        return {resp:resp,data:null};});})
+    .then(function(r){
+      b.polishBusy=false;
+      if(!r.resp||!r.resp.ok){
+        var detail=(r.data&&r.data.error&&
+          (r.data.error.message||r.data.error))||
+          (r.resp&&r.resp.statusText)||"unknown error";
+        return polishFail(b,"provider returned "+
+          (r.resp?r.resp.status:"no response")+" — "+
+          String(detail).slice(0,200)+".");}
+      var choice=r.data&&r.data.choices&&r.data.choices[0];
+      var content=choice&&choice.message?choice.message.content:"";
+      if(typeof content!=="string"||!content.trim())
+        return polishFail(b,"the provider response had no message text.");
+      var clean=sanitizePolishText(content,target.label);
+      if(clean.error)return polishFail(b,clean.error+".");
+      if(clean.text===current.trim()){
+        b.polishProposal=null;
+        b.polishStatus="ℹ The model returned your "+target.label+
+          " unchanged — nothing to accept.";
+        renderAll();return null;}
+      b.polishProposal={kind:kind,memberIndex:target.memberIndex,
+        label:target.label,before:current,after:clean.text,
+        provider:cfg.provider,model:cfg.model,createdAt:nowIso()};
+      b.polishStatus="✓ Proposal ready for "+target.label+
+        " — accept it whole or reject it; nothing has changed yet.";
+      renderAll();return b.polishProposal;})
+    .catch(function(err){
+      if(timer)clearTimeout(timer);
+      var msg=err&&err.name==="AbortError"
+        ?"the request timed out after 60 seconds."
+        :"could not reach "+LLM_PROVIDER_DEFAULTS[cfg.provider].label+
+          " ("+errText(err)+"). Check the endpoint, key, and connection.";
+      return polishFail(b,msg);});}
+function acceptPolishProposal(){
+  syncBuilderFromDom();
+  var b=builderState(),p=b.polishProposal;
+  if(!p){b.polishStatus="○ No polish proposal to accept.";
+    renderAll();return null;}
+  var target=polishTarget(p.kind,p.memberIndex);
+  if(!target||target.get()!==p.before){
+    b.polishProposal=null;
+    b.polishStatus="⚠ Proposal discarded — the "+p.label+
+      " changed since it was proposed, so accepting would overwrite "+
+      "your newer text. Polish again when ready.";
+    renderAll();return null;}
+  target.set(p.after);
+  b.polishProposal=null;
+  b.polishStatus="✓ "+p.label+" replaced with the polished text. "+
+    "Identity fields and existing image prompts are untouched.";
+  b.feedback="";
+  renderAll();return p;}
+function rejectPolishProposal(){
+  syncBuilderFromDom();
+  var b=builderState(),p=b.polishProposal;
+  b.polishProposal=null;
+  b.polishStatus=p?"✕ Proposal rejected — your "+p.label+
+      " is exactly as you wrote it."
+    :"○ No polish proposal to reject.";
+  renderAll();return p;}
+function builderPolishHtml(){
+  var b=builderState(),cfg=llmConfig(),p=b.polishProposal;
+  var h='<details'+(p||b.polishStatus?" open":"")+'><summary>✨ LLM polish '+
+    '<span class="faint">(optional — Pose / Setting / Interaction only)</span> '+
+    '<span class="badge">'+esc(llmConfigSummary(cfg))+'</span></summary>'+
+    '<p class="muted small-text">Manual-first: the builder works fully '+
+    'without AI. Polish sends only the one field plus your brief — '+
+    'never Appearance, Signature, Palette, outfit, paths, or URLs. '+
+    'Config and key stay in this browser (localStorage), never in the '+
+    'catalogue or backups.</p>'+
+    '<div class="field"><label for="builder-polish-brief">Brief for the '+
+    'next polish <span class="faint">(optional — “describe what you need”)</span></label>'+
+    '<textarea id="builder-polish-brief" rows="2" '+
+    'placeholder="e.g. tense rooftop standoff at dawn, wind picking up…">'+
+    esc(b.polishBrief||"")+'</textarea></div>'+
+    '<div class="grid2"><div class="field"><label for="builder-llm-provider">Provider</label>'+
+    '<select id="builder-llm-provider">'+
+    Object.keys(LLM_PROVIDER_DEFAULTS).map(function(k){
+      return '<option value="'+k+'"'+(cfg.provider===k?" selected":"")+'>'+
+        esc(LLM_PROVIDER_DEFAULTS[k].label)+'</option>';}).join("")+
+    '</select></div>'+
+    '<div class="field"><label for="builder-llm-model">Model</label>'+
+    '<input id="builder-llm-model" value="'+esc(cfg.model)+
+    '" placeholder="Model name (Forge registry name works)" autocomplete="off"></div></div>'+
+    '<div class="grid2"><div class="field"><label for="builder-llm-key">API key '+
+    '<span class="faint">('+(cfg.apiKey?"🔑 saved, masked — blank keeps it":
+      "Chutes needs one; Ollama usually does not")+')</span></label>'+
+    '<input id="builder-llm-key" type="password" value="" autocomplete="off" '+
+    'placeholder="'+(cfg.apiKey?"•••••••• (saved)":"Paste key…")+'"></div>'+
+    '<div class="field"><label for="builder-llm-base">Endpoint base URL '+
+    '<span class="faint">(blank = provider default)</span></label>'+
+    '<input id="builder-llm-base" value="'+esc(cfg.baseUrl)+
+    '" placeholder="'+esc(LLM_PROVIDER_DEFAULTS[cfg.provider].baseUrl)+
+    '" autocomplete="off"></div></div>'+
+    '<div class="btn-row"><button type="button" class="secondary" '+
+    'data-action="builder-llm-save">💾 Save model config</button>'+
+    '<button type="button" class="ghost" data-action="builder-llm-clear-key"'+
+    (cfg.apiKey?"":" disabled")+'>🗑 Clear saved key</button></div>';
+  if(b.polishStatus)
+    h+='<p class="small-text" id="builder-polish-status" role="status">'+
+      esc(b.polishStatus)+'</p>';
+  if(p){
+    h+='<div class="panel" style="margin-top:0"><h3>✨ Proposal — '+
+      esc(p.label)+' <span class="faint">('+esc(p.provider)+' · '+
+      esc(p.model)+')</span></h3>'+
+      '<p class="small-text"><strong>− Before</strong> ('+p.before.length+
+      ' characters)</p><p class="small-text">'+
+      esc(p.before||"○ empty")+'</p>'+
+      '<p class="small-text"><strong>+ After</strong> ('+p.after.length+
+      ' characters)</p><p class="small-text">'+esc(p.after)+'</p>'+
+      '<div class="btn-row"><button type="button" '+
+      'data-action="builder-polish-accept">✓ Accept whole proposal</button>'+
+      '<button type="button" class="ghost" '+
+      'data-action="builder-polish-reject">✕ Reject</button></div>'+
+      '<p class="muted small-text">All-or-nothing: accepting replaces only '+
+      'the '+esc(p.label)+' field in the builder.</p></div>';}
+  h+='</details>';
+  return h;}
 function builderModeTabsHtml(){
   var b=builderState();
   return '<div class="btn-row" role="tablist" aria-label="Builder mode">'+
@@ -4055,6 +4367,9 @@ function builderEnsembleHtml(){
       '<textarea id="builder-member-pose-'+i+'" rows="2" data-builder-member="'+i+
       '" data-builder-member-field="pose" placeholder="Body language, expression, activity…">'+
       esc(m.pose)+'</textarea></div>'+
+      '<div class="btn-row"><button type="button" class="secondary small" '+
+      'data-action="builder-polish" data-kind="poses" data-member="'+i+'"'+
+      (b.polishBusy?" disabled":"")+'>✨ Polish pose with AI</button></div>'+
       '<div class="grid2"><div class="field"><label for="builder-member-placement-'+i+
       '">Placement</label><select id="builder-member-placement-'+i+
       '" data-builder-member="'+i+'" data-builder-member-field="placement">'+
@@ -4112,6 +4427,8 @@ function promptBuilderHtml(){
     'Ensemble members each contribute identity, outfit, and pose with shared '+
     'setting/interaction/composition; prop mode builds objects and scenery with '+
     'exact-text guidance. Presets are global and universe-taggable. '+
+    'Optional ✨ LLM polish rewrites Pose / Setting / Interaction only — '+
+    'identity fields are never sent for editing. '+
     'Existing image prompts are not changed.</p>'+builderModeTabsHtml();
   if(!cat().characters.length&&b.mode!=="prop")
     return h+'<div class="empty-state"><p>○ No characters yet — add one from the '+
@@ -4129,7 +4446,7 @@ function promptBuilderHtml(){
     '<button type="button" class="secondary" data-action="builder-plan">'+
     '📋 Save planned generation</button></div>'+
     '<p class="muted small-text" id="builder-feedback" role="status">'+
-    esc(b.feedback||"")+'</p>';
+    esc(b.feedback||"")+'</p>'+builderPolishHtml();
   if(planned.length){
     h+='<details><summary>📋 Planned generations ('+planned.length+
       ') — manage in 📋 Build queue</summary><ul class="builder-field-list small-text">';
@@ -11872,6 +12189,14 @@ var actions={
     copyText(builderAssembledPrompt(),
       document.getElementById("builder-feedback"),el);},
   "builder-plan":function(){savePlannedGeneration();},
+  "builder-polish":function(el){
+    var m=el.getAttribute("data-member");
+    polishBuilderField(el.getAttribute("data-kind"),
+      m==null?null:Number(m));},
+  "builder-polish-accept":function(){acceptPolishProposal();},
+  "builder-polish-reject":function(){rejectPolishProposal();},
+  "builder-llm-save":function(){saveLlmConfigFromDom();},
+  "builder-llm-clear-key":function(){clearLlmApiKey();},
   "nav-queue":function(){state.view="queue";state.importResults=null;
     renderAll();window.scrollTo(0,0);},
   "queue-filter":function(el){state.queue.filter=el.getAttribute("data-filter");
@@ -11940,7 +12265,8 @@ var actions={
       .then(function(ok){if(ok)applyQueueMatch(item.id,asset.id);});},
   "builder-mode":function(el){
     syncBuilderFromDom();state.builder.mode=el.getAttribute("data-mode");
-    state.builder.feedback="";builderEnsureSelection();renderAll();},
+    state.builder.feedback="";state.builder.polishProposal=null;
+    builderEnsureSelection();renderAll();},
   "open-builder-ensemble":function(el){
     openPromptBuilder(null,null,"ensemble",el.getAttribute("data-id"));},
   "open-builder-prop":function(el){
@@ -13248,6 +13574,12 @@ window.AnansiGallery={state:state,renderAll:renderAll,newCatalogue:newCatalogue,
   builderPresetOptionsHtml:builderPresetOptionsHtml,
   promptBuilderHtml:promptBuilderHtml,openPromptBuilder:openPromptBuilder,
   syncBuilderFromDom:syncBuilderFromDom,saveBuilderPreset:saveBuilderPreset,
+  normalizeLlmConfig:normalizeLlmConfig,llmConfig:llmConfig,
+  saveLlmConfig:saveLlmConfig,clearLlmApiKey:clearLlmApiKey,
+  llmEndpoint:llmEndpoint,llmConfigSummary:llmConfigSummary,
+  buildPolishMessages:buildPolishMessages,sanitizePolishText:sanitizePolishText,
+  polishBuilderField:polishBuilderField,acceptPolishProposal:acceptPolishProposal,
+  rejectPolishProposal:rejectPolishProposal,builderPolishHtml:builderPolishHtml,
   savePlannedGeneration:savePlannedGeneration,
   normalizeBuildLists:normalizeBuildLists,buildListById:buildListById,
   queueItems:queueItems,queuePlannedCount:queuePlannedCount,
