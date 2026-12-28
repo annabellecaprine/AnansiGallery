@@ -85,6 +85,22 @@ function validateJob(job) {
   const pkg = job.package || {};
   if (!pkg.intent || !String(pkg.intent.prompt || "").trim()) errors.push("package.intent.prompt is required");
   if (!pkg.render || pkg.render.takeCount !== 1) errors.push("bridge is one take per job");
+  const render = pkg.render || {};
+  const aspectRatio = render.aspectRatio || workflow.DEFAULT_ASPECT_RATIO;
+  const megapixels = render.megapixels == null ? 1 : Number(render.megapixels);
+  const dims = workflow.dimensionsForAspectRatio(aspectRatio, megapixels);
+  if (!workflow.isSupportedAspectRatio(aspectRatio)) {
+    errors.push("unsupported render.aspectRatio: " + aspectRatio);
+  } else if (!dims) {
+    errors.push("unsupported render.megapixels: " + render.megapixels);
+  } else {
+    if (render.width != null && Number(render.width) !== dims.width) {
+      errors.push("render.width does not match aspectRatio/megapixels");
+    }
+    if (render.height != null && Number(render.height) !== dims.height) {
+      errors.push("render.height does not match aspectRatio/megapixels");
+    }
+  }
   const comfy = ((pkg.engineOptions || {}).comfyui) || {};
   if (comfy.workflowId !== workflow.WORKFLOW_ID || String(comfy.workflowVersion) !== workflow.WORKFLOW_VERSION) {
     errors.push("unknown workflowId/workflowVersion");
@@ -105,6 +121,8 @@ function refreshMock(record) {
       record.take = {
         takeId: record.takeId, kind: "image", mimeType: "image/png",
         width: 1, height: 1, fileSize: MOCK_PNG.length,
+        requestedWidth: record.provenance.requestedWidth,
+        requestedHeight: record.provenance.requestedHeight,
         contentHash: crypto.createHash("sha256").update(MOCK_PNG).digest("hex"),
         warnings: ["Mock adapter output — not a real Krea generation."]
       };
@@ -166,6 +184,11 @@ function createCourierServer(options) {
   }
   function baseRecord(job) {
     const comfyOptions = ((job.package.engineOptions || {}).comfyui) || {};
+    const render = job.package.render || {};
+    const aspectRatio = render.aspectRatio || workflow.DEFAULT_ASPECT_RATIO;
+    const megapixels = render.megapixels == null ? 1 : Number(render.megapixels);
+    const dims = workflow.dimensionsForAspectRatio(aspectRatio, megapixels) ||
+      { width: 1024, height: 1024 };
     const warnings = adapterName === "mock"
       ? ["Mock adapter: ComfyUI was not called."] : [];
     return {
@@ -197,7 +220,11 @@ function createCourierServer(options) {
         adapterId: registryEntry.adapterId,
         adapterVersion: registryEntry.adapterVersion,
         contractVersion: CONTRACT_VERSION,
-        seed: job.package.render.seed || null,
+        seed: render.seed || null,
+        aspectRatio,
+        megapixels,
+        requestedWidth: dims.width,
+        requestedHeight: dims.height,
         intentPrompt: String(job.package.intent.prompt),
         promptEnhance: !!comfyOptions.promptEnhance,
         loraEnabled: !!comfyOptions.loraEnabled,

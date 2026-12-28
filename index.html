@@ -1211,6 +1211,49 @@ function assemblePropPrompt(recipe,subject,details,text,setting,composition){
     segs.push(promptSentence(/^avoid\b/i.test(tpl.avoid.trim())
       ?tpl.avoid:"Avoid: "+tpl.avoid.trim()));
   return segs.filter(Boolean).join(" ");}
+/* Exact ComfyUI ResolutionSelector values (gallery-krea-v1 node 49).
+   Dimensions mirror ComfyUI at 1.0 megapixel, rounded to multiple 8. */
+var GENERATION_ASPECT_RATIOS=[
+  {value:"1:1 (Square)",label:"1:1 Square",ratio:[1,1]},
+  {value:"3:4 (Portrait Standard)",label:"3:4 Portrait",ratio:[3,4]},
+  {value:"2:3 (Portrait Photo)",label:"2:3 Portrait",ratio:[2,3]},
+  {value:"9:16 (Portrait Widescreen)",label:"9:16 Portrait",ratio:[9,16]},
+  {value:"4:3 (Standard)",label:"4:3 Landscape",ratio:[4,3]},
+  {value:"3:2 (Photo)",label:"3:2 Landscape",ratio:[3,2]},
+  {value:"16:9 (Widescreen)",label:"16:9 Landscape",ratio:[16,9]},
+  {value:"21:9 (Ultrawide)",label:"21:9 Ultrawide",ratio:[21,9]}];
+var GENERATION_DEFAULT_ASPECT_RATIO="1:1 (Square)";
+function generationAspectRatioEntry(value){
+  return GENERATION_ASPECT_RATIOS.filter(function(e){
+    return e.value===value;})[0]||null;}
+function normalizeGenerationAspectRatio(value,fallback){
+  if(generationAspectRatioEntry(value))return value;
+  return generationAspectRatioEntry(fallback)?fallback:
+    GENERATION_DEFAULT_ASPECT_RATIO;}
+function generationAspectDimensions(value,megapixels){
+  var entry=generationAspectRatioEntry(
+    normalizeGenerationAspectRatio(value));
+  var mp=typeof megapixels==="number"&&isFinite(megapixels)&&
+    megapixels>=0.1&&megapixels<=16?megapixels:1;
+  var scale=Math.sqrt((mp*1024*1024)/(entry.ratio[0]*entry.ratio[1]));
+  return {width:Math.round(entry.ratio[0]*scale/8)*8,
+    height:Math.round(entry.ratio[1]*scale/8)*8,megapixels:mp};}
+function generationAspectLabel(value){
+  var entry=generationAspectRatioEntry(value);
+  return entry?entry.label:value;}
+function generationAspectOptionsHtml(selected,includeDefault,defaultValue){
+  var h="";
+  if(includeDefault){
+    var d=normalizeGenerationAspectRatio(defaultValue);
+    var dd=generationAspectDimensions(d,1);
+    h+='<option value=""'+(!selected?" selected":"")+'>Use bridge default — '+
+      esc(generationAspectLabel(d))+" ("+dd.width+"×"+dd.height+")</option>";}
+  GENERATION_ASPECT_RATIOS.forEach(function(e){
+    var dims=generationAspectDimensions(e.value,1);
+    h+='<option value="'+esc(e.value)+'"'+
+      (e.value===selected?" selected":"")+">"+esc(e.label)+" ("+
+      dims.width+"×"+dims.height+")</option>";});
+  return h;}
 /* Planned-generation records (slice 5 queue; slice 3 writes the stub):
    additive, malformed entries dropped on load. */
 function normalizePlannedGenerations(v){
@@ -1233,9 +1276,11 @@ function normalizePlannedGenerations(v){
       notes:promptStr(r.notes),createdAt:promptStr(r.createdAt)};
     ["characterId","categoryId","recipeId","outfitId","outfitScope","outfitKey",
      "posePresetId","settingPresetId","interactionPresetId","compositionPresetId",
-     "ensembleId","projectId","buildListId","matchedAssetId"]
+     "ensembleId","projectId","buildListId","matchedAssetId","aspectRatio"]
       .forEach(function(k){
         if(typeof r[k]==="string"&&r[k])rec[k]=r[k];});
+    if(rec.aspectRatio&&!generationAspectRatioEntry(rec.aspectRatio))
+      delete rec.aspectRatio;
     if(Array.isArray(r.cast)){
       var cast=r.cast.filter(function(m){
         return m&&typeof m==="object"&&typeof m.characterId==="string"&&m.characterId;
@@ -4549,7 +4594,7 @@ function queueEditDraftFor(r){
       posePresetId:r.posePresetId||"",settingPresetId:r.settingPresetId||"",
       interactionPresetId:r.interactionPresetId||"",
       compositionPresetId:r.compositionPresetId||"",
-      outfitKey:r.outfitKey||""};
+      outfitKey:r.outfitKey||"",aspectRatio:r.aspectRatio||""};
     state.queue.editFeedback="";}
   return state.queue.editDraft;}
 function syncQueueEditDraftFromDom(){
@@ -4561,6 +4606,7 @@ function syncQueueEditDraftFromDom(){
   val("queue-edit-prompt","prompt");val("queue-edit-pose","pose");
   val("queue-edit-setting","setting");val("queue-edit-interaction","interaction");
   val("queue-edit-composition","composition");val("queue-edit-notes","notes");
+  val("queue-edit-aspect-ratio","aspectRatio");
   Object.keys(BUILDER_PRESET_FIELDS).forEach(function(kind){
     var f=BUILDER_PRESET_FIELDS[kind];
     d[f.idKey]=presetIdIfTextMatches(kind,d[f.idKey],d[f.textKey])||"";});
@@ -4637,15 +4683,31 @@ function editQueueItem(id,fields){
         if(typeof fields.composition==="string")r.composition=fields.composition;
         if(typeof fields.notes==="string")r.notes=fields.notes;
         ["posePresetId","settingPresetId","interactionPresetId",
-         "compositionPresetId","outfitKey"].forEach(function(k){
+         "compositionPresetId","outfitKey","aspectRatio"].forEach(function(k){
           if(Object.prototype.hasOwnProperty.call(fields,k)){
-            if(typeof fields[k]==="string"&&fields[k])r[k]=fields[k];
+            if(typeof fields[k]==="string"&&fields[k]&&
+               (k!=="aspectRatio"||generationAspectRatioEntry(fields[k])))
+              r[k]=fields[k];
             else delete r[k];}});}
       return r;}));
   }).then(function(){
     state.queue.editId="";state.queue.editDraft=null;state.queue.editFeedback="";
     state.queue.feedback="✓ Queue item updated.";
     renderAll();});}
+function setQueueItemAspectRatio(id,value){
+  var aspect=generationAspectRatioEntry(value)?value:"";
+  return mutate(function(){
+    saveQueueItems(queueItems().map(function(r){
+      if(r.id===id){
+        if(aspect)r.aspectRatio=aspect;else delete r.aspectRatio;}
+      return r;}));
+  }).then(function(){
+    var dims=generationAspectDimensions(
+      aspect||generationConfig().defaultAspectRatio,1);
+    state.queue.feedback="✓ Aspect ratio "+
+      (aspect?generationAspectLabel(aspect):"bridge default")+
+      " ("+dims.width+"×"+dims.height+") saved for this queue item.";
+    renderAll();return aspect;});}
 function deleteQueueItems(ids,typed){
   if(!ids.length)return Promise.resolve(null);
   if(ids.length>1&&typed!=="DELETE"){
@@ -4783,7 +4845,8 @@ function normalizeGenerationConfig(v){
   return {courierUrl:url,
     token:typeof c.token==="string"&&c.token?c.token:"mock-local",
     promptEnhanceSingle:c.promptEnhanceSingle===true,
-    promptEnhanceProp:c.promptEnhanceProp===true};}
+    promptEnhanceProp:c.promptEnhanceProp===true,
+    defaultAspectRatio:normalizeGenerationAspectRatio(c.defaultAspectRatio)};}
 function generationConfig(){
   if(!state.generation.config){
     var raw=null,parsed=null;
@@ -4814,6 +4877,9 @@ function normalizeGenerationProvenance(v){
    .forEach(function(k){if(typeof v[k]==="string"&&v[k])out[k]=v[k];});
   if(typeof v.seed==="number"&&isFinite(v.seed))out.seed=v.seed;
   if(typeof v.durationMs==="number"&&isFinite(v.durationMs))out.durationMs=v.durationMs;
+  if(generationAspectRatioEntry(v.aspectRatio))out.aspectRatio=v.aspectRatio;
+  ["megapixels","width","height","requestedWidth","requestedHeight"].forEach(function(k){
+    if(typeof v[k]==="number"&&isFinite(v[k]))out[k]=v[k];});
   if(v.promptEnhance===true||v.promptEnhance===false)out.promptEnhance=v.promptEnhance;
   if(v.loraEnabled===true||v.loraEnabled===false)out.loraEnabled=v.loraEnabled;
   if(v.mock===true||v.mock===false)out.mock=v.mock;
@@ -4831,6 +4897,9 @@ function generationProvenanceSummary(prov,take){
   var parts=["🎨 "+(p.model==="krea-2-turbo"?"Krea 2 Turbo":(p.model||"Unknown model")),
     (p.provider==="local"?"Local ":"")+(p.engine==="comfyui"?"ComfyUI":(p.engine||"unknown engine"))];
   if(p.mock)parts.push("🧪 Mock adapter");
+  if(p.aspectRatio)parts.push("▭ "+generationAspectLabel(p.aspectRatio)+
+    (p.requestedWidth&&p.requestedHeight?
+      " "+p.requestedWidth+"×"+p.requestedHeight:""));
   if(typeof p.durationMs==="number")parts.push("⏱ "+Math.max(0,Math.round(p.durationMs/1000))+"s");
   if(take)parts.push(generationTakeStateLabel(take));
   if(p.warnings&&p.warnings.length)parts.push("⚠ "+p.warnings.length+" warning(s)");
@@ -4941,6 +5010,7 @@ function generationSourceSnapshot(item){
     subject:item.subject||"",details:item.details||"",characterId:item.characterId||"",
     categoryId:item.categoryId||"",ensembleId:item.ensembleId||"",
     projectId:item.projectId||"",recipeId:item.recipeId||"",
+    aspectRatio:item.aspectRatio||"",
     cast:deepClone(item.cast||[])};}
 function generationSourceHash(item){
   return sha256Hex(new Blob([JSON.stringify(generationSourceSnapshot(item))],
@@ -4954,12 +5024,15 @@ function buildGenerationPackage(item,options){
   var enhance=item.mode==="ensemble"?true:
     item.mode==="prop"?cfg.promptEnhanceProp:cfg.promptEnhanceSingle;
   if(opts.promptEnhance===true||opts.promptEnhance===false)enhance=opts.promptEnhance;
+  var aspectRatio=normalizeGenerationAspectRatio(
+    opts.aspectRatio||item.aspectRatio,cfg.defaultAspectRatio);
+  var dims=generationAspectDimensions(aspectRatio,opts.megapixels||1);
   return {
     intent:{prompt:item.prompt,mode:item.mode,characterId:item.characterId||null,
       ensembleId:item.ensembleId||null,projectId:item.projectId||null,
       text:item.text||"",cast:deepClone(item.cast||[])},
-    render:{aspectRatio:opts.aspectRatio||"1:1 (Square)",
-      megapixels:opts.megapixels||1,width:1024,height:1024,
+    render:{aspectRatio:aspectRatio,
+      megapixels:dims.megapixels,width:dims.width,height:dims.height,
       seed:(typeof opts.seed==="number"?opts.seed:
         Math.floor(Math.random()*9007199254740991)),takeCount:1},
     engineOptions:{comfyui:{workflowId:GENERATION_REGISTRY_ENTRY.workflowId,
@@ -5294,6 +5367,11 @@ function generationBridgePanelHtml(){
     '<div class="field"><label for="generation-courier-token">Pairing token</label>'+
     '<input id="generation-courier-token" type="password" value="" placeholder="'+
     (cfg.token?"Saved token (masked)":"mock-local")+'"></div></div>'+
+    '<div class="grid2"><div class="field"><label for="generation-default-aspect-ratio">'+
+    '▭ Default aspect ratio</label><select id="generation-default-aspect-ratio">'+
+    generationAspectOptionsHtml(cfg.defaultAspectRatio,false)+'</select>'+
+    '<p class="muted small-text">Portrait ratios give seated/full-body prompts '+
+    'headroom; square can crop heads even when the prompt says full body.</p></div></div>'+
     '<div class="btn-row"><label><input type="checkbox" id="generation-enhance-single"'+
     (cfg.promptEnhanceSingle?" checked":"")+'> Prompt enhancement for single</label>'+
     '<label><input type="checkbox" id="generation-enhance-prop"'+
@@ -5311,11 +5389,20 @@ function generationBridgePanelHtml(){
 function generationForQueueItemHtml(item){
   var jobs=generationJobsForQueueItem(item.id);
   var takes=generationTakesForQueueItem(item.id);
+  var effectiveAspect=normalizeGenerationAspectRatio(
+    item.aspectRatio,generationConfig().defaultAspectRatio);
+  var effectiveDims=generationAspectDimensions(effectiveAspect,1);
   var h='<div class="generation-review"><div class="btn-row">'+
     '<span class="badge">🎨 '+esc(generationRegistryDisplayName())+'</span>'+
-    '<span class="badge">'+esc(generationAdapterLabel())+'</span>';
+    '<span class="badge">'+esc(generationAdapterLabel())+'</span>'+
+    '<span class="badge">▭ '+esc(generationAspectLabel(effectiveAspect))+" "+
+    effectiveDims.width+"×"+effectiveDims.height+'</span>';
   if(item.status==="planned"){
-    h+='<button type="button" class="secondary small" data-action="generation-generate" data-id="'+
+    h+='<label class="small-text">▭ Aspect <select data-generation-aspect="'+
+      esc(item.id)+'" aria-label="Aspect ratio for this queue item">'+
+      generationAspectOptionsHtml(item.aspectRatio||"",true,
+        generationConfig().defaultAspectRatio)+'</select></label>'+
+      '<button type="button" class="secondary small" data-action="generation-generate" data-id="'+
       esc(item.id)+'">🎨 Generate locally'+
       (generationAdapterIsMock()?' (mock)':'')+'</button>';}
   h+='</div>';
@@ -5336,7 +5423,8 @@ function generationForQueueItemHtml(item){
     if(state.generation.thumbUrls[take.id]){
       h+='<img alt="Staged generation take preview" src="'+
         esc(state.generation.thumbUrls[take.id])+
-        '" style="max-width:220px;max-height:220px;display:block;margin:8px 0">';}
+        '" style="width:auto;height:auto;max-width:min(320px,100%);max-height:420px;'+
+        'object-fit:contain;display:block;margin:8px 0">';}
     if(stale)h+='<p class="small-text">⚠ <strong>Stale source:</strong> queue item changed after submission. Review before accepting.</p>';
     h+='<details><summary>Inspect provenance</summary><pre class="small-text">'+
       esc(JSON.stringify(take.provenance||{},null,2))+'</pre></details>';
@@ -5463,6 +5551,12 @@ function queueHtml(){
         '<input id="queue-edit-interaction" value="'+esc(draft.interaction||"")+'"></div>'+
         '<div class="field"><label for="queue-edit-composition">Composition &amp; Style</label>'+
         '<input id="queue-edit-composition" value="'+esc(draft.composition||"")+'"></div></div>'+
+        '<div class="field"><label for="queue-edit-aspect-ratio">▭ Aspect ratio</label>'+
+        '<select id="queue-edit-aspect-ratio">'+
+        generationAspectOptionsHtml(draft.aspectRatio||"",true,
+          generationConfig().defaultAspectRatio)+'</select>'+
+        '<p class="muted small-text">Per-item override. Portrait (3:4 or 2:3) '+
+        'helps seated/full-body prompts keep heads in frame.</p></div>'+
         '<div class="field"><label for="queue-edit-notes">Notes</label>'+
         '<input id="queue-edit-notes" value="'+esc(draft.notes||"")+'"></div>'+
         '<div class="btn-row"><button type="button" data-action="queue-edit-save" data-id="'+esc(r.id)+'">✓ Save edit</button>'+
@@ -12983,7 +13077,7 @@ var actions={
       settingPresetId:draft.settingPresetId||"",
       interactionPresetId:draft.interactionPresetId||"",
       compositionPresetId:draft.compositionPresetId||"",
-      outfitKey:draft.outfitKey||""});},
+      outfitKey:draft.outfitKey||"",aspectRatio:draft.aspectRatio||""});},
   "queue-delete":function(el){
     var r=queueItemById(el.getAttribute("data-id"));
     confirmDialog("Delete queue item?",
@@ -13012,7 +13106,9 @@ var actions={
       .then(function(ok){if(ok)applyQueueMatch(item.id,asset.id);});},
   "generation-config-save":function(){
     var url=$("generation-courier-url"),tok=$("generation-courier-token");
+    var aspect=$("generation-default-aspect-ratio");
     var patch={courierUrl:url?url.value:"",
+      defaultAspectRatio:aspect?aspect.value:"",
       promptEnhanceSingle:!!($("generation-enhance-single")&&$("generation-enhance-single").checked),
       promptEnhanceProp:!!($("generation-enhance-prop")&&$("generation-enhance-prop").checked)};
     if(tok&&tok.value)patch.token=tok.value;
@@ -13976,6 +14072,9 @@ document.addEventListener("change",function(ev){
     return;}
   var qSel=ev.target.getAttribute?ev.target.getAttribute("data-queue-select"):null;
   if(qSel){state.queue.selected[qSel]=!!ev.target.checked;renderAll();return;}
+  var genAspectId=ev.target.getAttribute?
+    ev.target.getAttribute("data-generation-aspect"):null;
+  if(genAspectId){setQueueItemAspectRatio(genAspectId,ev.target.value);return;}
   if(ev.target.id==="queue-list-filter"){
     state.queue.buildListId=ev.target.value;renderAll();return;}
   var gsKey=ev.target.getAttribute?ev.target.getAttribute("data-grid-sort"):null;
@@ -14399,6 +14498,11 @@ window.AnansiGallery={state:state,renderAll:renderAll,newCatalogue:newCatalogue,
   findLatestValidBackup:findLatestValidBackup,recoverLatestBackup:recoverLatestBackup,
   integrityIssuesFor:integrityIssuesFor,characterFolderCollision:characterFolderCollision,
   categoryFolderCollision:categoryFolderCollision,safeHttpUrl:safeHttpUrl,
+  GENERATION_ASPECT_RATIOS:GENERATION_ASPECT_RATIOS,
+  normalizeGenerationAspectRatio:normalizeGenerationAspectRatio,
+  generationAspectDimensions:generationAspectDimensions,
+  generationAspectOptionsHtml:generationAspectOptionsHtml,
+  setQueueItemAspectRatio:setQueueItemAspectRatio,
   normalizeGenerationConfig:normalizeGenerationConfig,generationConfig:generationConfig,
   saveGenerationConfig:saveGenerationConfig,resolveGenerationSelection:resolveGenerationSelection,
   normalizeGenerationProvenance:normalizeGenerationProvenance,

@@ -141,12 +141,15 @@ async function setup(courierUrl) {
   await AG.loadGenerationLedger();
   return root;
 }
-function envelope(jobId, prompt) {
+function envelope(jobId, prompt, aspectRatio) {
   return { contractVersion: "0.1", jobId, capability: "image.generate",
     source: { product: "gallery", recordType: "build-queue-item", recordId: "q1" },
     selection: { registryEntryId: REGISTRY_ENTRY.id, selectionSource: "task-default" },
     package: { intent: { prompt: prompt || "A test prompt", mode: "single" },
-      render: { aspectRatio: "1:1 (Square)", megapixels: 1, seed: 42, takeCount: 1 },
+      render: { aspectRatio: aspectRatio || "1:1 (Square)", megapixels: 1,
+        width: aspectRatio === "3:4 (Portrait Standard)" ? 888 : 1024,
+        height: aspectRatio === "3:4 (Portrait Standard)" ? 1184 : 1024,
+        seed: 42, takeCount: 1 },
       engineOptions: { comfyui: { workflowId: "gallery-krea-v1", workflowVersion: "1",
         promptEnhance: false, loraEnabled: false, loraTrigger: "" } } },
     privacy: { classification: "local-only", containsSideB: true } };
@@ -294,6 +297,43 @@ function envelope(jobId, prompt) {
         "provenance survives catalogue save/normalization");
       AG.normalizeCatalogue(state.cat);
       assert.strictEqual(state.cat.assets[0].generationProvenance.seed, 999);
+    });
+    await test("aspect ratio default, per-item override, package, and mock provenance", async () => {
+      await setup(base);
+      AG.saveGenerationConfig({ defaultAspectRatio: "3:4 (Portrait Standard)" });
+      assert.strictEqual(AG.generationConfig().defaultAspectRatio,
+        "3:4 (Portrait Standard)");
+      let pkg = AG.buildGenerationPackage(AG.queueItemById("q1"));
+      assert.deepStrictEqual(
+        [pkg.render.aspectRatio, pkg.render.width, pkg.render.height],
+        ["3:4 (Portrait Standard)", 888, 1184]);
+      await AG.setQueueItemAspectRatio("q1", "16:9 (Widescreen)");
+      assert.strictEqual(AG.queueItemById("q1").aspectRatio, "16:9 (Widescreen)");
+      pkg = AG.buildGenerationPackage(AG.queueItemById("q1"));
+      assert.deepStrictEqual(
+        [pkg.render.aspectRatio, pkg.render.width, pkg.render.height],
+        ["16:9 (Widescreen)", 1368, 768]);
+      assert.strictEqual(AG.normalizePlannedGenerations([
+        { id: "bad", prompt: "x", aspectRatio: "4:5 (Nope)" }])[0].aspectRatio,
+        undefined);
+      assert(AG.generationBridgePanelHtml().includes("generation-default-aspect-ratio"));
+      assert(AG.queueHtml().includes('data-generation-aspect="q1"'));
+      state.queue.editId = "q1"; state.queue.editDraft = null;
+      assert(AG.queueHtml().includes("queue-edit-aspect-ratio"));
+      state.queue.editId = ""; state.queue.editDraft = null;
+      await AG.setQueueItemAspectRatio("q1", "3:4 (Portrait Standard)");
+      const take = await AG.generateQueueItemLocally("q1", { seed: 314 });
+      assert.strictEqual(take.width, 1, "mock fixture dimensions remain honest");
+      assert.strictEqual(take.provenance.aspectRatio, "3:4 (Portrait Standard)");
+      assert.strictEqual(take.provenance.requestedWidth, 888);
+      assert.strictEqual(take.provenance.requestedHeight, 1184);
+      assert(AG.queueHtml().includes("object-fit:contain"));
+      const invalid = envelope("job-bad-aspect", "x", "4:5 (Nope)");
+      invalid.package.render.width = 1024; invalid.package.render.height = 1024;
+      const rejected = await fetch(base + "/v1/jobs", { method: "POST", headers: auth,
+        body: JSON.stringify(invalid) });
+      assert.strictEqual(rejected.status, 400);
+      assert((await rejected.json()).error.message.includes("unsupported render.aspectRatio"));
     });
     console.log("\n" + passed + " tests passed");
   } finally {

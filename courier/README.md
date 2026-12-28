@@ -53,6 +53,21 @@ adapter and, for real ComfyUI, verifies the workflow template, required node
 types, and the exact Krea model stack. Missing models or offline ComfyUI are
 explicit failures; no model substitution is made.
 
+## Aspect ratio
+
+The bridge panel has a default aspect ratio, and each planned queue item can
+override it in its generation row or Queue Edit. Choices are the exact
+ComfyUI `ResolutionSelector` values at 1.0 megapixel: 1:1 Square
+(1024×1024), 3:4 Portrait (888×1184), 2:3 Portrait (840×1256), 9:16 Portrait
+(768×1368), 4:3 Landscape (1184×888), 3:2 Landscape (1256×840), 16:9
+Landscape (1368×768), and 21:9 Ultrawide (1568×672).
+
+For seated or full-body character prompts, start with **3:4 Portrait** (or
+2:3 for more headroom). Square framing can crop heads even when the prompt
+says “full body,” because the model tries to fit feet, furniture, and torso
+into 1:1. Aspect and requested dimensions are recorded in provenance; mock
+takes remain a 1×1 fixture and say so through their actual take dimensions.
+
 ## Ownership
 
 The courier is not an owner. It keeps only transient in-memory job receipts

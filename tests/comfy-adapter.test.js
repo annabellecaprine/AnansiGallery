@@ -34,13 +34,18 @@ function objectInfo(missingModel) {
   info.VAELoader.input.required.vae_name = [[workflow.MODEL_STACK.vae]];
   return info;
 }
-function envelope(jobId, prompt, promptEnhance) {
+function envelope(jobId, prompt, promptEnhance, aspectRatio) {
   return { contractVersion: "0.1", jobId, capability: "image.generate",
     source: { product: "gallery", recordType: "build-queue-item", recordId: "q1" },
     selection: { registryEntryId: registryEntryFor("comfy").id,
       selectionSource: "task-default" },
     package: { intent: { prompt: prompt || "A test prompt", mode: "ensemble" },
-      render: { aspectRatio: "1:1 (Square)", megapixels: 1, seed: 42, takeCount: 1 },
+      render: { aspectRatio: aspectRatio || "1:1 (Square)", megapixels: 1,
+        width: aspectRatio === "3:4 (Portrait Standard)" ? 888 :
+          aspectRatio === "16:9 (Widescreen)" ? 1368 : 1024,
+        height: aspectRatio === "3:4 (Portrait Standard)" ? 1184 :
+          aspectRatio === "16:9 (Widescreen)" ? 768 : 1024,
+        seed: 42, takeCount: 1 },
       engineOptions: { comfyui: { workflowId: "gallery-krea-v1", workflowVersion: "1",
         promptEnhance: promptEnhance !== false, loraEnabled: false, loraTrigger: "" } } },
     privacy: { classification: "local-only", containsSideB: true } };
@@ -246,6 +251,32 @@ async function courierFor(comfyUrl, extra) {
       const status = await fetch(courier.base + "/v1/jobs/job-timeout",
         { headers: courier.auth });
       assert.strictEqual((await status.json()).state, "timed-out");
+    } finally { await close(courier.server); await close(fake.server); }
+  });
+
+  await test("real adapter instantiates portrait and landscape ResolutionSelector values", async () => {
+    const fake = fakeComfy();
+    const comfyUrl = await listen(fake.server);
+    const courier = await courierFor(comfyUrl);
+    try {
+      for (const [jobId, aspect, width, height] of [
+        ["job-portrait", "3:4 (Portrait Standard)", 888, 1184],
+        ["job-landscape", "16:9 (Widescreen)", 1368, 768]]) {
+        const submit = await fetch(courier.base + "/v1/jobs", { method: "POST",
+          headers: courier.auth,
+          body: JSON.stringify(envelope(jobId, "Aspect test", false, aspect)) });
+        const body = await submit.json();
+        assert.strictEqual(submit.status, 202, aspect);
+        assert.strictEqual(body.provenance.aspectRatio, aspect);
+        assert.strictEqual(body.provenance.requestedWidth, width);
+        assert.strictEqual(body.provenance.requestedHeight, height);
+      }
+      assert.strictEqual(fake.state.prompts[0].prompt["49"].inputs.aspect_ratio,
+        "3:4 (Portrait Standard)");
+      assert.strictEqual(fake.state.prompts[0].prompt["49"].inputs.megapixels, 1);
+      assert.strictEqual(fake.state.prompts[1].prompt["49"].inputs.aspect_ratio,
+        "16:9 (Widescreen)");
+      assert.strictEqual(fake.state.prompts[1].prompt["49"].inputs.megapixels, 1);
     } finally { await close(courier.server); await close(fake.server); }
   });
 

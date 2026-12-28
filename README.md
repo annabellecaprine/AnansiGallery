@@ -231,4 +231,7 @@ with a minimal/test library first. Pairing token is `mock-local` unless
 
 In Gallery, open **Build queue**, save the courier URL/token in **Local
 generation bridge**, check health (it names mock vs real adapter), then use
-**Generate locally** on a planned item. See `courier/README.md`.
+**Generate locally** on a planned item. The bridge panel sets a default
+aspect ratio; each queue item can override it in the generation row or Queue
+Edit. Use 3:4 or 2:3 portrait for seated/full-body prompts — square can crop
+heads despite full-body wording. See `courier/README.md`.

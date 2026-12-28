@@ -165,6 +165,20 @@ function createComfyAdapter(options) {
           workflow: { id: workflow.WORKFLOW_ID, version: workflow.WORKFLOW_VERSION,
             valid: true, errors: [] } };
       }
+      const aspectOptions = optionList(info, "ResolutionSelector", "aspect_ratio");
+      if (aspectOptions) {
+        const missingAspects = Object.keys(workflow.ASPECT_RATIOS)
+          .filter(value => !aspectOptions.includes(value));
+        if (missingAspects.length) {
+          return { ok: false, state: "incompatible", checkedAt, comfyUrl: baseUrl,
+            error: { code: "incompatible-version",
+              message: "ComfyUI ResolutionSelector is missing aspect ratio option(s): " +
+                missingAspects.join(", ") + ".",
+              retryable: false, engineStateKnown: true },
+            workflow: { id: workflow.WORKFLOW_ID, version: workflow.WORKFLOW_VERSION,
+              valid: true, errors: [] } };
+        }
+      }
       const checks = [
         ["UNet", optionList(info, "UNETLoader", "unet_name"), workflow.MODEL_STACK.unet],
         ["CLIP", optionList(info, "CLIPLoader", "clip_name"), workflow.MODEL_STACK.clip],
@@ -359,6 +373,10 @@ function createComfyAdapter(options) {
             contentHash: crypto.createHash("sha256").update(bytes).digest("hex"),
             warnings: []
           };
+          if (dims) {
+            record.provenance.width = dims.width;
+            record.provenance.height = dims.height;
+          }
           record.state = "succeeded";
           record.finishedAt = nowIso();
           record.durationMs = Date.now() - record.startedMs;
