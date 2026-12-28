@@ -197,4 +197,38 @@ node tests/prompt-builder-slice3.test.js # manual builder, assembly, presets, pl
 node tests/prompt-builder-slice4.test.js # ensemble/prop modes, presets depth, planned per mode
 node tests/prompt-builder-slice5.test.js # queue management, named build lists, match auto-fill
 node tests/prompt-builder-slice6.test.js # LLM polish: Side A, proposal accept/reject, mock fetch
+node tests/generation-bridge.test.js # Gallery -> Krea mock courier, ledger, staging, accept/reject
+node tests/comfy-adapter.test.js     # real ComfyUI adapter against fake ComfyUI server
 ```
+
+## Local generation bridge
+
+The Build queue can submit one planned item through a disposable localhost
+Node courier. Adapter selection is explicit: **mock by default**, real
+ComfyUI only with `--adapter comfy` (or `ANANSI_COURIER_ADAPTER=comfy`).
+Gallery owns `.anansigallery/generation-ledger.json`, `_Generation/Staging`,
+`_Generation/Trash`, provenance, and canonical assets. The courier keeps only
+transient in-memory receipts and never writes into the catalogue root.
+Manual copy/import remains available when the courier or ComfyUI is off.
+
+Mock test, from the repository root:
+
+```powershell
+node courier/server.js --serve-gallery
+```
+
+Real ComfyUI test — start ComfyUI first, then from the repository root:
+
+```powershell
+node courier/server.js --serve-gallery --adapter comfy
+```
+
+Open `http://127.0.0.1:8765/` — the courier serves Gallery and the bridge API
+from the same localhost origin, so no Python/static server is needed. Test
+with a minimal/test library first. Pairing token is `mock-local` unless
+`ANANSI_COURIER_TOKEN` overrides it. ComfyUI defaults to
+`http://127.0.0.1:8188`; override with `ANANSI_COMFY_URL`.
+
+In Gallery, open **Build queue**, save the courier URL/token in **Local
+generation bridge**, check health (it names mock vs real adapter), then use
+**Generate locally** on a planned item. See `courier/README.md`.
