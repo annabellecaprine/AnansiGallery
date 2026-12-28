@@ -745,6 +745,7 @@ var state={
   coverage:{universe:"all",priority:"all",issuesOnly:false,sort:"missing"},
   importPanel:{recipeId:"",prompt:"",hostedUrl:"",rename:true,buildListId:""},
   queue:{selected:{},filter:"all",buildListId:"all",feedback:"",editId:"",matchListId:""},
+  generation:{ledger:null,loadedRevision:null,feedback:"",health:"",busy:{},thumbUrls:{},config:null,adapter:null,registryEntry:null},
   assetId:null, relinkAssetId:null, assetDraft:null,
   outfitFilter:"all", /* prompt-profile outfit list view filter: all|none|<categoryId> */
   /* Card density: collapsed by default; these maps hold only the
@@ -1708,7 +1709,9 @@ function normalizeCatalogue(c){
     if(tpl)r.promptTemplate=tpl;else delete r.promptTemplate;});
   c.assets.forEach(function(a){
     var parts=normalizePromptParts(a.promptParts);
-    if(parts)a.promptParts=parts;else delete a.promptParts;});
+    if(parts)a.promptParts=parts;else delete a.promptParts;
+    var prov=normalizeGenerationProvenance(a.generationProvenance);
+    if(prov)a.generationProvenance=prov;else delete a.generationProvenance;});
   c.lastUndo=normalizeLastUndoShape(c.lastUndo);
   return c;}
 /* Restore the persisted one-level undo into the dock state after load. */
@@ -2202,7 +2205,8 @@ function loadCatalogueFromRoot(){
       buildSearchIndex();hydrateLastUndo();
       return getDir(state.root,[META_DIR,"thumbs"],true).then(function(){
         return getDir(state.root,[META_DIR,"trash"],true);}).then(function(){
-        return getDir(state.root,[META_DIR,"backups"],true);});
+        return getDir(state.root,[META_DIR,"backups"],true);}).then(function(){
+        return loadGenerationLedger();});
     });
   }).catch(function(err){
     notePossiblePermissionError(err);
@@ -4600,7 +4604,7 @@ function queueMatchSummary(item,asset){
     (asset.prompt&&asset.prompt.trim()
       ?"will be replaced — review first.":"is empty.");}
 /* Review-and-confirm match: caller confirms via dialog first. */
-function applyQueueMatch(itemId,assetId){
+function applyQueueMatch(itemId,assetId,generationProvenance){
   var item=queueItemById(itemId),asset=assetById(assetId);
   if(!item||!asset)return Promise.resolve(null);
   return mutate(function(){
@@ -4615,6 +4619,8 @@ function applyQueueMatch(itemId,assetId){
       assembledFrom:{characterId:item.characterId,
         categoryId:item.categoryId,recipeId:item.recipeId}});
     if(parts)a.promptParts=parts;
+    var prov=normalizeGenerationProvenance(generationProvenance);
+    if(prov)a.generationProvenance=prov;
     var castIds=item.mode==="ensemble"
       ?(item.cast||[]).map(function(m){return m.characterId;})
       :item.characterId?[item.characterId]:[];
@@ -4629,6 +4635,611 @@ function applyQueueMatch(itemId,assetId){
     state.queue.feedback="✓ Matched — prompt and fields auto-filled, "+
       "item marked ✓ Done.";
     renderAll();return asset;});}
+/* ===== Local generation bridge: mock + real ComfyUI adapters =====
+   Transport is a courier, not an owner. Gallery owns the separate
+   generation ledger, staged takes, trash, provenance, and canonical
+   assets. Courier/adapter never writes into the catalogue root.
+   Manual Prompt Builder/export/import paths remain available when the
+   courier is disabled or offline. */
+var GENERATION_LEDGER_FILE="generation-ledger.json";
+var GENERATION_LEDGER_BACKUP="generation-ledger.bak1.json";
+var GENERATION_CONFIG_KEY="anansigallery.generationBridge.v1";
+var GENERATION_CONTRACT_VERSION="0.1";
+var GENERATION_REGISTRY_ENTRY={
+  id:"krea2-turbo-local-comfyui-gallery-krea-v1",
+  displayName:"Krea 2 Turbo — Local ComfyUI",
+  provider:"local",engine:"comfyui",model:"krea-2-turbo",
+  modelVersion:"krea2_turbo_fp8_scaled.safetensors",
+  workflowId:"gallery-krea-v1",workflowVersion:"1",
+  capabilities:["image.generate"],privacy:"local-only"};
+function generationAdapter(){return state.generation.adapter||null;}
+function generationAdapterIsMock(){
+  var a=generationAdapter();return !!(a&&(a.mock===true||a.adapterId==="mock-comfyui"));}
+function generationAdapterLabel(){
+  var a=generationAdapter();
+  if(!a)return "adapter unknown — check courier health";
+  return generationAdapterIsMock()?"🧪 Mock adapter":"🎨 Real ComfyUI adapter";}
+function generationRegistryDisplayName(){
+  var r=state.generation.registryEntry;
+  return (r&&r.displayName)||GENERATION_REGISTRY_ENTRY.displayName;}
+function normalizeGenerationConfig(v){
+  var c=(v&&typeof v==="object"&&!Array.isArray(v))?v:{};
+  var url=typeof c.courierUrl==="string"&&c.courierUrl.trim()
+    ?c.courierUrl.trim().replace(/\/+$/,""):"http://127.0.0.1:8765";
+  return {courierUrl:url,
+    token:typeof c.token==="string"&&c.token?c.token:"mock-local",
+    promptEnhanceSingle:c.promptEnhanceSingle===true,
+    promptEnhanceProp:c.promptEnhanceProp===true};}
+function generationConfig(){
+  if(!state.generation.config){
+    var raw=null,parsed=null;
+    try{raw=localStorage.getItem(GENERATION_CONFIG_KEY);}catch(e){}
+    try{parsed=raw?JSON.parse(raw):null;}catch(e){parsed=null;}
+    state.generation.config=normalizeGenerationConfig(parsed);}
+  return state.generation.config;}
+function saveGenerationConfig(patch){
+  var c=normalizeGenerationConfig(Object.assign({},generationConfig(),patch||{}));
+  state.generation.config=c;
+  var stored=true;
+  try{localStorage.setItem(GENERATION_CONFIG_KEY,JSON.stringify(c));}
+  catch(e){stored=false;}
+  return {config:c,stored:stored};}
+function resolveGenerationSelection(input){
+  var v=input||{};
+  var levels=[["job",v.jobSelection],["project-pin",v.projectPin],
+    ["task-default",v.taskDefault],["suite-default",v.suiteDefault]];
+  for(var i=0;i<levels.length;i++){
+    if(levels[i][1])return {registryEntryId:levels[i][1],selectionSource:levels[i][0]};}
+  return null;}
+function normalizeGenerationProvenance(v){
+  if(!v||typeof v!=="object"||Array.isArray(v))return null;
+  var out={};
+  ["registryEntryId","provider","engine","model","modelVersion","workflowId",
+   "workflowVersion","adapterId","adapterVersion","contractVersion",
+   "sourceQueueItemId","sourceHash","jobId","takeId","acceptedAt"]
+   .forEach(function(k){if(typeof v[k]==="string"&&v[k])out[k]=v[k];});
+  if(typeof v.seed==="number"&&isFinite(v.seed))out.seed=v.seed;
+  if(typeof v.durationMs==="number"&&isFinite(v.durationMs))out.durationMs=v.durationMs;
+  if(v.promptEnhance===true||v.promptEnhance===false)out.promptEnhance=v.promptEnhance;
+  if(v.loraEnabled===true||v.loraEnabled===false)out.loraEnabled=v.loraEnabled;
+  if(v.mock===true||v.mock===false)out.mock=v.mock;
+  ["intentPrompt","enhancedPrompt","executedPrompt","comfyPromptId"].forEach(function(k){
+    if(typeof v[k]==="string"&&v[k])out[k]=v[k];});
+  if(v.modelStack&&typeof v.modelStack==="object"&&!Array.isArray(v.modelStack)){
+    out.modelStack={};
+    ["unet","clip","vae"].forEach(function(k){
+      if(typeof v.modelStack[k]==="string")out.modelStack[k]=v.modelStack[k];});}
+  if(Array.isArray(v.warnings))out.warnings=v.warnings.filter(function(x){
+    return typeof x==="string";});
+  return Object.keys(out).length?out:null;}
+function generationProvenanceSummary(prov,take){
+  var p=normalizeGenerationProvenance(prov)||{};
+  var parts=["🎨 "+(p.model==="krea-2-turbo"?"Krea 2 Turbo":(p.model||"Unknown model")),
+    (p.provider==="local"?"Local ":"")+(p.engine==="comfyui"?"ComfyUI":(p.engine||"unknown engine"))];
+  if(p.mock)parts.push("🧪 Mock adapter");
+  if(typeof p.durationMs==="number")parts.push("⏱ "+Math.max(0,Math.round(p.durationMs/1000))+"s");
+  if(take)parts.push(generationTakeStateLabel(take));
+  if(p.warnings&&p.warnings.length)parts.push("⚠ "+p.warnings.length+" warning(s)");
+  return parts.join(" · ");}
+function generationJobStateLabel(job){
+  var labels={draft:"○ Draft",queued:"● Queued",submitting:"● Submitting",
+    running:"● Running",succeeded:"✓ Succeeded",failed:"✕ Failed",
+    cancelled:"⏭ Cancelled","timed-out":"⚠ Timed out"};
+  return labels[job&&job.state]||("○ "+((job&&job.state)||"Unknown"));}
+function generationTakeStateLabel(take){
+  var labels={"pending-review":"● Pending review",accepted:"✓ Accepted",
+    rejected:"🗑 Rejected (trash)",superseded:"⏭ Superseded",stale:"⚠ Stale source"};
+  return labels[take&&take.state]||("○ "+((take&&take.state)||"Unknown"));}
+function normalizeGenerationLedger(v){
+  var src=(v&&typeof v==="object"&&!Array.isArray(v))?v:{};
+  function cleanList(list,required){
+    if(!Array.isArray(list))return [];
+    var seen={},out=[];
+    list.forEach(function(r){
+      if(!r||typeof r!=="object"||Array.isArray(r))return;
+      if(typeof r.id!=="string"||!r.id||seen[r.id])return;
+      for(var i=0;i<required.length;i++){
+        if(typeof r[required[i]]!=="string"||!r[required[i]])return;}
+      seen[r.id]=true;out.push(deepClone(r));});
+    return out;}
+  return {schemaVersion:1,
+    revision:(typeof src.revision==="number"&&isFinite(src.revision))?src.revision:0,
+    generationJobs:cleanList(src.generationJobs,["queueItemId","state"]),
+    generationTakes:cleanList(src.generationTakes,["jobId","queueItemId","state"])};}
+function emptyGenerationLedger(){return normalizeGenerationLedger(null);}
+var generationLedgerQueue=makeSerialQueue();
+function loadGenerationLedger(){
+  if(!state.root){state.generation.ledger=emptyGenerationLedger();
+    state.generation.loadedRevision=null;return Promise.resolve(state.generation.ledger);}
+  return existsAt(state.root,[META_DIR,GENERATION_LEDGER_FILE]).then(function(exists){
+    if(!exists){
+      state.generation.ledger=emptyGenerationLedger();
+      state.generation.loadedRevision=null;state.generation.corrupt=null;
+      return getDir(state.root,["_Generation","Staging"],true).then(function(){
+        return getDir(state.root,["_Generation","Trash"],true);}).then(function(){
+        return state.generation.ledger;});}
+    return readFileAt(state.root,[META_DIR,GENERATION_LEDGER_FILE])
+      .then(function(f){return f.text();}).then(function(text){
+        var parsed;
+        try{parsed=JSON.parse(text);}catch(e){
+          state.generation.ledger=null;state.generation.loadedRevision=null;
+          state.generation.corrupt="generation-ledger.json is not valid JSON — refusing to overwrite it.";
+          state.generation.feedback="✕ "+state.generation.corrupt;
+          renderAll();return null;}
+        state.generation.ledger=normalizeGenerationLedger(parsed);
+        state.generation.loadedRevision=state.generation.ledger.revision;
+        state.generation.corrupt=null;
+        return getDir(state.root,["_Generation","Staging"],true).then(function(){
+          return getDir(state.root,["_Generation","Trash"],true);}).then(function(){
+          return refreshGenerationThumbs();}).then(function(){
+          return state.generation.ledger;});});});}
+function saveGenerationLedger(){
+  return generationLedgerQueue.enqueue(function(){
+    if(!state.root)return Promise.reject(new Error("No library folder connected."));
+    if(state.generation.corrupt)return Promise.reject(new Error(state.generation.corrupt));
+    if(!state.generation.ledger)state.generation.ledger=emptyGenerationLedger();
+    return existsAt(state.root,[META_DIR,GENERATION_LEDGER_FILE]).then(function(exists){
+      if(!exists)return null;
+      return readFileAt(state.root,[META_DIR,GENERATION_LEDGER_FILE])
+        .then(function(f){return f.text();});}).then(function(text){
+      var backup=Promise.resolve();
+      if(text!=null){
+        var onDisk;
+        try{onDisk=JSON.parse(text);}catch(e){
+          throw new Error("On-disk generation-ledger.json is not valid JSON — refusing to overwrite it.");}
+        if(state.generation.loadedRevision!=null&&
+           onDisk.revision!==state.generation.loadedRevision){
+          throw new Error("Stale generation ledger: on-disk revision is "+onDisk.revision+
+            ", this tab loaded revision "+state.generation.loadedRevision+". Reload before saving.");}
+        backup=writeFileAt(state.root,[META_DIR,GENERATION_LEDGER_BACKUP],text);}
+      return backup.then(function(){
+        state.generation.ledger.revision=
+          Math.max(state.generation.ledger.revision,state.generation.loadedRevision||0)+1;
+        return writeFileAt(state.root,[META_DIR,GENERATION_LEDGER_FILE],
+          JSON.stringify(state.generation.ledger,null,2)+"\n");});})
+    .then(function(){
+      state.generation.loadedRevision=state.generation.ledger.revision;
+      return state.generation.ledger;});});}
+function mutateGenerationLedger(fn){
+  if(!state.generation.ledger)state.generation.ledger=emptyGenerationLedger();
+  var before=deepClone(state.generation.ledger);
+  try{fn(state.generation.ledger);}catch(err){
+    state.generation.ledger=before;throw err;}
+  return saveGenerationLedger().catch(function(err){
+    state.generation.ledger=before;throw err;});}
+function generationJobsForQueueItem(queueItemId){
+  var ledger=state.generation.ledger||emptyGenerationLedger();
+  return ledger.generationJobs.filter(function(j){return j.queueItemId===queueItemId;})
+    .sort(function(a,b){return String(b.createdAt).localeCompare(String(a.createdAt));});}
+function generationTakesForQueueItem(queueItemId){
+  var ledger=state.generation.ledger||emptyGenerationLedger();
+  return ledger.generationTakes.filter(function(t){return t.queueItemId===queueItemId;})
+    .sort(function(a,b){return String(b.createdAt).localeCompare(String(a.createdAt));});}
+function generationJobById(id){
+  var ledger=state.generation.ledger||emptyGenerationLedger();
+  return ledger.generationJobs.filter(function(j){return j.id===id;})[0]||null;}
+function generationTakeById(id){
+  var ledger=state.generation.ledger||emptyGenerationLedger();
+  return ledger.generationTakes.filter(function(t){return t.id===id;})[0]||null;}
+function generationSourceSnapshot(item){
+  return {id:item.id,mode:item.mode,prompt:item.prompt,pose:item.pose||"",
+    setting:item.setting||"",interaction:item.interaction||"",text:item.text||"",
+    subject:item.subject||"",details:item.details||"",characterId:item.characterId||"",
+    categoryId:item.categoryId||"",ensembleId:item.ensembleId||"",
+    projectId:item.projectId||"",recipeId:item.recipeId||"",
+    cast:deepClone(item.cast||[])};}
+function generationSourceHash(item){
+  return sha256Hex(new Blob([JSON.stringify(generationSourceSnapshot(item))],
+    {type:"application/json"}));}
+function generationTakeIsStale(take){
+  var item=queueItemById(take.queueItemId),job=generationJobById(take.jobId);
+  if(!item||!job||!job.sourceSnapshot)return true;
+  return JSON.stringify(generationSourceSnapshot(item))!==JSON.stringify(job.sourceSnapshot);}
+function buildGenerationPackage(item,options){
+  var opts=options||{},cfg=generationConfig();
+  var enhance=item.mode==="ensemble"?true:
+    item.mode==="prop"?cfg.promptEnhanceProp:cfg.promptEnhanceSingle;
+  if(opts.promptEnhance===true||opts.promptEnhance===false)enhance=opts.promptEnhance;
+  return {
+    intent:{prompt:item.prompt,mode:item.mode,characterId:item.characterId||null,
+      ensembleId:item.ensembleId||null,projectId:item.projectId||null,
+      text:item.text||"",cast:deepClone(item.cast||[])},
+    render:{aspectRatio:opts.aspectRatio||"1:1 (Square)",
+      megapixels:opts.megapixels||1,width:1024,height:1024,
+      seed:(typeof opts.seed==="number"?opts.seed:
+        Math.floor(Math.random()*9007199254740991)),takeCount:1},
+    engineOptions:{comfyui:{workflowId:GENERATION_REGISTRY_ENTRY.workflowId,
+      workflowVersion:GENERATION_REGISTRY_ENTRY.workflowVersion,
+      promptEnhance:enhance,loraEnabled:false,loraName:null,
+      loraStrength:0,loraTrigger:""}} };}
+function generationFetch(url,options){
+  var fn=state.generation.fetchImpl||
+    (typeof fetch==="function"?fetch:null);
+  if(!fn)return Promise.reject(new Error("Fetch is unavailable in this browser."));
+  return fn(url,options);}
+function courierRequest(path,options){
+  var cfg=generationConfig(),opts=options||{};
+  var headers=Object.assign({"X-Anansi-Contract":GENERATION_CONTRACT_VERSION},
+    opts.headers||{});
+  if(cfg.token)headers.Authorization="Bearer "+cfg.token;
+  if(opts.body&&typeof opts.body!=="string"){
+    headers["Content-Type"]="application/json";opts.body=JSON.stringify(opts.body);}
+  opts.headers=headers;
+  return generationFetch(cfg.courierUrl+path,opts).then(function(res){
+    if(opts.responseType==="blob"){
+      if(!res.ok)throw new Error("Courier returned HTTP "+res.status+".");
+      return res.blob();}
+    return res.text().then(function(text){
+      var body=null;
+      try{body=text?JSON.parse(text):null;}catch(e){}
+      if(!res.ok){
+        var msg=body&&body.error?body.error.code+": "+body.error.message:
+          "Courier returned HTTP "+res.status+".";
+        var err=new Error(msg);err.code=body&&body.error?body.error.code:"unknown";
+        err.status=res.status;err.body=body;throw err;}
+      return body;});});}
+function checkGenerationCourierHealth(){
+  return courierRequest("/v1/health").then(function(body){
+    state.generation.adapter=body.adapter||null;
+    state.generation.registryEntry=body.registryEntry||null;
+    state.generation.health="✓ Courier ready · "+body.registryEntry.displayName+
+      " · "+generationAdapterLabel()+
+      " · workflow "+body.workflow.id+" v"+body.workflow.version;
+    state.generation.feedback=state.generation.health;renderAll();return body;
+  }).catch(function(err){
+    if(err.body&&err.body.adapter){
+      state.generation.adapter=err.body.adapter;
+      state.generation.registryEntry=err.body.registryEntry||null;}
+    state.generation.health="✕ Courier/engine not ready — manual copy/import still works. "+
+      errText(err);
+    state.generation.feedback=state.generation.health;renderAll();return null;});}
+function createGenerationJob(queueItemId,options){
+  var item=queueItemById(queueItemId);
+  if(!item)return Promise.reject(new Error("Queue item no longer exists."));
+  if(item.status!=="planned")return Promise.reject(new Error("Only planned queue items can generate."));
+  var selection=resolveGenerationSelection({
+    jobSelection:(options&&options.registryEntryId)||null,
+    projectPin:null,taskDefault:GENERATION_REGISTRY_ENTRY.id,suiteDefault:null});
+  if(!selection||selection.registryEntryId!==GENERATION_REGISTRY_ENTRY.id){
+    return Promise.reject(new Error("Unknown exact registry entry; no substitution was made."));}
+  return generationSourceHash(item).then(function(hash){
+    var job={id:uid(),queueItemId:item.id,sourceHash:hash,
+      sourceSnapshot:generationSourceSnapshot(item),
+      capability:"image.generate",registryEntryId:selection.registryEntryId,
+      selectionSource:selection.selectionSource,
+      package:buildGenerationPackage(item,options||{}),
+      state:"queued",attempts:[],warnings:[],error:null,
+      createdAt:nowIso(),submittedAt:null,finishedAt:null};
+    return mutateGenerationLedger(function(ledger){
+      ledger.generationJobs.push(job);}).then(function(){return job;});});}
+function updateGenerationJob(jobId,patch){
+  return mutateGenerationLedger(function(ledger){
+    var job=ledger.generationJobs.filter(function(j){return j.id===jobId;})[0];
+    if(!job)throw new Error("Generation job no longer exists.");
+    Object.assign(job,patch||{});}).then(function(){
+    return generationJobById(jobId);});}
+function generationEnvelope(job){
+  return {contractVersion:GENERATION_CONTRACT_VERSION,jobId:job.id,
+    capability:job.capability,
+    source:{product:"gallery",recordType:"build-queue-item",
+      recordId:job.queueItemId,recordHash:"sha256:"+job.sourceHash},
+    selection:{registryEntryId:job.registryEntryId,
+      selectionSource:job.selectionSource},
+    package:job.package,
+    privacy:{classification:"local-only",containsSideB:true},
+    requestedAt:job.createdAt};}
+function stageGenerationTake(job,result){
+  var take=result&&result.takes&&result.takes[0];
+  if(!take)return Promise.reject(new Error("Courier succeeded without a take."));
+  return courierRequest("/v1/jobs/"+encodeURIComponent(job.id)+
+    "/takes/"+encodeURIComponent(take.takeId)+"/content",
+    {responseType:"blob"}).then(function(blob){
+    var ext=take.mimeType==="image/jpeg"?"jpg":"png";
+    var takeId=uid();
+    var relParts=["_Generation","Staging",job.id,takeId+"."+ext];
+    return sha256Hex(blob).then(function(hash){
+      if(take.contentHash&&take.contentHash!==hash){
+        throw new Error("Staged take hash mismatch — refusing to record it.");}
+      return writeFileAt(state.root,relParts,blob).then(function(){
+        return verifyWrittenFile(relParts,blob.size,hash);}).then(function(){
+        var prov=normalizeGenerationProvenance(Object.assign({},result.provenance||{},{
+          sourceQueueItemId:job.queueItemId,sourceHash:job.sourceHash,
+          jobId:job.id,takeId:takeId,durationMs:result.durationMs,
+          warnings:(result.warnings||[]).concat(take.warnings||[])}));
+        var record={id:takeId,jobId:job.id,queueItemId:job.queueItemId,
+          state:"pending-review",stagedRelativePath:relParts.join("/"),
+          trashRelativePath:"",trashExpiresAt:null,acceptedAssetId:null,
+          contentHash:hash,width:take.width||null,height:take.height||null,
+          fileSize:blob.size,mimeType:take.mimeType||blob.type||"image/png",
+          provenance:prov,createdAt:nowIso(),decidedAt:null,purgedAt:null};
+        return mutateGenerationLedger(function(ledger){
+          ledger.generationTakes.push(record);
+          var j=ledger.generationJobs.filter(function(x){return x.id===job.id;})[0];
+          if(j){j.state="succeeded";j.finishedAt=result.finishedAt||nowIso();
+            j.warnings=result.warnings||[];j.error=null;}}).then(function(){
+          return refreshGenerationThumbs().then(function(){return record;});},
+          function(err){
+            return deleteAt(state.root,relParts).catch(function(){}).then(function(){
+              throw err;});});});});});}
+function pollGenerationJob(job,attempt){
+  var n=attempt||0;
+  return courierRequest("/v1/jobs/"+encodeURIComponent(job.id)).then(function(result){
+    if(result.state==="running"||result.state==="queued"||result.state==="submitting"){
+      if(n>=900){
+        return updateGenerationJob(job.id,{state:"timed-out",finishedAt:nowIso(),
+          error:{code:"timeout",message:"Courier job timed out; engine state unknown.",
+            retryable:true,engineStateKnown:false}}).then(function(){
+          throw new Error("Generation job timed out; engine state unknown.");});}
+      return new Promise(function(resolve){setTimeout(resolve,1000);})
+        .then(function(){return pollGenerationJob(job,n+1);});}
+    if(result.state==="succeeded")return stageGenerationTake(job,result);
+    var stateName=result.state==="cancelled"?"cancelled":"failed";
+    return updateGenerationJob(job.id,{state:stateName,
+      finishedAt:result.finishedAt||nowIso(),error:result.error||{
+        code:"engine-error",message:"Generation failed.",retryable:true,
+        engineStateKnown:true}}).then(function(){
+      throw new Error((result.error&&result.error.message)||"Generation failed.");});});}
+function submitGenerationJob(jobId){
+  var job=generationJobById(jobId);
+  if(!job)return Promise.reject(new Error("Generation job no longer exists."));
+  if(state.generation.busy[jobId])return state.generation.busy[jobId];
+  if(job.state==="succeeded"){
+    var existing=generationTakesForQueueItem(job.queueItemId)
+      .filter(function(t){return t.jobId===jobId;})[0];
+    return Promise.resolve(existing||null);}
+  var run=updateGenerationJob(jobId,{state:"submitting",submittedAt:nowIso(),
+    attempts:(job.attempts||[]).concat([{id:"attempt-"+jobId,startedAt:nowIso()}])})
+  .then(function(updated){
+    return courierRequest("/v1/jobs",{method:"POST",body:generationEnvelope(updated)});})
+  .then(function(result){
+    if(result.state==="succeeded")return stageGenerationTake(job,result);
+    return updateGenerationJob(jobId,{state:"running"}).then(function(){
+      return pollGenerationJob(job,0);});})
+  .catch(function(err){
+    var offline=!err.code&&!/HTTP/.test(err.message||"");
+    var failure={code:err.code||(offline?"endpoint-unreachable":"unknown"),
+      message:errText(err),retryable:true,engineStateKnown:!offline};
+    return updateGenerationJob(jobId,{state:"failed",finishedAt:nowIso(),
+      error:failure}).then(function(){
+      state.generation.feedback="✕ Generation failed ("+failure.code+") — "+
+        "manual copy/import still works. "+failure.message;
+      renderAll();throw err;});});
+  state.generation.busy[jobId]=run;
+  return run.then(function(v){delete state.generation.busy[jobId];return v;},
+    function(err){delete state.generation.busy[jobId];throw err;});}
+function generateQueueItemLocally(queueItemId,options){
+  var ensure=state.generation.ledger?Promise.resolve(state.generation.ledger):
+    loadGenerationLedger();
+  return ensure.then(function(){
+    return createGenerationJob(queueItemId,options||{});}).then(function(job){
+    state.generation.feedback="● Generation queued · "+generationRegistryDisplayName()+" · "+generationAdapterLabel();
+    renderAll();
+    return submitGenerationJob(job.id);}).then(function(take){
+    state.generation.feedback=take&&take.provenance&&take.provenance.mock
+      ?"✓ Mock take staged for review — not a canonical asset yet."
+      :"✓ Take staged for review — not a canonical asset yet.";
+    renderAll();return take;}).catch(function(err){
+    if(!state.generation.feedback||state.generation.feedback.indexOf("✕")!==0){
+      state.generation.feedback="✕ Generation failed — manual copy/import still works. "+
+        errText(err);}
+    renderAll();return null;});}
+function cancelGenerationJob(jobId){
+  return courierRequest("/v1/jobs/"+encodeURIComponent(jobId)+"/cancel",
+    {method:"POST",body:{}}).then(function(result){
+    return updateGenerationJob(jobId,{state:result.state,
+      finishedAt:result.finishedAt||nowIso(),error:result.error||null});})
+  .then(function(job){
+    state.generation.feedback=generationJobStateLabel(job)+" · generation job";
+    renderAll();return job;}).catch(function(err){
+    state.generation.feedback="✕ Cancel failed — "+errText(err);renderAll();return null;});}
+function generationDestinationForItem(item){
+  if(!item)return null;
+  if(item.mode==="single"){
+    var categoryId=item.categoryId;
+    if(!categoryId||!categoryById(categoryId)){
+      var def=cat().categoryDefs.filter(function(c){return c.isDefault;})[0]||
+        cat().categoryDefs[0];
+      categoryId=def?def.id:null;}
+    return destDescriptor("character",item.characterId,categoryId);}
+  if(item.mode==="ensemble"&&item.ensembleId)
+    return destDescriptor("ensemble",item.ensembleId,null);
+  if(item.projectId)return destDescriptor("project",item.projectId,null);
+  return null;}
+function markGenerationTakeAccepted(take,assetId){
+  return mutateGenerationLedger(function(ledger){
+    var t=ledger.generationTakes.filter(function(x){return x.id===take.id;})[0];
+    if(t){t.state="accepted";t.acceptedAssetId=assetId;t.decidedAt=nowIso();}});}
+function acceptGenerationTake(takeId){
+  var take=generationTakeById(takeId);
+  if(!take)return Promise.reject(new Error("Generation take no longer exists."));
+  if(take.state==="accepted")return Promise.resolve(assetById(take.acceptedAssetId));
+  var item=queueItemById(take.queueItemId);
+  if(!item)return Promise.reject(new Error("Queue item no longer exists."));
+  var dest=generationDestinationForItem(item);
+  if(!dest)return Promise.reject(new Error(
+    "No unambiguous Gallery destination for this queue item; manual import remains available."));
+  var rel=take.stagedRelativePath||take.trashRelativePath;
+  if(!rel)return Promise.reject(new Error("Staged take file is missing from the ledger."));
+  return readFileAt(state.root,pathParts(rel)).then(function(blob){
+    return sha256Hex(blob).then(function(hash){
+      var existing=cat().assets.filter(function(a){return a.contentHash===hash;})[0];
+      var prov=normalizeGenerationProvenance(Object.assign({},take.provenance||{},
+        {acceptedAt:nowIso()}));
+      if(existing){
+        return applyQueueMatch(item.id,existing.id,prov).then(function(){
+          return markGenerationTakeAccepted(take,existing.id);}).then(function(){
+          state.generation.feedback="✓ Existing identical asset matched; provenance recorded.";
+          renderAll();return existing;});}
+      var ext=extOf(rel)||"png";
+      var file=blob;
+      try{Object.defineProperty(file,"name",{value:"generation-"+take.id+"."+ext});}catch(e){}
+      if(!file.type){try{Object.defineProperty(file,"type",{value:take.mimeType||"image/png"});}catch(e){}}
+      return importFilesInternal([file],dest,{recipeId:item.recipeId||"",
+        prompt:item.prompt,hostedUrl:"",rename:true,buildListId:""})
+      .then(function(results){
+        if(!results.imported.length){
+          throw new Error("Safe import did not import the staged take: "+
+            JSON.stringify(results.failed.concat(results.duplicates)));}
+        var assetId=results.imported[0].assetId;
+        return applyQueueMatch(item.id,assetId,prov).then(function(){
+          return markGenerationTakeAccepted(take,assetId);}).then(function(){
+          state.generation.feedback="✓ Take accepted into Gallery with provenance; queue item done.";
+          renderAll();return assetById(assetId);});});});})
+  .catch(function(err){
+    state.generation.feedback="✕ Accept failed — staged take remains pending review. "+
+      errText(err);renderAll();throw err;});}
+function moveGenerationFile(fromRel,toParts){
+  return readFileAt(state.root,pathParts(fromRel)).then(function(blob){
+    return sha256Hex(blob).then(function(hash){
+      return writeFileAt(state.root,toParts,blob).then(function(){
+        return verifyWrittenFile(toParts,blob.size,hash);}).then(function(){
+        return deleteAt(state.root,pathParts(fromRel));}).then(function(){
+        return {hash:hash,size:blob.size};});});});}
+function rejectGenerationTake(takeId){
+  var take=generationTakeById(takeId);
+  if(!take||!take.stagedRelativePath)
+    return Promise.reject(new Error("Staged take no longer exists."));
+  var ext=extOf(take.stagedRelativePath)||"png";
+  var trashParts=["_Generation","Trash",take.id+"."+ext];
+  return moveGenerationFile(take.stagedRelativePath,trashParts).then(function(){
+    var expires=new Date(Date.now()+30*24*60*60*1000).toISOString();
+    return mutateGenerationLedger(function(ledger){
+      var t=ledger.generationTakes.filter(function(x){return x.id===takeId;})[0];
+      if(t){t.state="rejected";t.trashRelativePath=trashParts.join("/");
+        t.stagedRelativePath="";t.trashExpiresAt=expires;t.decidedAt=nowIso();}});})
+  .then(function(){
+    state.generation.feedback="🗑 Take rejected — recoverable from generation trash for 30 days.";
+    renderAll();return generationTakeById(takeId);});}
+function restoreGenerationTake(takeId){
+  var take=generationTakeById(takeId);
+  if(!take||!take.trashRelativePath)
+    return Promise.reject(new Error("Trashed take no longer exists."));
+  var ext=extOf(take.trashRelativePath)||"png";
+  var stagedParts=["_Generation","Staging",take.jobId,take.id+"."+ext];
+  return moveGenerationFile(take.trashRelativePath,stagedParts).then(function(){
+    return mutateGenerationLedger(function(ledger){
+      var t=ledger.generationTakes.filter(function(x){return x.id===takeId;})[0];
+      if(t){t.state="pending-review";t.stagedRelativePath=stagedParts.join("/");
+        t.trashRelativePath="";t.trashExpiresAt=null;t.decidedAt=null;}});})
+  .then(function(){
+    return refreshGenerationThumbs();}).then(function(){
+    state.generation.feedback="✓ Take restored to pending review.";
+    renderAll();return generationTakeById(takeId);});}
+function purgeGenerationTrash(options){
+  var opts=options||{};
+  if(!opts.expiredOnly&&opts.typed!=="DELETE"){
+    state.generation.feedback="✕ Purging all generation trash requires typed DELETE.";
+    renderAll();return Promise.resolve(0);}
+  var now=Date.now();
+  var ledger=state.generation.ledger||emptyGenerationLedger();
+  var doomed=ledger.generationTakes.filter(function(t){
+    return t.state==="rejected"&&t.trashRelativePath&&!t.purgedAt&&
+      (!opts.expiredOnly||(t.trashExpiresAt&&Date.parse(t.trashExpiresAt)<=now));});
+  var chain=Promise.resolve(),purged=[];
+  doomed.forEach(function(t){
+    chain=chain.then(function(){
+      return deleteAt(state.root,pathParts(t.trashRelativePath))
+        .catch(function(err){
+          if(err&&err.name==="NotFoundError")return;
+          throw err;}).then(function(){purged.push(t.id);});});});
+  return chain.then(function(){
+    if(!purged.length)return 0;
+    return mutateGenerationLedger(function(l){
+      l.generationTakes.forEach(function(t){
+        if(purged.indexOf(t.id)>=0){
+          t.trashRelativePath="";t.trashExpiresAt=null;t.purgedAt=nowIso();}});})
+    .then(function(){return purged.length;});}).then(function(n){
+    state.generation.feedback="🗑 Purged "+n+" generation trash file(s); provenance records remain.";
+    renderAll();return n;});}
+function refreshGenerationThumbs(){
+  if(!state.root||typeof URL==="undefined"||!URL.createObjectURL)
+    return Promise.resolve();
+  var takes=(state.generation.ledger||emptyGenerationLedger()).generationTakes
+    .filter(function(t){return t.stagedRelativePath&&
+      (t.state==="pending-review"||t.state==="stale");});
+  var chain=Promise.resolve();
+  takes.forEach(function(t){
+    if(state.generation.thumbUrls[t.id])return;
+    chain=chain.then(function(){
+      return readFileAt(state.root,pathParts(t.stagedRelativePath))
+        .then(function(blob){
+          state.generation.thumbUrls[t.id]=URL.createObjectURL(blob);})
+        .catch(function(){});});});
+  return chain;}
+function generationBridgePanelHtml(){
+  var cfg=generationConfig();
+  return '<section class="panel"><h2>🎨 Local generation bridge</h2>'+
+    '<p class="small-text">Exact selection: <strong>'+
+    esc(generationRegistryDisplayName())+'</strong> · '+
+    esc(generationAdapterLabel())+' · workflow '+
+    esc(GENERATION_REGISTRY_ENTRY.workflowId)+' v'+
+    esc(GENERATION_REGISTRY_ENTRY.workflowVersion)+
+    '. Manual copy/import remains available.</p>'+
+    '<div class="grid2"><div class="field"><label for="generation-courier-url">Courier URL</label>'+
+    '<input id="generation-courier-url" value="'+esc(cfg.courierUrl)+'"></div>'+
+    '<div class="field"><label for="generation-courier-token">Pairing token</label>'+
+    '<input id="generation-courier-token" type="password" value="" placeholder="'+
+    (cfg.token?"Saved token (masked)":"mock-local")+'"></div></div>'+
+    '<div class="btn-row"><label><input type="checkbox" id="generation-enhance-single"'+
+    (cfg.promptEnhanceSingle?" checked":"")+'> Prompt enhancement for single</label>'+
+    '<label><input type="checkbox" id="generation-enhance-prop"'+
+    (cfg.promptEnhanceProp?" checked":"")+'> Prompt enhancement for prop</label>'+
+    '<span class="badge">👥 Ensembles: enhancement on</span>'+
+    '<span class="badge">○ LoRA off</span></div>'+
+    '<div class="btn-row"><button type="button" class="secondary small" '+
+    'data-action="generation-config-save">✓ Save bridge config</button>'+
+    '<button type="button" class="secondary small" data-action="generation-health">'+
+    '● Check courier health</button>'+
+    '<button type="button" class="ghost small" data-action="generation-purge-expired">'+
+    '🗑 Purge expired generation trash</button></div>'+
+    '<p class="muted small-text" role="status">'+
+    esc(state.generation.health||state.generation.feedback||"")+'</p></section>';}
+function generationForQueueItemHtml(item){
+  var jobs=generationJobsForQueueItem(item.id);
+  var takes=generationTakesForQueueItem(item.id);
+  var h='<div class="generation-review"><div class="btn-row">'+
+    '<span class="badge">🎨 '+esc(generationRegistryDisplayName())+'</span>'+
+    '<span class="badge">'+esc(generationAdapterLabel())+'</span>';
+  if(item.status==="planned"){
+    h+='<button type="button" class="secondary small" data-action="generation-generate" data-id="'+
+      esc(item.id)+'">🎨 Generate locally'+
+      (generationAdapterIsMock()?' (mock)':'')+'</button>';}
+  h+='</div>';
+  jobs.slice(0,3).forEach(function(job){
+    h+='<p class="small-text" role="status"><strong>'+
+      esc(generationJobStateLabel(job))+'</strong> · job '+esc(job.id.slice(0,8))+
+      ' · selection '+esc(job.selectionSource)+
+      (job.error?' · ⚠ '+esc(job.error.code)+': '+esc(job.error.message):"")+
+      ((job.state==="running"||job.state==="queued"||job.state==="submitting")
+        ?' <button type="button" class="ghost small" data-action="generation-cancel" data-id="'+
+          esc(job.id)+'">⏭ Cancel</button>':"")+'</p>';});
+  takes.forEach(function(take){
+    var stale=(take.state==="pending-review"&&generationTakeIsStale(take));
+    var shown=Object.assign({},take,{state:stale?"stale":take.state});
+    h+='<div class="outfit-card"><div class="btn-row" style="align-items:center">'+
+      '<strong class="grow">'+esc(generationTakeStateLabel(shown))+'</strong>'+
+      '<span class="badge">'+esc(generationProvenanceSummary(take.provenance,shown))+'</span></div>';
+    if(state.generation.thumbUrls[take.id]){
+      h+='<img alt="Staged generation take preview" src="'+
+        esc(state.generation.thumbUrls[take.id])+
+        '" style="max-width:220px;max-height:220px;display:block;margin:8px 0">';}
+    if(stale)h+='<p class="small-text">⚠ <strong>Stale source:</strong> queue item changed after submission. Review before accepting.</p>';
+    h+='<details><summary>Inspect provenance</summary><pre class="small-text">'+
+      esc(JSON.stringify(take.provenance||{},null,2))+'</pre></details>';
+    if(take.state==="pending-review"){
+      h+='<div class="btn-row"><button type="button" class="secondary small" '+
+        'data-action="generation-accept" data-id="'+esc(take.id)+'">✓ Accept into Gallery</button>'+
+        '<button type="button" class="ghost small" data-action="generation-reject" data-id="'+
+        esc(take.id)+'">🗑 Reject to 30-day trash</button>'+
+        '<button type="button" class="ghost small" data-action="generation-generate" data-id="'+
+        esc(item.id)+'">🎨 Generate another</button></div>';}
+    if(take.state==="rejected"&&take.trashRelativePath){
+      h+='<p class="small-text">🗑 In generation trash until '+esc(take.trashExpiresAt||"")+'</p>'+
+        '<div class="btn-row"><button type="button" class="secondary small" '+
+        'data-action="generation-restore" data-id="'+esc(take.id)+'">↩ Restore take</button></div>';}
+    h+='</div>';});
+  return h+'</div>';}
+
 function queueMatchCandidates(){
   /* Assets still needing a prompt first, then most recent. */
   return cat().assets.slice().sort(function(a,b){
@@ -4653,7 +5264,8 @@ function queueHtml(){
     '🧩 Prompt Builder. Group them into named build lists, export clean '+
     'batch prompts, generate externally, then match imported images back '+
     'to items — prompt and fields auto-fill after review.</p>'+
-    '<p class="muted small-text" role="status">'+esc(q.feedback||"")+'</p>';
+    '<p class="muted small-text" role="status">'+esc(q.feedback||"")+'</p>'+
+    generationBridgePanelHtml();
   /* Build lists */
   h+='<section class="panel"><h2>🗂 Build lists</h2>';
   if(lists.length){
@@ -4735,6 +5347,7 @@ function queueHtml(){
         '<input id="queue-edit-notes" value="'+esc(r.notes||"")+'"></div>'+
         '<div class="btn-row"><button type="button" data-action="queue-edit-save" data-id="'+esc(r.id)+'">✓ Save edit</button>'+
         '<button type="button" class="ghost" data-action="queue-edit-cancel">Cancel</button></div>';}
+    h+=generationForQueueItemHtml(r);
     if(r.status==="planned"&&candidates.length){
       h+='<div class="btn-row"><label>🔗 Match imported image <select id="queue-match-'+esc(r.id)+'">'+
         candidates.map(function(a){
@@ -12198,7 +12811,8 @@ var actions={
   "builder-llm-save":function(){saveLlmConfigFromDom();},
   "builder-llm-clear-key":function(){clearLlmApiKey();},
   "nav-queue":function(){state.view="queue";state.importResults=null;
-    renderAll();window.scrollTo(0,0);},
+    renderAll();window.scrollTo(0,0);
+    if(state.root&&!state.generation.ledger)loadGenerationLedger().then(renderAll);},
   "queue-filter":function(el){state.queue.filter=el.getAttribute("data-filter");
     renderAll();},
   "queue-filter-list":function(el){state.queue.buildListId=el.getAttribute("data-id");
@@ -12263,6 +12877,30 @@ var actions={
       "<details><summary>Prompt that will auto-fill</summary><p class=\"small-text\">"+
       esc(item.prompt)+"</p></details>","✓ Confirm match",false)
       .then(function(ok){if(ok)applyQueueMatch(item.id,asset.id);});},
+  "generation-config-save":function(){
+    var url=$("generation-courier-url"),tok=$("generation-courier-token");
+    var patch={courierUrl:url?url.value:"",
+      promptEnhanceSingle:!!($("generation-enhance-single")&&$("generation-enhance-single").checked),
+      promptEnhanceProp:!!($("generation-enhance-prop")&&$("generation-enhance-prop").checked)};
+    if(tok&&tok.value)patch.token=tok.value;
+    var r=saveGenerationConfig(patch);
+    state.generation.feedback=r.stored?"✓ Bridge config saved in this browser only.":
+      "✕ Could not save bridge config to local storage.";
+    renderAll();},
+  "generation-health":function(){checkGenerationCourierHealth();},
+  "generation-generate":function(el){generateQueueItemLocally(el.getAttribute("data-id"));},
+  "generation-cancel":function(el){cancelGenerationJob(el.getAttribute("data-id"));},
+  "generation-accept":function(el){
+    var take=generationTakeById(el.getAttribute("data-id"));
+    var stale=take&&generationTakeIsStale(take);
+    confirmDialog("Accept staged take?",
+      "<p>Import this staged take through Gallery's safe import path, auto-fill prompt/fields, record provenance, and mark the queue item done?</p>"+
+      (stale?"<p>⚠ <strong>Stale source:</strong> the queue item changed after submission.</p>":""),
+      "✓ Accept take",false).then(function(ok){
+        if(ok)acceptGenerationTake(el.getAttribute("data-id"));});},
+  "generation-reject":function(el){rejectGenerationTake(el.getAttribute("data-id"));},
+  "generation-restore":function(el){restoreGenerationTake(el.getAttribute("data-id"));},
+  "generation-purge-expired":function(){purgeGenerationTrash({expiredOnly:true});},
   "builder-mode":function(el){
     syncBuilderFromDom();state.builder.mode=el.getAttribute("data-mode");
     state.builder.feedback="";state.builder.polishProposal=null;
@@ -13625,6 +14263,22 @@ window.AnansiGallery={state:state,renderAll:renderAll,newCatalogue:newCatalogue,
   findLatestValidBackup:findLatestValidBackup,recoverLatestBackup:recoverLatestBackup,
   integrityIssuesFor:integrityIssuesFor,characterFolderCollision:characterFolderCollision,
   categoryFolderCollision:categoryFolderCollision,safeHttpUrl:safeHttpUrl,
+  normalizeGenerationConfig:normalizeGenerationConfig,generationConfig:generationConfig,
+  saveGenerationConfig:saveGenerationConfig,resolveGenerationSelection:resolveGenerationSelection,
+  normalizeGenerationProvenance:normalizeGenerationProvenance,
+  generationProvenanceSummary:generationProvenanceSummary,
+  normalizeGenerationLedger:normalizeGenerationLedger,loadGenerationLedger:loadGenerationLedger,
+  saveGenerationLedger:saveGenerationLedger,createGenerationJob:createGenerationJob,
+  submitGenerationJob:submitGenerationJob,generateQueueItemLocally:generateQueueItemLocally,
+  cancelGenerationJob:cancelGenerationJob,acceptGenerationTake:acceptGenerationTake,
+  rejectGenerationTake:rejectGenerationTake,restoreGenerationTake:restoreGenerationTake,
+  purgeGenerationTrash:purgeGenerationTrash,generationJobById:generationJobById,
+  generationTakeById:generationTakeById,generationJobsForQueueItem:generationJobsForQueueItem,
+  generationTakesForQueueItem:generationTakesForQueueItem,
+  generationTakeIsStale:generationTakeIsStale,buildGenerationPackage:buildGenerationPackage,
+  checkGenerationCourierHealth:checkGenerationCourierHealth,
+  generationBridgePanelHtml:generationBridgePanelHtml,
+  generationForQueueItemHtml:generationForQueueItemHtml,
   confirmDialog:confirmDialog,openModal:openModal,closeModal:closeModal};
 
 window.addEventListener("resize",syncToolbarHeight);
