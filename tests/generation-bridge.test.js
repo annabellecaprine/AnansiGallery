@@ -335,6 +335,102 @@ function envelope(jobId, prompt, aspectRatio) {
       assert.strictEqual(rejected.status, 400);
       assert((await rejected.json()).error.message.includes("unsupported render.aspectRatio"));
     });
+    await test("batch selected submits planned only, skips done/duplicate, summary durable", async () => {
+      const root = await setup(base);
+      state.cat.plannedGenerations.push(
+        { id: "q2", mode: "single", characterId: "ch-dick", categoryId: "cat-costume",
+          recipeId: "r1", prompt: "Dick prompt two", status: "planned", sortOrder: 1,
+          aspectRatio: "3:4 (Portrait Standard)", createdAt: "2026-12-28T01:01:00Z" },
+        { id: "qdone", mode: "single", characterId: "ch-dick", categoryId: "cat-costume",
+          recipeId: "r1", prompt: "Done prompt", status: "done", sortOrder: 2,
+          createdAt: "2026-12-28T01:02:00Z" });
+      state.queue.selected = { q1: true, q2: true, qdone: true };
+      const html = AG.queueHtml();
+      assert(html.includes("🎨 Generate selected locally (2 planned)"), html);
+      assert(html.includes("🎨 Generate all visible planned locally (2)"), html);
+      const batch = await AG.generateQueueItemsLocally(["q1", "q2", "qdone", "q1"],
+        { source: "selected" });
+      assert.strictEqual(batch.state, "completed");
+      assert.deepStrictEqual([batch.submitted, batch.succeeded, batch.failed], [2, 2, 0]);
+      assert.strictEqual(batch.skipped.length, 2);
+      assert(batch.skipped.some(x => x.reason === "not planned (done)"));
+      assert(batch.skipped.some(x => x.reason === "duplicate in batch"));
+      assert.strictEqual(AG.generationJobsForQueueItem("q1").length, 1);
+      assert.strictEqual(AG.generationTakesForQueueItem("q2")[0].provenance.aspectRatio,
+        "3:4 (Portrait Standard)");
+      assert(AG.generationBatchSummaryText(batch).includes("2 submitted"));
+      assert(AG.queueHtml().includes("🎨 Batch completed: 2 submitted"));
+      const ledger = JSON.parse(await readPath(root, ".anansigallery/generation-ledger.json"));
+      assert.strictEqual(ledger.generationBatches.length, 1);
+      assert.strictEqual(ledger.generationBatches[0].succeeded, 2);
+    });
+    await test("batch all visible respects filter/build list and skips running", async () => {
+      await setup(base);
+      state.cat.buildLists = [{ id: "list1", name: "Night out",
+        createdAt: "2026-12-28T00:00:00Z" }];
+      state.cat.plannedGenerations[0].buildListId = "list1";
+      state.cat.plannedGenerations.push(
+        { id: "qrun", mode: "single", characterId: "ch-dick", categoryId: "cat-costume",
+          recipeId: "r1", prompt: "Running prompt", status: "planned", sortOrder: 1,
+          buildListId: "list1", createdAt: "2026-12-28T01:01:00Z" },
+        { id: "qoutside", mode: "single", characterId: "ch-dick", categoryId: "cat-costume",
+          recipeId: "r1", prompt: "Outside prompt", status: "planned", sortOrder: 2,
+          createdAt: "2026-12-28T01:02:00Z" });
+      state.generation.ledger.generationJobs.push({
+        id: "job-running", queueItemId: "qrun", state: "running",
+        createdAt: "2026-12-28T01:03:00Z" });
+      await AG.saveGenerationLedger();
+      state.queue.filter = "planned"; state.queue.buildListId = "list1";
+      assert.deepStrictEqual(plain(AG.queueVisibleItems().map(x => x.id)), ["q1", "qrun"]);
+      const batch = await AG.generateVisiblePlannedQueueItemsLocally();
+      assert.deepStrictEqual([batch.submitted, batch.succeeded, batch.failed], [1, 1, 0]);
+      assert.strictEqual(batch.skipped.length, 1);
+      assert(batch.skipped[0].reason.includes("already running"));
+      assert.strictEqual(AG.generationJobsForQueueItem("qoutside").length, 0);
+      assert.strictEqual(AG.generationJobsForQueueItem("qrun").length, 1,
+        "no duplicate job for running item");
+    });
+    await test("batch failure isolation, offline stop, and cancel remaining", async () => {
+      await setup(base);
+      state.cat.plannedGenerations.push(
+        { id: "qfail", mode: "single", characterId: "ch-dick", categoryId: "cat-costume",
+          recipeId: "r1", prompt: "__MOCK_FAIL__", status: "planned", sortOrder: 1,
+          createdAt: "2026-12-28T01:01:00Z" });
+      let batch = await AG.generateQueueItemsLocally(["qfail", "q1"]);
+      assert.strictEqual(batch.state, "completed-with-failures");
+      assert.deepStrictEqual([batch.submitted, batch.succeeded, batch.failed], [2, 1, 1]);
+      assert.strictEqual(AG.generationJobsForQueueItem("qfail")[0].state, "failed");
+      assert.strictEqual(AG.generationTakesForQueueItem("q1").length, 1);
+
+      const root = await setup("http://127.0.0.1:9");
+      state.cat.plannedGenerations.push(
+        { id: "q2", mode: "single", characterId: "ch-dick", categoryId: "cat-costume",
+          recipeId: "r1", prompt: "Offline two", status: "planned", sortOrder: 1,
+          createdAt: "2026-12-28T01:01:00Z" });
+      batch = await AG.generateQueueItemsLocally(["q1", "q2"]);
+      assert.strictEqual(batch.state, "failed");
+      assert.deepStrictEqual([batch.submitted, batch.notAttempted], [0, 2]);
+      assert.strictEqual(state.generation.ledger.generationJobs.length, 0);
+      const ledger = JSON.parse(await readPath(root, ".anansigallery/generation-ledger.json"));
+      assert.strictEqual(ledger.generationBatches[0].notAttempted, 2);
+
+      await setup(base);
+      state.cat.plannedGenerations.push(
+        { id: "q2", mode: "single", characterId: "ch-dick", categoryId: "cat-costume",
+          recipeId: "r1", prompt: "Cancel two", status: "planned", sortOrder: 1,
+          createdAt: "2026-12-28T01:01:00Z" },
+        { id: "q3", mode: "single", characterId: "ch-dick", categoryId: "cat-costume",
+          recipeId: "r1", prompt: "Cancel three", status: "planned", sortOrder: 2,
+          createdAt: "2026-12-28T01:02:00Z" });
+      batch = await AG.generateQueueItemsLocally(["q1", "q2", "q3"], {
+        beforeSubmit: (item, index) => {
+          if (index === 1) AG.cancelGenerationBatch();
+        } });
+      assert.deepStrictEqual([batch.submitted, batch.succeeded,
+        batch.cancelledSubmissions, batch.notAttempted], [1, 1, 2, 0]);
+      assert.strictEqual(AG.generationJobsForQueueItem("q2").length, 0);
+      assert.strictEqual(AG.generationJobsForQueueItem("q3").length, 0);
+    });
     await test("bridge setup instructions are findable with rebuild checklist", async () => {
       await setup(base);
       const panel = AG.generationBridgePanelHtml();
@@ -352,6 +448,7 @@ function envelope(jobId, prompt, aspectRatio) {
         "ipconfig", "Windows Firewall", "Private",
         "http://&lt;Titan-IP&gt;:8765", "Save bridge config",
         "Check courier health", "3:4 Portrait", "Generate locally",
+        "Generate selected locally", "Generate all visible planned locally", "batch send",
         "Accept or Reject", "Manual fallback", "Unauthorized",
         "Cannot find module", "Courier offline/unreachable",
         "ComfyUI offline or missing model", "Head cropped", "Stale take",

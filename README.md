@@ -306,7 +306,13 @@ $env:ANANSI_COURIER_JOB_TIMEOUT_MS = "600000"
 4. Set **Default aspect ratio** to **3:4 Portrait** for seated/full-body
    work; use 2:3 for more headroom. Each queue item can override aspect in
    its generation row or Queue Edit.
-5. On a planned item, click **Generate locally**. Review the staged take,
+5. On a planned item, click **Generate locally**, or use **Generate
+   selected locally** / **Generate all visible planned locally** for batch
+   send. Selected means checked items; all visible respects the current
+   status filter and build list. Batch submissions go one by one, ComfyUI
+   serializes the work, and each item keeps its own job, take, aspect,
+   preset metadata, and provenance. Done/skipped/already-running items are
+   skipped with reasons in the durable batch summary. Review staged takes,
    inspect provenance, then Accept or Reject. Rejected takes go to
    generation trash for 30 days.
 

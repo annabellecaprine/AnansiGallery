@@ -749,7 +749,7 @@ var state={
   coverage:{universe:"all",priority:"all",issuesOnly:false,sort:"missing"},
   importPanel:{recipeId:"",prompt:"",hostedUrl:"",rename:true,buildListId:""},
   queue:{selected:{},filter:"all",buildListId:"all",feedback:"",editId:"",matchListId:"",editDraft:null,editFeedback:""},
-  generation:{ledger:null,loadedRevision:null,feedback:"",health:"",busy:{},thumbUrls:{},config:null,adapter:null,registryEntry:null},
+  generation:{ledger:null,loadedRevision:null,feedback:"",health:"",busy:{},thumbUrls:{},config:null,adapter:null,registryEntry:null,batchId:null,batchCancelRequested:false,batchSummary:""},
   assetId:null, relinkAssetId:null, assetDraft:null,
   outfitFilter:"all", /* prompt-profile outfit list view filter: all|none|<categoryId> */
   /* Card density: collapsed by default; these maps hold only the
@@ -4932,7 +4932,8 @@ function normalizeGenerationLedger(v){
   return {schemaVersion:1,
     revision:(typeof src.revision==="number"&&isFinite(src.revision))?src.revision:0,
     generationJobs:cleanList(src.generationJobs,["queueItemId","state"]),
-    generationTakes:cleanList(src.generationTakes,["jobId","queueItemId","state"])};}
+    generationTakes:cleanList(src.generationTakes,["jobId","queueItemId","state"]),
+    generationBatches:cleanList(src.generationBatches,["state"])};}
 function emptyGenerationLedger(){return normalizeGenerationLedger(null);}
 var generationLedgerQueue=makeSerialQueue();
 function loadGenerationLedger(){
@@ -5170,21 +5171,35 @@ function pollGenerationJob(job,attempt){
         code:"engine-error",message:"Generation failed.",retryable:true,
         engineStateKnown:true}}).then(function(){
       throw new Error((result.error&&result.error.message)||"Generation failed.");});});}
-function submitGenerationJob(jobId){
+function startGenerationJob(jobId){
   var job=generationJobById(jobId);
-  if(!job)return Promise.reject(new Error("Generation job no longer exists."));
-  if(state.generation.busy[jobId])return state.generation.busy[jobId];
+  if(!job)return {job:null,alreadyRunning:false,
+    acceptance:Promise.reject(new Error("Generation job no longer exists.")),
+    completion:Promise.reject(new Error("Generation job no longer exists."))};
+  if(state.generation.busy[jobId])return {job:job,alreadyRunning:true,
+    acceptance:Promise.resolve({job:job,state:job.state}),
+    completion:state.generation.busy[jobId]};
   if(job.state==="succeeded"){
     var existing=generationTakesForQueueItem(job.queueItemId)
       .filter(function(t){return t.jobId===jobId;})[0];
-    return Promise.resolve(existing||null);}
+    return {job:job,alreadyRunning:false,
+      acceptance:Promise.resolve({job:job,state:"succeeded"}),
+      completion:Promise.resolve(existing||null)};}
+  var acceptanceResolve,acceptanceReject,acceptanceSettled=false;
+  var acceptance=new Promise(function(resolve,reject){
+    acceptanceResolve=function(v){if(!acceptanceSettled){acceptanceSettled=true;resolve(v);}};
+    acceptanceReject=function(e){if(!acceptanceSettled){acceptanceSettled=true;reject(e);}};});
+  acceptance.catch(function(){});
   var run=updateGenerationJob(jobId,{state:"submitting",submittedAt:nowIso(),
     attempts:(job.attempts||[]).concat([{id:"attempt-"+jobId,startedAt:nowIso()}])})
   .then(function(updated){
     return courierRequest("/v1/jobs",{method:"POST",body:generationEnvelope(updated)});})
   .then(function(result){
-    if(result.state==="succeeded")return stageGenerationTake(job,result);
-    return updateGenerationJob(jobId,{state:"running"}).then(function(){
+    if(result.state==="succeeded"){
+      acceptanceResolve({job:generationJobById(jobId),state:"succeeded"});
+      return stageGenerationTake(job,result);}
+    return updateGenerationJob(jobId,{state:"running"}).then(function(updated){
+      acceptanceResolve({job:updated,state:"running"});
       return pollGenerationJob(job,0);});})
   .catch(function(err){
     var offline=!err.code&&!/HTTP/.test(err.message||"");
@@ -5194,10 +5209,14 @@ function submitGenerationJob(jobId){
       error:failure}).then(function(){
       state.generation.feedback="✕ Generation failed ("+failure.code+") — "+
         "manual copy/import still works. "+failure.message;
-      renderAll();throw err;});});
-  state.generation.busy[jobId]=run;
-  return run.then(function(v){delete state.generation.busy[jobId];return v;},
-    function(err){delete state.generation.busy[jobId];throw err;});}
+      renderAll();acceptanceReject(err);throw err;});});
+  var completion=run.then(function(v){
+    delete state.generation.busy[jobId];return v;},
+    function(err){delete state.generation.busy[jobId];throw err;});
+  state.generation.busy[jobId]=completion;
+  return {job:job,alreadyRunning:false,acceptance:acceptance,completion:completion};}
+function submitGenerationJob(jobId){
+  return startGenerationJob(jobId).completion;}
 function generateQueueItemLocally(queueItemId,options){
   var ensure=state.generation.ledger?Promise.resolve(state.generation.ledger):
     loadGenerationLedger();
@@ -5214,6 +5233,186 @@ function generateQueueItemLocally(queueItemId,options){
       state.generation.feedback="✕ Generation failed — manual copy/import still works. "+
         errText(err);}
     renderAll();return null;});}
+function generationActiveJobForQueueItem(queueItemId){
+  return generationJobsForQueueItem(queueItemId).filter(function(j){
+    return j.state==="queued"||j.state==="submitting"||j.state==="running"||
+      !!state.generation.busy[j.id];})[0]||null;}
+function generationBatchPlan(ids){
+  var seen={},eligible=[],skipped=[];
+  (ids||[]).forEach(function(id){
+    if(seen[id]){skipped.push({queueItemId:id,reason:"duplicate in batch"});return;}
+    seen[id]=true;
+    var item=queueItemById(id);
+    if(!item){skipped.push({queueItemId:id,reason:"queue item no longer exists"});return;}
+    if(item.status!=="planned"){
+      skipped.push({queueItemId:id,reason:"not planned ("+item.status+")"});return;}
+    var active=generationActiveJobForQueueItem(id);
+    if(active){skipped.push({queueItemId:id,
+      reason:"already "+active.state+" (job "+active.id.slice(0,8)+")"});return;}
+    eligible.push(item);});
+  return {eligible:eligible,skipped:skipped};}
+function generationBatchById(id){
+  var ledger=state.generation.ledger||emptyGenerationLedger();
+  return (ledger.generationBatches||[]).filter(function(b){return b.id===id;})[0]||null;}
+function generationBatchSummaryText(batch){
+  if(!batch)return state.generation.batchSummary||"";
+  var parts=["🎨 Batch "+batch.state+": "+(batch.submitted||0)+" submitted",
+    (batch.succeeded||0)+" succeeded",(batch.failed||0)+" failed",
+    (batch.skipped||[]).length+" skipped"];
+  if(batch.notAttempted)parts.push(batch.notAttempted+" not attempted");
+  if(batch.cancelledSubmissions)parts.push(batch.cancelledSubmissions+
+    " remaining submission(s) cancelled");
+  var reasons={};
+  (batch.skipped||[]).forEach(function(x){reasons[x.reason]=(reasons[x.reason]||0)+1;});
+  var reasonText=Object.keys(reasons).map(function(r){
+    return reasons[r]+"× "+r;}).join("; ");
+  return parts.join(" · ")+(reasonText?" — skipped: "+reasonText:"")+
+    (batch.message?" — "+batch.message:"");}
+function updateGenerationBatch(batchId,patch){
+  return mutateGenerationLedger(function(ledger){
+    if(!Array.isArray(ledger.generationBatches))ledger.generationBatches=[];
+    var batch=ledger.generationBatches.filter(function(b){return b.id===batchId;})[0];
+    if(!batch)throw new Error("Generation batch no longer exists.");
+    Object.assign(batch,patch||{});}).then(function(){
+    var batch=generationBatchById(batchId);
+    state.generation.batchSummary=generationBatchSummaryText(batch);
+    state.generation.feedback=state.generation.batchSummary;
+    renderAll();return batch;});}
+function cancelGenerationBatch(){
+  if(!state.generation.batchId)return null;
+  state.generation.batchCancelRequested=true;
+  state.generation.feedback="⏭ Cancelling remaining batch submissions — "+
+    "already-submitted jobs keep running; cancel those individually if needed.";
+  renderAll();return state.generation.batchId;}
+function generateQueueItemsLocally(ids,options){
+  var opts=options||{};
+  if(state.generation.batchId){
+    state.generation.feedback="● A generation batch is already submitting — "+
+      "wait for submissions to finish or cancel the remaining submissions.";
+    renderAll();
+    return Promise.resolve(generationBatchById(state.generation.batchId));}
+  var ensure=state.generation.ledger?Promise.resolve(state.generation.ledger):
+    loadGenerationLedger();
+  return ensure.then(function(){
+    var plan=generationBatchPlan(ids);
+    var batch={id:uid(),state:"checking-health",source:opts.source||"selected",
+      queueItemIds:(ids||[]).slice(),eligibleIds:plan.eligible.map(function(x){return x.id;}),
+      jobIds:[],submitted:0,succeeded:0,failed:0,notAttempted:0,
+      cancelledSubmissions:0,skipped:plan.skipped,message:"",
+      createdAt:nowIso(),finishedAt:null};
+    state.generation.batchId=batch.id;
+    state.generation.batchCancelRequested=false;
+    return mutateGenerationLedger(function(ledger){
+      if(!Array.isArray(ledger.generationBatches))ledger.generationBatches=[];
+      ledger.generationBatches.push(batch);}).then(function(){
+      state.generation.batchSummary=generationBatchSummaryText(batch);
+      state.generation.feedback=state.generation.batchSummary;renderAll();
+      return checkGenerationCourierHealth();}).then(function(health){
+      if(!health){
+        return updateGenerationBatch(batch.id,{state:"failed",
+          notAttempted:plan.eligible.length,finishedAt:nowIso(),
+          message:"Courier/engine not ready; no batch jobs were submitted. "+
+            "Manual copy/import still works."}).then(function(done){
+          state.generation.batchId=null;return done;});}
+      return updateGenerationBatch(batch.id,{state:"submitting"}).then(function(){
+        var completions=[],stopReason="";
+        var chain=Promise.resolve();
+        plan.eligible.forEach(function(item,index){
+          chain=chain.then(function(){
+            if(stopReason){
+              if(stopReason!=="cancelled")batch.notAttempted++;
+              return null;}
+            if(state.generation.batchCancelRequested){
+              batch.cancelledSubmissions+=plan.eligible.length-index;
+              stopReason="cancelled";
+              return updateGenerationBatch(batch.id,{
+                cancelledSubmissions:batch.cancelledSubmissions,
+                message:"Remaining submissions cancelled by user."});}
+            var current=queueItemById(item.id);
+            if(!current||current.status!=="planned"||
+               generationActiveJobForQueueItem(item.id)){
+              batch.skipped.push({queueItemId:item.id,
+                reason:!current?"queue item no longer exists":
+                  current.status!=="planned"?"not planned ("+current.status+")":
+                  "already queued/running"});
+              return updateGenerationBatch(batch.id,{skipped:batch.skipped});}
+            var before=opts.beforeSubmit?opts.beforeSubmit(item,index):null;
+            return Promise.resolve(before).then(function(){
+              if(state.generation.batchCancelRequested){
+                batch.cancelledSubmissions+=plan.eligible.length-index;
+                stopReason="cancelled";
+                return updateGenerationBatch(batch.id,{
+                  cancelledSubmissions:batch.cancelledSubmissions,
+                  message:"Remaining submissions cancelled by user."})
+                  .then(function(){return null;});}
+              return createGenerationJob(item.id,opts.jobOptions||{});}).then(function(job){
+              if(!job)return null;
+              batch.jobIds.push(job.id);
+              var started=startGenerationJob(job.id);
+              var completion=started.completion.then(function(take){
+                batch.succeeded++;
+                return updateGenerationBatch(batch.id,{
+                  succeeded:batch.succeeded}).then(function(){return take;});
+              },function(err){
+                batch.failed++;
+                return updateGenerationBatch(batch.id,{
+                  failed:batch.failed}).then(function(){return null;});});
+              completions.push(completion);
+              return started.acceptance.then(function(){
+                batch.submitted++;
+                return updateGenerationBatch(batch.id,{
+                  submitted:batch.submitted,jobIds:batch.jobIds});},
+              function(err){
+                batch.submitted++;
+                var code=err&&err.code||"";
+                if(code==="endpoint-unreachable"||code==="unauthorized"||
+                   /Missing or incorrect courier pairing token/.test(errText(err))){
+                  stopReason=code||"unauthorized";
+                  batch.message="Stopped remaining submissions after "+stopReason+
+                    "; already-submitted jobs were not lost.";}
+                return updateGenerationBatch(batch.id,{
+                  submitted:batch.submitted,jobIds:batch.jobIds,
+                  message:batch.message});});});});
+        });
+        return chain.then(function(){
+          state.generation.batchId=null;
+          return updateGenerationBatch(batch.id,{state:"running",
+            submitted:batch.submitted,notAttempted:batch.notAttempted,
+            cancelledSubmissions:batch.cancelledSubmissions,
+            skipped:batch.skipped,message:batch.message});}).then(function(){
+          return Promise.all(completions);}).then(function(){
+          var finalState=batch.failed&&batch.succeeded?"completed-with-failures":
+            batch.failed?"failed":"completed";
+          return updateGenerationBatch(batch.id,{state:finalState,
+            submitted:batch.submitted,succeeded:batch.succeeded,
+            failed:batch.failed,notAttempted:batch.notAttempted,
+            cancelledSubmissions:batch.cancelledSubmissions,
+            skipped:batch.skipped,jobIds:batch.jobIds,
+            message:batch.message,finishedAt:nowIso()});});});});
+  }).catch(function(err){
+    var batchId=state.generation.batchId;
+    state.generation.batchId=null;
+    state.generation.feedback="✕ Batch generation failed — manual copy/import still works. "+
+      errText(err);renderAll();
+    if(batchId&&generationBatchById(batchId)){
+      return updateGenerationBatch(batchId,{state:"failed",finishedAt:nowIso(),
+        message:errText(err)}).catch(function(){return null;});}
+    return null;});}
+function queueVisibleItems(){
+  var q=state.queue;
+  return queueItems().filter(function(r){
+    if(q.filter!=="all"&&r.status!==q.filter)return false;
+    if(q.buildListId==="none")return !r.buildListId;
+    if(q.buildListId!=="all")return r.buildListId===q.buildListId;
+    return true;});}
+function generateSelectedQueueItemsLocally(){
+  var selected={};queueSelectedIds().forEach(function(id){selected[id]=true;});
+  var ids=queueItems().filter(function(r){return selected[r.id];})
+    .map(function(r){return r.id;});
+  return generateQueueItemsLocally(ids,{source:"selected"});}
+function generateVisiblePlannedQueueItemsLocally(){
+  return generateQueueItemsLocally(queueVisibleItems().map(function(r){return r.id;}),
+    {source:"visible"});}
 function cancelGenerationJob(jobId){
   return courierRequest("/v1/jobs/"+encodeURIComponent(jobId)+"/cancel",
     {method:"POST",body:{}}).then(function(result){
@@ -5400,7 +5599,7 @@ function generationBridgeSetupHtml(){
     '<li>Enter Courier URL and pairing token, then click <strong>✓ Save bridge config</strong>.</li>'+
     '<li>Click <strong>● Check courier health</strong>. It should name the real ComfyUI adapter and workflow.</li>'+
     '<li>Set <strong>▭ Default aspect ratio</strong> to <strong>3:4 Portrait</strong> for seated/full-body work; use 2:3 for more headroom.</li>'+
-    '<li>On a planned item, click <strong>🎨 Generate locally</strong>. Review the staged take, inspect provenance, then Accept or Reject. Rejected takes go to generation trash for 30 days.</li></ol>'+
+     '<li>On a planned item, click <strong>🎨 Generate locally</strong>, or use <strong>🎨 Generate selected locally</strong> / <strong>🎨 Generate all visible planned locally</strong> for batch send. Batch submissions go one by one; ComfyUI serializes the work and each item keeps its own job, take, and provenance. Review staged takes, inspect provenance, then Accept or Reject. Rejected takes go to generation trash for 30 days.</li></ol>'+
     '<p class="small-text">↩ <strong>Manual fallback:</strong> if the courier or ComfyUI is down, Gallery still works. Use Copy prompt, generate manually, then import/match the image in Build queue.</p>'+
     '<h3>🛠 Troubleshooting</h3><ul>'+
     '<li>✕ <strong>Unauthorized / missing or incorrect pairing token:</strong> token in Gallery must exactly match <code>ANANSI_COURIER_TOKEN</code> on the Titan. Save bridge config, then health-check again.</li>'+
@@ -5456,12 +5655,14 @@ function generationForQueueItemHtml(item){
     '<span class="badge">▭ '+esc(generationAspectLabel(effectiveAspect))+" "+
     effectiveDims.width+"×"+effectiveDims.height+'</span>';
   if(item.status==="planned"){
+    var activeJob=generationActiveJobForQueueItem(item.id);
     h+='<label class="small-text">▭ Aspect <select data-generation-aspect="'+
       esc(item.id)+'" aria-label="Aspect ratio for this queue item">'+
       generationAspectOptionsHtml(item.aspectRatio||"",true,
         generationConfig().defaultAspectRatio)+'</select></label>'+
       '<button type="button" class="secondary small" data-action="generation-generate" data-id="'+
-      esc(item.id)+'">🎨 Generate locally'+
+      esc(item.id)+'"'+(activeJob?' disabled title="Already '+esc(activeJob.state)+'"':'')+
+      '>🎨 Generate locally'+
       (generationAdapterIsMock()?' (mock)':'')+'</button>';}
   h+='</div>';
   jobs.slice(0,3).forEach(function(job){
@@ -5510,11 +5711,7 @@ function queueHtml(){
   var q=state.queue,items=queueItems(),lists=normalizeBuildLists(cat().buildLists);
   var counts={planned:0,done:0,skipped:0};
   items.forEach(function(r){counts[r.status]++;});
-  var visible=items.filter(function(r){
-    if(q.filter!=="all"&&r.status!==q.filter)return false;
-    if(q.buildListId==="none")return !r.buildListId;
-    if(q.buildListId!=="all")return r.buildListId===q.buildListId;
-    return true;});
+  var visible=queueVisibleItems();
   var sel=queueSelectedIds();
   var h='<div class="detail-head"><h1>📋 Build queue</h1>'+
     '<span class="badge prompt-needs">● '+counts.planned+' planned</span>'+
@@ -5560,6 +5757,21 @@ function queueHtml(){
       return '<option value="'+esc(l.id)+'"'+(q.buildListId===l.id?" selected":"")+'>'+
         esc(l.name)+'</option>';}).join("")+'</select></label>'+
     '<button type="button" class="secondary small" data-action="queue-export-list" data-id="'+esc(q.buildListId)+'">📋 Export visible prompts</button></div>';
+  var selectedPlan=generationBatchPlan(sel);
+  var visiblePlan=generationBatchPlan(visible.map(function(r){return r.id;}));
+  var batchActive=!!state.generation.batchId;
+  h+='<div class="btn-row"><strong>🎨 Batch send:</strong>'+
+    '<button type="button" class="secondary small" data-action="generation-batch-selected"'+
+    (selectedPlan.eligible.length&&!batchActive?"":" disabled")+'>🎨 Generate selected locally ('+
+    selectedPlan.eligible.length+' planned)</button>'+
+    '<button type="button" class="secondary small" data-action="generation-batch-visible"'+
+    (visiblePlan.eligible.length&&!batchActive?"":" disabled")+'>🎨 Generate all visible planned locally ('+
+    visiblePlan.eligible.length+')</button>'+
+    (batchActive?'<button type="button" class="ghost small" data-action="generation-batch-cancel">⏭ Cancel remaining submissions</button>':"")+
+    '<span class="muted small-text">Selected = checked items. All visible = current status filter + build list. '+
+    'Done/skipped/already-running items are skipped with reasons in the batch summary.</span></div>'+
+    (state.generation.batchSummary?'<p class="small-text" role="status">'+
+      esc(state.generation.batchSummary)+'</p>':"");
   if(sel.length){
     h+='<div class="btn-row"><strong>'+sel.length+' selected:</strong>'+
       '<button type="button" class="secondary small" data-action="queue-bulk-status" data-status="planned">● Planned</button>'+
@@ -13178,6 +13390,9 @@ var actions={
   "generation-setup-copy":function(el){
     copyText(GENERATION_SETUP_SNIPPETS[el.getAttribute("data-snippet")]||"",null,el);},
   "generation-generate":function(el){generateQueueItemLocally(el.getAttribute("data-id"));},
+  "generation-batch-selected":function(){generateSelectedQueueItemsLocally();},
+  "generation-batch-visible":function(){generateVisiblePlannedQueueItemsLocally();},
+  "generation-batch-cancel":function(){cancelGenerationBatch();},
   "generation-cancel":function(el){cancelGenerationJob(el.getAttribute("data-id"));},
   "generation-accept":function(el){
     var take=generationTakeById(el.getAttribute("data-id"));
@@ -14570,6 +14785,14 @@ window.AnansiGallery={state:state,renderAll:renderAll,newCatalogue:newCatalogue,
   normalizeGenerationLedger:normalizeGenerationLedger,loadGenerationLedger:loadGenerationLedger,
   saveGenerationLedger:saveGenerationLedger,createGenerationJob:createGenerationJob,
   submitGenerationJob:submitGenerationJob,generateQueueItemLocally:generateQueueItemLocally,
+  generateQueueItemsLocally:generateQueueItemsLocally,
+  generateSelectedQueueItemsLocally:generateSelectedQueueItemsLocally,
+  generateVisiblePlannedQueueItemsLocally:generateVisiblePlannedQueueItemsLocally,
+  cancelGenerationBatch:cancelGenerationBatch,generationBatchPlan:generationBatchPlan,
+  generationBatchById:generationBatchById,
+  generationBatchSummaryText:generationBatchSummaryText,
+  generationActiveJobForQueueItem:generationActiveJobForQueueItem,
+  queueVisibleItems:queueVisibleItems,
   cancelGenerationJob:cancelGenerationJob,acceptGenerationTake:acceptGenerationTake,
   rejectGenerationTake:rejectGenerationTake,restoreGenerationTake:restoreGenerationTake,
   purgeGenerationTrash:purgeGenerationTrash,generationJobById:generationJobById,
