@@ -179,4 +179,5 @@ node tests/prompt-builder-slice2.test.js # heuristic splitter, migration review 
 node tests/prompt-splitter-shapes.test.js # splitter failure shapes: opening leak, garment/posture, attire-noun flag
 node tests/prompt-builder-slice3.test.js # manual builder, assembly, presets, planned stub
 node tests/prompt-builder-slice4.test.js # ensemble/prop modes, presets depth, planned per mode
+node tests/prompt-builder-slice5.test.js # queue management, named build lists, match auto-fill
 ```

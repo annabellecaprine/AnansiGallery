@@ -743,7 +743,8 @@ var state={
     reviewState:"all",favoriteOnly:false,hosted:"all",recipeId:"",
     castCharacterId:"",castSearch:"",sort:"newest",limit:120},
   coverage:{universe:"all",priority:"all",issuesOnly:false,sort:"missing"},
-  importPanel:{recipeId:"",prompt:"",hostedUrl:"",rename:true},
+  importPanel:{recipeId:"",prompt:"",hostedUrl:"",rename:true,buildListId:""},
+  queue:{selected:{},filter:"all",buildListId:"all",feedback:"",editId:"",matchListId:""},
   assetId:null, relinkAssetId:null, assetDraft:null,
   outfitFilter:"all", /* prompt-profile outfit list view filter: all|none|<categoryId> */
   /* Card density: collapsed by default; these maps hold only the
@@ -840,7 +841,7 @@ function newCatalogue(){var t=nowIso(),cats=defaultCategoryDefs();
   trashedAssets:[],nearDupIgnore:[],dupNameIgnore:[],deletedRecords:[],deletedProjects:[],lastUndo:null,
   wardrobe:seedWardrobeOutfits(cats),
   promptPresets:{poses:[],settings:[],interactions:[],compositions:[]},
-  promptMigration:{reviewed:{}},plannedGenerations:[]};}
+  promptMigration:{reviewed:{}},plannedGenerations:[],buildLists:[]};}
 /* ===== Prompt Builder: additive prompt-component schema =====
    (spec v1.0/v1.1 outfits, Bradley Dec 27, 2026) asset.prompt stays the canonical
    assembled string; these fields are components/provenance only.
@@ -1218,14 +1219,16 @@ function normalizePlannedGenerations(v){
     if(typeof r.prompt!=="string"||!r.prompt.trim())return;
     seen[r.id]=true;
     var rec={id:r.id,prompt:r.prompt,
-      status:["planned","generated","imported","dropped"].indexOf(r.status)>=0
-        ?r.status:"planned",
+      status:r.status==="done"||r.status==="generated"||r.status==="imported"?"done"
+        :r.status==="skipped"||r.status==="dropped"?"skipped":"planned",
+      sortOrder:typeof r.sortOrder==="number"&&isFinite(r.sortOrder)?r.sortOrder:out.length,
       mode:["single","ensemble","prop"].indexOf(r.mode)>=0?r.mode:"single",
       pose:promptStr(r.pose),setting:promptStr(r.setting),
       interaction:promptStr(r.interaction),text:promptStr(r.text),
-      subject:promptStr(r.subject),createdAt:promptStr(r.createdAt)};
+      subject:promptStr(r.subject),details:promptStr(r.details),
+      notes:promptStr(r.notes),createdAt:promptStr(r.createdAt)};
     ["characterId","categoryId","recipeId","outfitId","outfitScope",
-     "ensembleId","projectId"]
+     "ensembleId","projectId","buildListId","matchedAssetId"]
       .forEach(function(k){
         if(typeof r[k]==="string"&&r[k])rec[k]=r[k];});
     if(Array.isArray(r.cast)){
@@ -1241,6 +1244,24 @@ function normalizePlannedGenerations(v){
       if(cast.length)rec.cast=cast;}
     out.push(rec);});
   return out;}
+
+/* Named build lists (slice 5, Bradley Dec 27, 2026): a saved, named
+   subset of the planned-generation queue ("Carebear Build List").
+   Items reference the list by buildListId; deleting a list only
+   unassigns its items. Additive; malformed entries dropped. */
+function normalizeBuildLists(v){
+  if(!Array.isArray(v))return [];
+  var seen={},out=[];
+  v.forEach(function(r){
+    if(!r||typeof r!=="object"||Array.isArray(r))return;
+    if(typeof r.id!=="string"||!r.id||seen[r.id])return;
+    if(typeof r.name!=="string"||!r.name.trim())return;
+    seen[r.id]=true;
+    out.push({id:r.id,name:r.name.trim(),createdAt:promptStr(r.createdAt)});});
+  return out;}
+function buildListById(id){
+  return normalizeBuildLists(cat().buildLists).filter(function(l){
+    return l.id===id;})[0]||null;}
 
 /* ===== Prompt Builder slice 2: heuristic migration + review queue =====
    Deterministic splitter for confirmed prompts (observed structure:
@@ -1677,6 +1698,7 @@ function normalizeCatalogue(c){
   c.wardrobe=normalizeWardrobe(c.wardrobe,c.categoryDefs||[]);
   c.promptMigration=normalizePromptMigration(c.promptMigration);
   c.plannedGenerations=normalizePlannedGenerations(c.plannedGenerations);
+  c.buildLists=normalizeBuildLists(c.buildLists);
   c.characters.forEach(function(ch){
     var prof=normalizePromptProfile(ch.promptProfile,c.categoryDefs||[]);
     if(prof)ch.promptProfile=prof;else delete ch.promptProfile;});
@@ -2391,6 +2413,7 @@ function renderAll(){renderToolbar();renderBanners();setSaveStatus();syncToolbar
      state.view==="wardrobe"?wardrobeHtml():
      state.view==="migration"?migrationHtml():
      state.view==="builder"?promptBuilderHtml():
+     state.view==="queue"?queueHtml():
      state.view==="character"&&characterById(state.characterId)?characterHtml():
      state.view==="ensembles"?collectionListHtml("ensemble"):
      state.view==="ensemble"&&ensembleById(state.ensembleId)?collectionDetailHtml("ensemble",ensembleById(state.ensembleId)):
@@ -2476,6 +2499,10 @@ function sidebarHtml(){
         :'<span class="count">done</span>')+
     navItem("nav-builder","🧩 Prompt Builder",state.view==="builder",
       '<span class="count">manual</span>')+
+    navItem("nav-queue","📋 Build queue",state.view==="queue",
+      queuePlannedCount()
+        ?'<span class="badge prompt-needs">● '+queuePlannedCount()+' planned</span>'
+        :'<span class="count">empty</span>')+
     '<h2 style="margin-top:18px">Retrieval</h2>'+
     navItem("nav-search","🔎 Search",state.view==="search",
       '<span class="kbd" aria-hidden="true">/</span>')+
@@ -3914,14 +3941,15 @@ function savePlannedGeneration(){
       return c;});}
   else{
     rec.projectId=b.propProjectId||undefined;
-    rec.subject=b.propSubject;rec.text=b.propText;rec.setting=b.propSetting;}
+    rec.subject=b.propSubject;rec.details=b.propDetails;rec.text=b.propText;rec.setting=b.propSetting;}
   Object.keys(rec).forEach(function(k){if(rec[k]===undefined)delete rec[k];});
+  rec.sortOrder=normalizePlannedGenerations(cat().plannedGenerations).length;
   return mutate(function(){
     cat().plannedGenerations=normalizePlannedGenerations(
       (cat().plannedGenerations||[]).concat([rec]));
   }).then(function(){
     b.feedback="✓ Planned generation saved ("+b.mode+", "+
-      prompt.length+" characters). Queue management is slice 5.";
+      prompt.length+" characters). Manage it in 📋 Build queue.";
     renderAll();return rec;});}
 function builderModeTabsHtml(){
   var b=builderState();
@@ -4104,7 +4132,7 @@ function promptBuilderHtml(){
     esc(b.feedback||"")+'</p>';
   if(planned.length){
     h+='<details><summary>📋 Planned generations ('+planned.length+
-      ') — queue management is slice 5</summary><ul class="builder-field-list small-text">';
+      ') — manage in 📋 Build queue</summary><ul class="builder-field-list small-text">';
     planned.slice(-10).reverse().forEach(function(r){
       var label=r.mode==="ensemble"?"👥 Ensemble":
         r.mode==="prop"?"🧱 "+(r.subject||"Prop / scenery"):
@@ -4115,6 +4143,290 @@ function promptBuilderHtml(){
         esc(r.prompt.slice(0,160))+(r.prompt.length>160?"…":"")+'</li>';});
     h+='</ul></details>';}
   h+='</section></div>';
+  return h;}
+
+/* ===== Prompt Builder slice 5: queue management + build lists =====
+   Planned generations become a managed queue: status planned/done/
+   skipped, reorder, edit, bulk delete behind typed DELETE. Named
+   build lists group queue items for a generation session; batch
+   import can be tagged to a list, then each imported image is
+   matched to a list item — auto-filling prompt/fields after
+   review-and-confirm (Bradley Dec 27, 2026). asset.prompt stays
+   canonical; matching writes the planned prompt into it. */
+function queueItems(){
+  return normalizePlannedGenerations(cat().plannedGenerations)
+    .slice().sort(function(a,b){
+      return (a.sortOrder||0)-(b.sortOrder||0)||
+        String(a.createdAt).localeCompare(String(b.createdAt));});}
+function queuePlannedCount(){
+  return queueItems().filter(function(r){return r.status==="planned";}).length;}
+function queueItemById(id){
+  return queueItems().filter(function(r){return r.id===id;})[0]||null;}
+function queueLabel(r){
+  if(r.mode==="ensemble"){
+    var e=r.ensembleId?ensembleById(r.ensembleId):null;
+    var names=(r.cast||[]).map(function(m){
+      var c=characterById(m.characterId);return c?c.name:"?";}).join(", ");
+    return "👥 "+(e?e.name:"Ensemble")+(names?" — "+names:"");}
+  if(r.mode==="prop")return "🧱 "+(r.subject||"Prop / scenery");
+  var ch=r.characterId?characterById(r.characterId):null;
+  var cd=r.categoryId?categoryById(r.categoryId):null;
+  return "👤 "+(ch?ch.name:"Unknown character")+(cd?" / "+cd.label:"");}
+function queueStatusBadge(r){
+  return r.status==="done"?'<span class="badge">✓ Done</span>'
+    :r.status==="skipped"?'<span class="badge">⏭ Skipped</span>'
+    :'<span class="badge prompt-needs">● Planned</span>';}
+function queueSelectedIds(){
+  return Object.keys(state.queue.selected).filter(function(id){
+    return state.queue.selected[id]&&queueItemById(id);});}
+function saveQueueItems(items){
+  items.forEach(function(r,i){r.sortOrder=i;});
+  cat().plannedGenerations=normalizePlannedGenerations(items);}
+function setQueueStatus(ids,status){
+  if(!ids.length)return Promise.resolve(null);
+  return mutate(function(){
+    saveQueueItems(queueItems().map(function(r){
+      if(ids.indexOf(r.id)>=0)r.status=status;return r;}));
+  }).then(function(){
+    state.queue.feedback="✓ "+ids.length+" item(s) marked "+status+".";
+    renderAll();});}
+function moveQueueItem(id,dir){
+  var items=queueItems(),i=-1;
+  items.forEach(function(r,j){if(r.id===id)i=j;});
+  var j=i+dir;
+  if(i<0||j<0||j>=items.length)return Promise.resolve(null);
+  var tmp=items[i];items[i]=items[j];items[j]=tmp;
+  return mutate(function(){saveQueueItems(items);}).then(function(){
+    renderAll();});}
+function editQueueItem(id,fields){
+  if(!fields||typeof fields.prompt!=="string"||!fields.prompt.trim()){
+    state.queue.feedback="○ Prompt cannot be empty — edit not saved.";
+    renderAll();return Promise.resolve(null);}
+  return mutate(function(){
+    saveQueueItems(queueItems().map(function(r){
+      if(r.id===id){r.prompt=fields.prompt.trim();
+        if(typeof fields.pose==="string")r.pose=fields.pose;
+        if(typeof fields.setting==="string")r.setting=fields.setting;
+        if(typeof fields.notes==="string")r.notes=fields.notes;}
+      return r;}));
+  }).then(function(){
+    state.queue.editId="";state.queue.feedback="✓ Queue item updated.";
+    renderAll();});}
+function deleteQueueItems(ids,typed){
+  if(!ids.length)return Promise.resolve(null);
+  if(ids.length>1&&typed!=="DELETE"){
+    state.queue.feedback="○ Bulk delete needs typed DELETE — nothing deleted.";
+    renderAll();return Promise.resolve(null);}
+  return mutate(function(){
+    saveQueueItems(queueItems().filter(function(r){
+      return ids.indexOf(r.id)<0;}));
+  }).then(function(){
+    ids.forEach(function(id){delete state.queue.selected[id];});
+    state.queue.feedback="✓ Deleted "+ids.length+" queue item(s). "+
+      "Images and catalogue records untouched.";
+    renderAll();});}
+function createBuildList(name,ids){
+  name=(name||"").trim();
+  if(!name){state.queue.feedback="○ Name the build list first.";
+    renderAll();return Promise.resolve(null);}
+  var list={id:uid(),name:name,createdAt:nowIso()};
+  return mutate(function(){
+    cat().buildLists=normalizeBuildLists(cat().buildLists).concat([list]);
+    if(ids&&ids.length)saveQueueItems(queueItems().map(function(r){
+      if(ids.indexOf(r.id)>=0)r.buildListId=list.id;return r;}));
+  }).then(function(){
+    state.queue.feedback="✓ Build list “"+name+"” created"+
+      (ids&&ids.length?" with "+ids.length+" item(s)":"")+".";
+    renderAll();return list;});}
+function assignQueueToBuildList(ids,listId){
+  if(!ids.length)return Promise.resolve(null);
+  return mutate(function(){
+    saveQueueItems(queueItems().map(function(r){
+      if(ids.indexOf(r.id)>=0){
+        if(listId)r.buildListId=listId;else delete r.buildListId;}
+      return r;}));
+  }).then(function(){
+    var l=listId?buildListById(listId):null;
+    state.queue.feedback="✓ "+ids.length+" item(s) "+
+      (l?"assigned to “"+l.name+"”.":"removed from build lists.");
+    renderAll();});}
+function deleteBuildList(id){
+  var l=buildListById(id);if(!l)return Promise.resolve(null);
+  return mutate(function(){
+    cat().buildLists=normalizeBuildLists(cat().buildLists)
+      .filter(function(x){return x.id!==id;});
+    saveQueueItems(queueItems().map(function(r){
+      if(r.buildListId===id)delete r.buildListId;return r;}));
+  }).then(function(){
+    if(state.queue.buildListId===id)state.queue.buildListId="all";
+    state.queue.feedback="✓ Build list “"+l.name+
+      "” deleted; its items stay in the queue unassigned.";
+    renderAll();});}
+/* Clean batch export: numbered prompts only, ready to paste into an
+   external generator. Planned items by default. */
+function exportBuildListText(listId,includeAll){
+  var items=queueItems().filter(function(r){
+    return (listId==="all"||(listId==="none"?!r.buildListId
+      :r.buildListId===listId))&&(includeAll||r.status==="planned");});
+  var l=listId&&listId!=="all"&&listId!=="none"?buildListById(listId):null;
+  var head=(l?l.name:"Build queue")+" — "+items.length+" prompt(s)";
+  return head+"\n\n"+items.map(function(r,i){
+    return (i+1)+". ["+queueLabel(r).replace(/^[^ ]+ /,"")+"]\n"+r.prompt;
+  }).join("\n\n");}
+function queueMatchSummary(item,asset){
+  return "Match “"+asset.title+"” to "+queueLabel(item)+
+    "? Auto-fill: prompt ("+item.prompt.length+" chars)"+
+    (item.pose?", pose":"")+(item.setting?", setting":"")+
+    (item.text?", text":"")+(item.interaction?", interaction":"")+
+    (item.recipeId?", recipe":"")+
+    ". Item marked ✓ Done. Existing asset prompt "+
+    (asset.prompt&&asset.prompt.trim()
+      ?"will be replaced — review first.":"is empty.");}
+/* Review-and-confirm match: caller confirms via dialog first. */
+function applyQueueMatch(itemId,assetId){
+  var item=queueItemById(itemId),asset=assetById(assetId);
+  if(!item||!asset)return Promise.resolve(null);
+  return mutate(function(){
+    var a=assetById(assetId);
+    a.prompt=item.prompt;
+    if(item.recipeId)a.recipeId=item.recipeId;
+    var parts=normalizePromptParts({pose:item.pose,setting:item.setting,
+      text:item.text,interaction:item.interaction,
+      cast:item.cast?item.cast.map(function(m){
+        var c={characterId:m.characterId,placement:m.placement};
+        if(m.foreground)c.foreground=true;return c;}):undefined,
+      assembledFrom:{characterId:item.characterId,
+        categoryId:item.categoryId,recipeId:item.recipeId}});
+    if(parts)a.promptParts=parts;
+    var castIds=item.mode==="ensemble"
+      ?(item.cast||[]).map(function(m){return m.characterId;})
+      :item.characterId?[item.characterId]:[];
+    castIds.forEach(function(cid){
+      if(characterById(cid)&&!cat().assetCharacters.some(function(x){
+        return x.assetId===assetId&&x.characterId===cid;}))
+        cat().assetCharacters.push({assetId:assetId,characterId:cid});});
+    saveQueueItems(queueItems().map(function(r){
+      if(r.id===itemId){r.status="done";r.matchedAssetId=assetId;}
+      return r;}));
+  }).then(function(){
+    state.queue.feedback="✓ Matched — prompt and fields auto-filled, "+
+      "item marked ✓ Done.";
+    renderAll();return asset;});}
+function queueMatchCandidates(){
+  /* Assets still needing a prompt first, then most recent. */
+  return cat().assets.slice().sort(function(a,b){
+    var ae=a.prompt&&a.prompt.trim()?1:0,be=b.prompt&&b.prompt.trim()?1:0;
+    return ae-be||String(b.importedAt).localeCompare(String(a.importedAt));
+  }).slice(0,60);}
+function queueHtml(){
+  var q=state.queue,items=queueItems(),lists=normalizeBuildLists(cat().buildLists);
+  var counts={planned:0,done:0,skipped:0};
+  items.forEach(function(r){counts[r.status]++;});
+  var visible=items.filter(function(r){
+    if(q.filter!=="all"&&r.status!==q.filter)return false;
+    if(q.buildListId==="none")return !r.buildListId;
+    if(q.buildListId!=="all")return r.buildListId===q.buildListId;
+    return true;});
+  var sel=queueSelectedIds();
+  var h='<div class="detail-head"><h1>📋 Build queue</h1>'+
+    '<span class="badge prompt-needs">● '+counts.planned+' planned</span>'+
+    '<span class="badge">✓ '+counts.done+' done</span>'+
+    '<span class="badge">⏭ '+counts.skipped+' skipped</span></div>'+
+    '<p class="muted" style="margin-top:0">Planned generations from the '+
+    '🧩 Prompt Builder. Group them into named build lists, export clean '+
+    'batch prompts, generate externally, then match imported images back '+
+    'to items — prompt and fields auto-fill after review.</p>'+
+    '<p class="muted small-text" role="status">'+esc(q.feedback||"")+'</p>';
+  /* Build lists */
+  h+='<section class="panel"><h2>🗂 Build lists</h2>';
+  if(lists.length){
+    h+='<ul class="builder-field-list">';
+    lists.forEach(function(l){
+      var mine=items.filter(function(r){return r.buildListId===l.id;});
+      var planned=mine.filter(function(r){return r.status==="planned";}).length;
+      h+='<li><strong>'+esc(l.name)+'</strong> · '+mine.length+' item(s) · '+
+        planned+' planned '+
+        '<button type="button" class="secondary small" data-action="queue-filter-list" data-id="'+esc(l.id)+'">View</button> '+
+        '<button type="button" class="secondary small" data-action="queue-export-list" data-id="'+esc(l.id)+'">📋 Export prompts</button> '+
+        '<button type="button" class="ghost small" data-action="queue-delete-list" data-id="'+esc(l.id)+'">Delete list</button></li>';});
+    h+='</ul>';
+  }else h+='<p class="muted small-text">○ No build lists yet — select queue '+
+    'items below, name the list, create it.</p>';
+  h+='<div class="btn-row"><input id="queue-new-list" '+
+    'placeholder="New build list name (e.g. Carebear Build List)" '+
+    'aria-label="New build list name" style="min-width:280px">'+
+    '<button type="button" class="secondary" data-action="queue-create-list">'+
+    '🗂 Create from selection ('+sel.length+')</button></div></section>';
+  /* Filters + bulk bar */
+  h+='<section class="panel"><div class="btn-row" role="tablist" aria-label="Queue status filter">'+
+    [["all","All"],["planned","● Planned"],["done","✓ Done"],["skipped","⏭ Skipped"]]
+    .map(function(f){
+      return '<button type="button" class="'+(q.filter===f[0]?"secondary":"ghost")+
+        '" data-action="queue-filter" data-filter="'+f[0]+'" aria-pressed="'+
+        (q.filter===f[0])+'">'+f[1]+'</button>';}).join("")+
+    '<label>Build list <select id="queue-list-filter">'+
+    '<option value="all"'+(q.buildListId==="all"?" selected":"")+'>All lists</option>'+
+    '<option value="none"'+(q.buildListId==="none"?" selected":"")+'>○ No list</option>'+
+    lists.map(function(l){
+      return '<option value="'+esc(l.id)+'"'+(q.buildListId===l.id?" selected":"")+'>'+
+        esc(l.name)+'</option>';}).join("")+'</select></label>'+
+    '<button type="button" class="secondary small" data-action="queue-export-list" data-id="'+esc(q.buildListId)+'">📋 Export visible prompts</button></div>';
+  if(sel.length){
+    h+='<div class="btn-row"><strong>'+sel.length+' selected:</strong>'+
+      '<button type="button" class="secondary small" data-action="queue-bulk-status" data-status="planned">● Planned</button>'+
+      '<button type="button" class="secondary small" data-action="queue-bulk-status" data-status="done">✓ Done</button>'+
+      '<button type="button" class="secondary small" data-action="queue-bulk-status" data-status="skipped">⏭ Skipped</button>'+
+      '<select id="queue-assign-list" aria-label="Assign selected to build list">'+
+      '<option value="">○ No list</option>'+
+      lists.map(function(l){return '<option value="'+esc(l.id)+'">'+esc(l.name)+'</option>';}).join("")+
+      '</select><button type="button" class="secondary small" data-action="queue-assign">Assign</button>'+
+      '<input id="queue-delete-typed" placeholder="Type DELETE for bulk delete" aria-label="Type DELETE to confirm bulk delete">'+
+      '<button type="button" class="danger small" data-action="queue-bulk-delete">🗑 Delete selected</button></div>';}
+  if(!visible.length)
+    h+='<div class="empty-state"><p>○ Nothing here — save planned '+
+      'generations from the 🧩 Prompt Builder, or change the filter.</p></div>';
+  var candidates=queueMatchCandidates();
+  visible.forEach(function(r,idx){
+    var l=r.buildListId?buildListById(r.buildListId):null;
+    var matched=r.matchedAssetId?assetById(r.matchedAssetId):null;
+    h+='<div class="outfit-card"><div class="btn-row" style="align-items:center">'+
+      '<input type="checkbox" data-queue-select="'+esc(r.id)+'"'+
+      (q.selected[r.id]?" checked":"")+' aria-label="Select queue item">'+
+      '<strong class="grow">'+esc(queueLabel(r))+'</strong>'+queueStatusBadge(r)+
+      (l?'<span class="badge">🗂 '+esc(l.name)+'</span>':"")+
+      (matched?'<span class="badge">🔗 '+esc(matched.title)+'</span>':"")+
+      '<button type="button" class="ghost small" data-action="queue-move" data-id="'+esc(r.id)+'" data-dir="-1" aria-label="Move up">↑</button>'+
+      '<button type="button" class="ghost small" data-action="queue-move" data-id="'+esc(r.id)+'" data-dir="1" aria-label="Move down">↓</button></div>'+
+      '<p class="small-text" style="margin:6px 0">'+esc(r.prompt.slice(0,240))+
+      (r.prompt.length>240?"…":"")+'</p>'+
+      (r.notes?'<p class="muted small-text">📝 '+esc(r.notes)+'</p>':"")+
+      '<div class="btn-row">'+
+      '<button type="button" class="secondary small" data-action="queue-copy" data-id="'+esc(r.id)+'">📋 Copy prompt</button>'+
+      '<button type="button" class="ghost small" data-action="queue-status" data-id="'+esc(r.id)+'" data-status="done">✓ Done</button>'+
+      '<button type="button" class="ghost small" data-action="queue-status" data-id="'+esc(r.id)+'" data-status="skipped">⏭ Skip</button>'+
+      '<button type="button" class="ghost small" data-action="queue-status" data-id="'+esc(r.id)+'" data-status="planned">● Re-plan</button>'+
+      '<button type="button" class="ghost small" data-action="queue-edit" data-id="'+esc(r.id)+'">✎ Edit</button>'+
+      '<button type="button" class="ghost small" data-action="queue-delete" data-id="'+esc(r.id)+'">🗑 Delete</button></div>';
+    if(q.editId===r.id){
+      h+='<div class="field"><label for="queue-edit-prompt">Prompt</label>'+
+        '<textarea id="queue-edit-prompt" rows="5">'+esc(r.prompt)+'</textarea></div>'+
+        '<div class="grid2"><div class="field"><label for="queue-edit-pose">Pose</label>'+
+        '<input id="queue-edit-pose" value="'+esc(r.pose||"")+'"></div>'+
+        '<div class="field"><label for="queue-edit-setting">Setting</label>'+
+        '<input id="queue-edit-setting" value="'+esc(r.setting||"")+'"></div></div>'+
+        '<div class="field"><label for="queue-edit-notes">Notes</label>'+
+        '<input id="queue-edit-notes" value="'+esc(r.notes||"")+'"></div>'+
+        '<div class="btn-row"><button type="button" data-action="queue-edit-save" data-id="'+esc(r.id)+'">✓ Save edit</button>'+
+        '<button type="button" class="ghost" data-action="queue-edit-cancel">Cancel</button></div>';}
+    if(r.status==="planned"&&candidates.length){
+      h+='<div class="btn-row"><label>🔗 Match imported image <select id="queue-match-'+esc(r.id)+'">'+
+        candidates.map(function(a){
+          return '<option value="'+esc(a.id)+'">'+esc(a.title)+
+            (a.prompt&&a.prompt.trim()?" (has prompt)":" (no prompt)")+'</option>';}).join("")+
+        '</select></label><button type="button" class="secondary small" '+
+        'data-action="queue-match" data-id="'+esc(r.id)+'">Review &amp; match…</button></div>';}
+    h+='</div>';});
+  h+='</section>';
   return h;}
 
 /* Wardrobe management view (spec v1.2): universal + team shared
@@ -4511,6 +4823,14 @@ function importPanelHtml(dest){
     '<div class="field"><label for="imp-recipe">Generation recipe</label><select id="imp-recipe">'+recipeOptions(p.recipeId,true)+'</select></div>'+
     '<div class="field"><label for="imp-url">Hosted URL <span class="faint">(single file only)</span></label>'+
     '<input id="imp-url" placeholder="https://…" value="'+esc(p.hostedUrl)+'"></div></div>'+
+    (normalizeBuildLists(cat().buildLists).length
+      ?'<div class="field"><label for="imp-build-list">🗂 This batch is build-list images '+
+       '<span class="faint">(tag batch, then match each image to its list item)</span></label>'+
+       '<select id="imp-build-list"><option value="">○ Not a build-list batch</option>'+
+       normalizeBuildLists(cat().buildLists).map(function(l){
+         return '<option value="'+esc(l.id)+'"'+
+           (p.buildListId===l.id?" selected":"")+'>'+esc(l.name)+'</option>';}).join("")+
+       '</select></div>':"")+
     '<div class="field"><label for="imp-prompt">Generation prompt <span class="faint">(optional, applied to batch)</span></label>'+
     '<textarea id="imp-prompt" rows="3" placeholder="Paste the prompt that made this batch…">'+esc(p.prompt)+'</textarea></div>'+
     '<div class="check-row"><input type="checkbox" id="imp-rename"'+(p.rename?" checked":"")+'>'+
@@ -4546,6 +4866,23 @@ function importResultsHtml(){
   }
   if(r.failed.length)h+='<p style="margin:10px 0 4px"><strong>Failed:</strong></p><ul>'+
     r.failed.map(function(f){return "<li><code>"+esc(f.fileName)+"</code> — "+esc(f.reason)+"</li>";}).join("")+"</ul>";
+  if(state.queue.matchListId&&r.imported.length){
+    var ml=buildListById(state.queue.matchListId);
+    var open=queueItems().filter(function(x){
+      return x.buildListId===state.queue.matchListId&&x.status==="planned";});
+    h+='<p style="margin:10px 0 4px"><strong>🗂 Match to “'+
+      esc(ml?ml.name:"build list")+'” items</strong> — click the list item '+
+      'for each image; prompt and fields auto-fill after review:</p>';
+    if(!open.length)h+='<p class="muted small-text">✓ No planned items left in this list.</p>';
+    r.imported.forEach(function(imp){
+      if(!imp.assetId)return;
+      h+='<div class="btn-row"><span>'+esc(imp.title)+'</span>'+
+        '<select id="queue-match-'+esc(imp.assetId)+'" aria-label="Build list item for '+esc(imp.title)+'">'+
+        open.map(function(x){
+          return '<option value="'+esc(x.id)+'">'+esc(queueLabel(x))+'</option>';}).join("")+
+        '</select><button type="button" class="secondary small" '+
+        'data-action="queue-match-import" data-id="'+esc(imp.assetId)+
+        '">Review &amp; match…</button></div>';});}
   h+='<div class="btn-row" style="margin-top:10px"><button type="button" class="ghost small" data-action="dismiss-import">Dismiss results</button></div></div>';
   return h;
 }
@@ -6057,6 +6394,8 @@ function syncImportPanel(){
   if(u)state.importPanel.hostedUrl=u.value.trim();
   if(p)state.importPanel.prompt=p.value;
   if(rn)state.importPanel.rename=rn.checked;
+  var bl=$("imp-build-list");
+  if(bl)state.importPanel.buildListId=bl.value;
 }
 function makeThumbnail(file){
   if(typeof createImageBitmap!=="function")return Promise.reject(new Error("createImageBitmap unavailable."));
@@ -6130,7 +6469,8 @@ function importFiles(fileList){
   syncImportPanel();
   var files=Array.prototype.slice.call(fileList);
   var panel={recipeId:state.importPanel.recipeId,prompt:state.importPanel.prompt,
-    hostedUrl:state.importPanel.hostedUrl,rename:state.importPanel.rename};
+    hostedUrl:state.importPanel.hostedUrl,rename:state.importPanel.rename,
+    buildListId:state.importPanel.buildListId||""};
   return withFileOp("Importing "+files.length+" image(s)",function(){
     return importFilesInternal(files,dest,panel);});}
 function importFilesInternal(files,dest,panel){
@@ -6164,7 +6504,14 @@ function importFilesInternal(files,dest,panel){
       return cleanup0.then(function(){
         state.cat=before;buildSearchIndex();renderAll();return results;});}
     return saveCatalogue().then(function(){
-      results._written=[];renderAll();return results;
+      results._written=[];
+      if(panel.buildListId&&results.imported.length){
+        var bl=buildListById(panel.buildListId);
+        state.queue.matchListId=panel.buildListId;
+        results.notes.push("🗂 Batch tagged to build list “"+
+          (bl?bl.name:panel.buildListId)+"” — match each image to its "+
+          "list item below or in 📋 Build queue.");}
+      renderAll();return results;
     }).catch(function(err){
       /* Roll the whole batch back: remove written copies + thumbnails and
          restore the catalogue snapshot, so a failed save never leaves
@@ -6248,7 +6595,7 @@ function importOne(file,dest,panel,batchSize,results){
             collectionId:dest.collectionId,categoryId:dest.categoryId,isPrimary:true});
           dest.castIds.forEach(function(cid){
             cat().assetCharacters.push({assetId:assetId,characterId:cid});});
-          results.imported.push({fileName:file.name,title:title,path:asset.localRelativePath});
+          results.imported.push({fileName:file.name,title:title,path:asset.localRelativePath,assetId:assetId});
         };
         if(thumb.blob){
           written.thumbParts=[META_DIR,"thumbs",assetId+".webp"];
@@ -11525,6 +11872,72 @@ var actions={
     copyText(builderAssembledPrompt(),
       document.getElementById("builder-feedback"),el);},
   "builder-plan":function(){savePlannedGeneration();},
+  "nav-queue":function(){state.view="queue";state.importResults=null;
+    renderAll();window.scrollTo(0,0);},
+  "queue-filter":function(el){state.queue.filter=el.getAttribute("data-filter");
+    renderAll();},
+  "queue-filter-list":function(el){state.queue.buildListId=el.getAttribute("data-id");
+    state.queue.filter="all";renderAll();},
+  "queue-create-list":function(){
+    var n=$("queue-new-list");
+    createBuildList(n?n.value:"",queueSelectedIds());},
+  "queue-delete-list":function(el){
+    var l=buildListById(el.getAttribute("data-id"));
+    confirmDialog("Delete build list?",
+      "<p>Delete “"+esc(l?l.name:"")+"”? Its items stay in the queue "+
+      "unassigned; nothing else is deleted.</p>","Delete list",true)
+      .then(function(ok){if(ok)deleteBuildList(el.getAttribute("data-id"));});},
+  "queue-export-list":function(el,ev){
+    copyText(exportBuildListText(el.getAttribute("data-id")||"all"),null,el);},
+  "queue-bulk-status":function(el){
+    setQueueStatus(queueSelectedIds(),el.getAttribute("data-status"));},
+  "queue-assign":function(){
+    var sel=$("queue-assign-list");
+    assignQueueToBuildList(queueSelectedIds(),sel?sel.value:"");},
+  "queue-bulk-delete":function(){
+    var t=$("queue-delete-typed");
+    deleteQueueItems(queueSelectedIds(),t?t.value.trim():"");},
+  "queue-status":function(el){
+    setQueueStatus([el.getAttribute("data-id")],el.getAttribute("data-status"));},
+  "queue-move":function(el){
+    moveQueueItem(el.getAttribute("data-id"),Number(el.getAttribute("data-dir")));},
+  "queue-copy":function(el){
+    var r=queueItemById(el.getAttribute("data-id"));
+    if(r)copyText(r.prompt,null,el);},
+  "queue-edit":function(el){state.queue.editId=el.getAttribute("data-id");renderAll();},
+  "queue-edit-cancel":function(){state.queue.editId="";renderAll();},
+  "queue-edit-save":function(el){
+    editQueueItem(el.getAttribute("data-id"),{
+      prompt:$("queue-edit-prompt")?$("queue-edit-prompt").value:"",
+      pose:$("queue-edit-pose")?$("queue-edit-pose").value:"",
+      setting:$("queue-edit-setting")?$("queue-edit-setting").value:"",
+      notes:$("queue-edit-notes")?$("queue-edit-notes").value:""});},
+  "queue-delete":function(el){
+    var r=queueItemById(el.getAttribute("data-id"));
+    confirmDialog("Delete queue item?",
+      "<p>Delete this planned generation ("+esc(r?queueLabel(r):"")+
+      ")? Images and catalogue records are untouched.</p>","Delete item",true)
+      .then(function(ok){if(ok)deleteQueueItems([el.getAttribute("data-id")],"DELETE");});},
+  "queue-match-import":function(el){
+    var sel=$("queue-match-"+el.getAttribute("data-id"));
+    var item=sel?queueItemById(sel.value):null;
+    var asset=assetById(el.getAttribute("data-id"));
+    if(!item||!asset)return;
+    confirmDialog("Match image to build-list item?",
+      "<p>"+esc(queueMatchSummary(item,asset))+"</p>"+
+      "<details><summary>Prompt that will auto-fill</summary><p class=\"small-text\">"+
+      esc(item.prompt)+"</p></details>","✓ Confirm match",false)
+      .then(function(ok){if(ok)applyQueueMatch(item.id,asset.id);});},
+  "queue-match":function(el){
+    var item=queueItemById(el.getAttribute("data-id"));
+    var sel=$("queue-match-"+el.getAttribute("data-id"));
+    var asset=sel?assetById(sel.value):null;
+    if(!item||!asset)return;
+    confirmDialog("Match image to build-list item?",
+      "<p>"+esc(queueMatchSummary(item,asset))+"</p>"+
+      "<details><summary>Prompt that will auto-fill</summary><p class=\"small-text\">"+
+      esc(item.prompt)+"</p></details>","✓ Confirm match",false)
+      .then(function(ok){if(ok)applyQueueMatch(item.id,asset.id);});},
   "builder-mode":function(el){
     syncBuilderFromDom();state.builder.mode=el.getAttribute("data-mode");
     state.builder.feedback="";builderEnsureSelection();renderAll();},
@@ -12464,6 +12877,10 @@ document.addEventListener("change",function(ev){
       }).catch(function(err){done("✕ "+errText(err));});
     }
     return;}
+  var qSel=ev.target.getAttribute?ev.target.getAttribute("data-queue-select"):null;
+  if(qSel){state.queue.selected[qSel]=!!ev.target.checked;renderAll();return;}
+  if(ev.target.id==="queue-list-filter"){
+    state.queue.buildListId=ev.target.value;renderAll();return;}
   var gsKey=ev.target.getAttribute?ev.target.getAttribute("data-grid-sort"):null;
   if(gsKey){state.gridSorts[gsKey]=ev.target.value;saveGridSorts();renderAll();return;}
   if(ev.target.id==="roster-sort"){state.sort=ev.target.value;renderAll();}
@@ -12832,6 +13249,14 @@ window.AnansiGallery={state:state,renderAll:renderAll,newCatalogue:newCatalogue,
   promptBuilderHtml:promptBuilderHtml,openPromptBuilder:openPromptBuilder,
   syncBuilderFromDom:syncBuilderFromDom,saveBuilderPreset:saveBuilderPreset,
   savePlannedGeneration:savePlannedGeneration,
+  normalizeBuildLists:normalizeBuildLists,buildListById:buildListById,
+  queueItems:queueItems,queuePlannedCount:queuePlannedCount,
+  queueItemById:queueItemById,queueLabel:queueLabel,queueHtml:queueHtml,
+  setQueueStatus:setQueueStatus,moveQueueItem:moveQueueItem,
+  editQueueItem:editQueueItem,deleteQueueItems:deleteQueueItems,
+  createBuildList:createBuildList,assignQueueToBuildList:assignQueueToBuildList,
+  deleteBuildList:deleteBuildList,exportBuildListText:exportBuildListText,
+  queueMatchSummary:queueMatchSummary,applyQueueMatch:applyQueueMatch,
   splitPromptHeuristic:splitPromptHeuristic,migrationSentences:migrationSentences,
   migrationPromptIsPlaceholder:migrationPromptIsPlaceholder,
   normalizePromptMigration:normalizePromptMigration,
