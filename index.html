@@ -8352,6 +8352,14 @@ function coverageHtml(){
   var h='<div class="roster-head"><h1>▦ Coverage</h1>'+
     '<span class="badge">✓ '+complete+' complete</span>'+
     '<span class="badge issue">○ '+missingSlots+' missing slots</span></div>';
+  var placedArt=cat().assets.length,profReview=profileReadinessAudit().counts;
+  h+='<div class="filter-bar" aria-label="Coverage stats">'
+    +'<span class="badge">👤 '+data.rows.length+' characters</span>'
+    +'<span class="badge">🖼 '+placedArt+' placed art</span>'
+    +'<span class="badge">✓ '+complete+' complete</span>'
+    +'<span class="badge issue">○ '+missingSlots+' missing slots</span>'
+    +'<span class="badge">🩺 '+(profReview.needs+profReview.missing)+' profiles to review</span>'
+    +'<span class="muted small-text">Legend: ✓ count = art present · 0 — missing = assigned, empty · — not assigned</span></div>';
   h+='<details class="coverage-intro"><summary>Characters × categories — empty categories are a '+
     'to-do list for the next generation session, not a failure. How coverage counts…</summary>'+
     '<p class="muted small-text">Counts include primary <em>and</em> secondary/reference placements — art counts where '+
@@ -8387,7 +8395,7 @@ function coverageHtml(){
     data.columns.map(function(c){
       return '<th scope="col">'+esc(c.label)+(c.isDefault?"":' <span class="faint">(custom)</span>')+'</th>';}).join("")+
     '</tr></thead><tbody>';
-  data.rows.forEach(function(row){
+  data.rows.slice(0,150).forEach(function(row){
     var c=row.character;
     var u=c.universeId?universeById(c.universeId):null;
     var pri=c.priority||"Normal";
@@ -8414,6 +8422,7 @@ function coverageHtml(){
           '">🧩 Build</button>')+'</td>';});
     h+='</tr>';});
   h+='</tbody></table></div>';
+  if(data.rows.length>150)h+='<p class="muted small-text">Showing first 150 of '+data.rows.length+' — filter by universe/priority to narrow (353-row performance guard).</p>';
   return h;}
 function issuesHtml(){
   var all=flaggedCharacters();
