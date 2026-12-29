@@ -205,7 +205,20 @@ readiness audit now checks trait rows first and labels legacy fallback
 evidence; Prompt Builder shows a form picker only when a character has
 more than one form, and planned generations record `formId` / `formName`
 (single and ensemble cast). LLM filling of Short boxes is a later layer;
-existing LLM polish still never receives identity fields.
+existing LLM polish still never receives identity fields. Broad profile
+repopulation import lives in **🩺 Audit → 🩺 Profile readiness →
+⬆ Import trait profile proposals**: choose a merged candidate JSON
+(for example `profile-rebuild-merged-candidate-v3.json`), preview
+matched / unmatched / OC set-aside / conflicts / row and outfit
+changes, keep **Include OC / set-aside records** off for the default
+non-OC pass, type `IMPORT`, then Apply. Merge semantics are
+promptProfile-only: blank trait rows fill, differing non-blank rows
+replace only for high-confidence / evidence-backed proposals,
+hand-polished appearance prose is preserved, outfits merge by id/name
+with existing outfits preserved, and assets / character identity /
+universes are never touched. Apply uses the existing gated catalogue
+save, which writes backups, bumps revision, and rolls back on save
+failure.
 
 - Specification: [docs/AnansiGallery-V1.2-Project-Specification.md](docs/AnansiGallery-V1.2-Project-Specification.md)
 - App: `index.html` (serve from HTTPS or `http://localhost` in Chrome/Edge;
@@ -236,6 +249,7 @@ node tests/prompt-splitter-shapes.test.js # splitter failure shapes: opening lea
 node tests/prompt-builder-slice3.test.js # manual builder, assembly, presets, planned stub
 node tests/profile-readiness-audit.test.js # profile readiness anchors, age risk, export
 node tests/trait-fields-profile.test.js # forms, trait boxes, proposal, builder form selection
+node tests/profile-proposal-import.test.js # candidate validation, preview, OC set-aside, merge/apply
 node tests/prompt-builder-slice4.test.js # ensemble/prop modes, presets depth, planned per mode
 node tests/prompt-builder-slice5.test.js # queue management, named build lists, match auto-fill
 node tests/prompt-builder-slice6.test.js # LLM polish: Side A, proposal accept/reject, mock fetch

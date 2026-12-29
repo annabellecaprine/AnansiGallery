@@ -1689,7 +1689,7 @@ function profileAuditHtml(){
     '<button type="button" class="secondary" data-action="profile-audit-download">'+
     '⬇ Download audit (.md)</button></div>'+
     '<p class="muted small-text" id="profile-audit-feedback" role="status">'+
-    esc(ui.feedback||"")+"</p>";
+    esc(ui.feedback||"")+"</p>"+profileImportHtml();
   if(!rows.length)
     return h+'<div class="empty-state"><p>○ No characters match this filter/search.</p></div>';
   rows.forEach(function(r){
@@ -1712,6 +1712,289 @@ function profileAuditHtml(){
           esc(promptProfileOf(ch).appearance)+"</p>":"")+
       "</details>";});
   return h;}
+/* ===== Trait profile proposal import (broad repopulation) =====
+   Preview first, typed IMPORT, promptProfile-only merge. OC/set-aside
+   records are excluded by default and require explicit opt-in. The
+   apply path uses mutate(), so the existing gated save writes
+   catalogue backups, bumps revision, and rolls back on save failure. */
+function profileImportState(){
+  if(!state.profileImport)state.profileImport={candidate:null,fileName:"",
+    preview:null,selected:{},includeSetAside:false,confirmText:"",
+    feedback:""};
+  return state.profileImport;}
+function validateProfileProposalCandidate(data){
+  var list=Array.isArray(data)?data:(data&&Array.isArray(data.characters)
+    ?data.characters:null);
+  if(!list)return {ok:false,error:"Candidate JSON must be an array or an object with characters[].",characters:[]};
+  var seen={},characters=[],invalid=0,duplicates=0;
+  list.forEach(function(entry){
+    if(!entry||typeof entry!=="object"||Array.isArray(entry)||
+       typeof entry.id!=="string"||!entry.id.trim()||
+       !entry.promptProfile||typeof entry.promptProfile!=="object"||
+       Array.isArray(entry.promptProfile)){invalid++;return;}
+    var id=entry.id.trim();
+    if(seen[id]){duplicates++;return;}
+    seen[id]=true;characters.push(entry);});
+  if(!characters.length)return {ok:false,
+    error:"No valid character proposals found (each needs id + promptProfile).",
+    characters:[],invalid:invalid,duplicates:duplicates};
+  return {ok:true,error:"",characters:characters,invalid:invalid,
+    duplicates:duplicates,summary:(data&&data.summary)||null};}
+function profileProposalSetAside(entry){
+  if(!entry)return false;
+  if(entry.setAside===true)return true;
+  var cls=String(entry.classification||
+    (entry.mergeMetadata&&entry.mergeMetadata.ocClassification)||"")
+    .toLowerCase();
+  return cls==="oc"||cls==="uncertain";}
+function profileProposalEvidence(entry){
+  var meta=(entry&&entry.mergeMetadata)||{};
+  return !!(meta.evidence||meta.bradleyRulings&&meta.bradleyRulings.length||
+    meta.specialPhrasingPreserve);}
+function mergePromptProfileProposal(existingProfile,candidateEntry,categoryDefs){
+  var existing=normalizePromptProfile(existingProfile,categoryDefs)||
+    {appearance:"",signature:"",palette:"",forms:[defaultPromptForm()],outfits:[]};
+  var candidateRaw=(candidateEntry&&candidateEntry.promptProfile)||{};
+  var candidate=normalizePromptProfile(candidateRaw,categoryDefs)||
+    {appearance:"",signature:"",palette:"",forms:[defaultPromptForm()],outfits:[]};
+  var meta=(candidateEntry&&candidateEntry.mergeMetadata)||{};
+  var highConfidence=candidateRaw.confidence==="high"||
+    meta.confidence==="high"||profileProposalEvidence(candidateEntry);
+  var stats={rowsFilled:0,rowsReplaced:0,rowsSkipped:0,outfitsAdded:0,
+    outfitsUpdated:0,outfitsSkipped:0,formsAdded:0,conflicts:
+    Array.isArray(meta.conflicts)?meta.conflicts.length:0};
+  var forms=deepClone(existing.forms);
+  candidate.forms.forEach(function(cForm){
+    var form=forms.filter(function(f){return f.id===cForm.id;})[0]||
+      forms.filter(function(f){
+        return f.name.trim().toLowerCase()===
+          cForm.name.trim().toLowerCase();})[0];
+    if(!form){form=deepClone(cForm);forms.push(form);stats.formsAdded++;
+      stats.rowsFilled+=(cForm.traits||[]).filter(function(r){
+        return promptStr(r.short).trim()||promptStr(r.long).trim();}).length;
+      return;}
+    (cForm.traits||[]).forEach(function(cRow){
+      var row=(form.traits||[]).filter(function(r){return r.id===cRow.id;})[0]||
+        (form.traits||[]).filter(function(r){
+          return standardTraitKeyForRow(r)&&
+            standardTraitKeyForRow(r)===standardTraitKeyForRow(cRow);})[0]||
+        (form.traits||[]).filter(function(r){
+          return r.trait.trim().toLowerCase()===
+            cRow.trait.trim().toLowerCase();})[0];
+      if(!row){form.traits.push(deepClone(cRow));
+        if(promptStr(cRow.short).trim()||promptStr(cRow.long).trim())
+          stats.rowsFilled++;return;}
+      ["short","long"].forEach(function(field){
+        var next=promptStr(cRow[field]).trim(),current=promptStr(row[field]).trim();
+        if(!next||next===current)return;
+        if(!current){row[field]=next;stats.rowsFilled++;}
+        else if(highConfidence){row[field]=next;stats.rowsReplaced++;}
+        else stats.rowsSkipped++;});});
+    var generated=generatedAppearanceProse(form);
+    if(form.appearanceModifiedFromTraits&&promptStr(form.appearanceProse).trim()){
+      /* Hand-polished prose is preserved. */
+    }else if(promptStr(cForm.appearanceProse).trim()&&
+       (!promptStr(form.appearanceProse).trim()||highConfidence)){
+      form.appearanceProse=promptStr(cForm.appearanceProse);
+    }else if(generated){
+      form.appearanceProse=generated;
+    }
+    form.appearanceModifiedFromTraits=!!(
+      promptStr(form.appearanceProse).trim()&&generated.trim()&&
+      promptStr(form.appearanceProse).trim().replace(/\s+/g," ")!==
+        generated.trim().replace(/\s+/g," "));});
+  var outfits=deepClone(existing.outfits||[]);
+  var defs=Array.isArray(categoryDefs)?categoryDefs:[];
+  (candidate.outfits||[]).forEach(function(cOutfit){
+    var outfit=deepClone(cOutfit);
+    if(outfit.categoryId&&!defs.some(function(d){return d.id===outfit.categoryId;})){
+      var byKey=defs.filter(function(d){
+        return String(d.key||"").toLowerCase()===
+          String(outfit.categoryId).toLowerCase()||
+          String(d.label||"").toLowerCase()===
+            String(outfit.categoryId).toLowerCase();})[0];
+      outfit.categoryId=byKey?byKey.id:null;}
+    var current=outfits.filter(function(o){return o.id===outfit.id;})[0]||
+      outfits.filter(function(o){
+        return outfitNameKey(o.name)&&
+          outfitNameKey(o.name)===outfitNameKey(outfit.name);})[0];
+    if(!current){outfits.push(outfit);stats.outfitsAdded++;return;}
+    if(promptStr(current.description).trim()===
+       promptStr(outfit.description).trim())return;
+    if(!promptStr(current.description).trim()||highConfidence){
+      current.description=outfit.description;
+      if(outfit.categoryId)current.categoryId=outfit.categoryId;
+      if(outfit.grooming)current.grooming=outfit.grooming;
+      stats.outfitsUpdated++;}
+    else stats.outfitsSkipped++;});
+  var base=forms[0]||defaultPromptForm();
+  var profile={appearance:base.appearanceProse||generatedAppearanceProse(base),
+    signature:formTraitText(base,"signature","long",existing.signature),
+    palette:formTraitText(base,"palette","long",existing.palette),
+    forms:forms,outfits:outfits};
+  if(candidateRaw.source)profile.source=candidateRaw.source;
+  else if(existing.source)profile.source=existing.source;
+  if(candidateRaw.confidence)profile.confidence=candidateRaw.confidence;
+  else if(existing.confidence)profile.confidence=existing.confidence;
+  return {profile:normalizePromptProfile(profile,categoryDefs)||profile,
+    stats:stats};}
+function profileProposalPreview(candidateData,catalogue,includeSetAside){
+  var checked=validateProfileProposalCandidate(candidateData);
+  if(!checked.ok)return {ok:false,error:checked.error,rows:[],
+    counts:{total:0,matched:0,unmatched:0,setAside:0,selected:0,
+      conflicts:0,rowsFilled:0,rowsReplaced:0,rowsSkipped:0,
+      outfitsAdded:0,outfitsUpdated:0,formsAdded:0},
+    invalid:checked.invalid||0,duplicates:checked.duplicates||0};
+  var c=catalogue||(typeof state!=="undefined"?state.cat:null);
+  var byId={};((c&&c.characters)||[]).forEach(function(ch){byId[ch.id]=ch;});
+  var rows=checked.characters.map(function(entry){
+    var ch=byId[entry.id]||null,setAside=profileProposalSetAside(entry);
+    var merged=ch?mergePromptProfileProposal(ch.promptProfile,entry,
+      c&&c.categoryDefs):null;
+    return {id:entry.id,name:promptStr(entry.name)||(ch?ch.name:entry.id),
+      matched:!!ch,setAside:setAside,
+      classification:entry.classification||
+        (entry.mergeMetadata&&entry.mergeMetadata.ocClassification)||"",
+      selected:!!ch&&(!setAside||!!includeSetAside),
+      stats:merged?merged.stats:{rowsFilled:0,rowsReplaced:0,rowsSkipped:0,
+        outfitsAdded:0,outfitsUpdated:0,outfitsSkipped:0,formsAdded:0,
+        conflicts:Array.isArray(entry.mergeMetadata&&
+          entry.mergeMetadata.conflicts)?entry.mergeMetadata.conflicts.length:0},
+      entry:entry};});
+  var counts={total:rows.length,matched:0,unmatched:0,setAside:0,
+    selected:0,conflicts:0,rowsFilled:0,rowsReplaced:0,rowsSkipped:0,
+    outfitsAdded:0,outfitsUpdated:0,formsAdded:0};
+  rows.forEach(function(r){
+    if(r.matched)counts.matched++;else counts.unmatched++;
+    if(r.setAside)counts.setAside++;
+    if(r.selected){counts.selected++;
+      counts.conflicts+=r.stats.conflicts||0;
+      counts.rowsFilled+=r.stats.rowsFilled||0;
+      counts.rowsReplaced+=r.stats.rowsReplaced||0;
+      counts.rowsSkipped+=r.stats.rowsSkipped||0;
+      counts.outfitsAdded+=r.stats.outfitsAdded||0;
+      counts.outfitsUpdated+=r.stats.outfitsUpdated||0;
+      counts.formsAdded+=r.stats.formsAdded||0;}});
+  return {ok:true,error:"",rows:rows,counts:counts,
+    invalid:checked.invalid||0,duplicates:checked.duplicates||0,
+    summary:checked.summary};}
+function applyProfileProposalImport(candidateData,selectedIds,catalogue){
+  var c=catalogue||(typeof state!=="undefined"?state.cat:null);
+  if(!c)return {applied:0,unmatched:0,stats:null};
+  var checked=validateProfileProposalCandidate(candidateData);
+  if(!checked.ok)throw new Error(checked.error);
+  var selected={};(selectedIds||[]).forEach(function(id){selected[id]=true;});
+  var byId={};(c.characters||[]).forEach(function(ch){byId[ch.id]=ch;});
+  var totals={rowsFilled:0,rowsReplaced:0,rowsSkipped:0,outfitsAdded:0,
+    outfitsUpdated:0,outfitsSkipped:0,formsAdded:0,conflicts:0};
+  var applied=0,unmatched=0;
+  checked.characters.forEach(function(entry){
+    if(!selected[entry.id])return;
+    var ch=byId[entry.id];
+    if(!ch){unmatched++;return;}
+    var merged=mergePromptProfileProposal(ch.promptProfile,entry,c.categoryDefs);
+    ch.promptProfile=merged.profile;applied++;
+    Object.keys(totals).forEach(function(k){
+      totals[k]+=merged.stats[k]||0;});});
+  return {applied:applied,unmatched:unmatched,stats:totals};}
+function profileImportHtml(){
+  var ui=profileImportState(),p=ui.preview;
+  var h='<section class="panel" aria-label="Import trait profile proposals">'+
+    '<h2>⬆ Import trait profile proposals</h2>'+
+    '<p class="small-text">Broad repopulation from a merged candidate JSON. '+
+    'Preview first. Apply changes <strong>promptProfile only</strong> — never assets, '+
+    'character identity, or universes. Blank trait rows fill; differing non-blank rows '+
+    'replace only for high-confidence / evidence-backed proposals, otherwise existing text is kept. '+
+    'Hand-polished appearance prose is preserved. Outfits merge by id/name and existing outfits are preserved. '+
+    'OC / set-aside records are excluded by default.</p>'+
+    '<div class="field"><label for="profile-proposal-file">Candidate JSON</label>'+
+    '<input id="profile-proposal-file" type="file" accept="application/json,.json"></div>'+
+    '<label class="small-text"><input id="profile-proposal-include-set-aside" type="checkbox"'+
+    (ui.includeSetAside?" checked":"")+'> Include OC / set-aside records (opt-in)</label>';
+  if(ui.fileName)h+='<p class="muted small-text">File: '+esc(ui.fileName)+"</p>";
+  if(p&&!p.ok)h+='<p class="small-text" role="alert">⚠ '+esc(p.error)+"</p>";
+  if(p&&p.ok){
+    var c=p.counts;
+    var selectedCount=p.rows.filter(function(r){
+      return r.matched&&ui.selected[r.id];}).length;
+    h+='<p class="small-text"><strong>Preview:</strong> '+c.total+' proposals · '+
+      c.matched+' matched · '+c.unmatched+' unmatched · '+c.setAside+
+      ' OC/set-aside · '+selectedCount+' selected · '+c.conflicts+
+      ' conflicts in selected · trait fields fill '+c.rowsFilled+', replace '+
+      c.rowsReplaced+', keep existing '+c.rowsSkipped+' · outfits add '+
+      c.outfitsAdded+', update '+c.outfitsUpdated+' · forms add '+
+      c.formsAdded+(p.invalid?' · invalid skipped '+p.invalid:"")+
+      (p.duplicates?' · duplicate ids skipped '+p.duplicates:"")+"</p>"+
+      '<div class="btn-row"><button type="button" class="secondary small" '+
+      'data-action="profile-proposal-select-default">✓ Select all non-OC matched</button>'+
+      '<button type="button" class="ghost small" data-action="profile-proposal-clear">○ Clear selection</button></div>'+
+      '<details><summary>Per-character diff summary ('+p.rows.length+')</summary>'+
+      '<div style="max-height:420px;overflow:auto">'+p.rows.map(function(r){
+        var checked=ui.selected[r.id]?" checked":"";
+        return '<label class="small-text" style="display:block;margin:4px 0">'+
+          '<input type="checkbox" data-profile-proposal-id="'+esc(r.id)+'"'+checked+
+          (r.matched?"":" disabled")+'> '+(r.matched?"✓":"⚠ unmatched")+" "+
+          esc(r.name)+(r.setAside?' <span class="badge">OC/set-aside</span>':"")+
+          ' — fill '+r.stats.rowsFilled+', replace '+r.stats.rowsReplaced+
+          ', keep '+r.stats.rowsSkipped+', outfits +'+r.stats.outfitsAdded+
+          '/update '+r.stats.outfitsUpdated+', forms +'+r.stats.formsAdded+
+          ', conflicts '+r.stats.conflicts+"</label>";}).join("")+"</div></details>"+
+      '<div class="field"><label for="profile-proposal-confirm">Type IMPORT to apply selected</label>'+
+      '<input id="profile-proposal-confirm" type="text" value="'+esc(ui.confirmText)+
+      '" autocomplete="off" placeholder="IMPORT"></div>'+
+      '<p class="muted small-text">Backup reminder: apply uses the existing gated catalogue save, '+
+      'which writes catalogue backups and bumps revision; a failed save rolls back.</p>'+
+      '<div class="btn-row"><button type="button" data-action="profile-proposal-apply"'+
+      (ui.confirmText==="IMPORT"&&selectedCount?"":" disabled")+
+      '>⬆ Apply selected profile proposals</button></div>';}
+  if(ui.feedback)h+='<p class="small-text" role="status">'+esc(ui.feedback)+"</p>";
+  return h+"</section>";}
+function refreshProfileProposalPreview(){
+  var ui=profileImportState();
+  if(!ui.candidate){ui.preview=null;ui.selected={};return;}
+  ui.preview=profileProposalPreview(ui.candidate,state.cat,ui.includeSetAside);
+  ui.selected={};
+  if(ui.preview.ok)ui.preview.rows.forEach(function(r){
+    if(r.selected)ui.selected[r.id]=true;});
+  ui.confirmText="";}
+function handleProfileProposalFile(file){
+  var ui=profileImportState();
+  if(!file)return Promise.resolve();
+  ui.fileName=file.name||"candidate.json";ui.feedback="Reading candidate…";
+  renderAll();
+  return file.text().then(function(text){
+    var data;
+    try{data=JSON.parse(text);}catch(err){
+      ui.candidate=null;ui.preview={ok:false,error:"Candidate file is not valid JSON: "+errText(err)};
+      ui.selected={};ui.feedback="⚠ Import preview failed; catalogue unchanged.";
+      renderAll();return;}
+    ui.candidate=data;refreshProfileProposalPreview();
+    ui.feedback=ui.preview.ok
+      ?"✓ Preview ready. OC/set-aside excluded unless opted in."
+      :"⚠ "+ui.preview.error;
+    renderAll();
+  }).catch(function(err){
+    ui.feedback="⚠ Could not read candidate: "+errText(err);renderAll();});}
+function applyProfileProposalImportFromUi(){
+  var ui=profileImportState();
+  if(!ui.candidate||ui.confirmText!=="IMPORT"){
+    ui.feedback="⚠ Type IMPORT before applying.";renderAll();return;}
+  var selectedIds=Object.keys(ui.selected).filter(function(id){
+    return ui.selected[id];});
+  if(!selectedIds.length){
+    ui.feedback="⚠ No matched proposals selected.";renderAll();return;}
+  var summary=null;
+  return mutate(function(){
+    summary=applyProfileProposalImport(ui.candidate,selectedIds,state.cat);
+  },function(){
+    ui.feedback="✓ Applied "+summary.applied+" profile proposals; "+
+      summary.unmatched+" unmatched skipped. Rows fill "+
+      summary.stats.rowsFilled+", replace "+summary.stats.rowsReplaced+
+      ", keep existing "+summary.stats.rowsSkipped+"; outfits add "+
+      summary.stats.outfitsAdded+", update "+summary.stats.outfitsUpdated+
+      "; forms add "+summary.stats.formsAdded+
+      ". Catalogue backup written by save path; revision bumped.";
+    ui.confirmText="";refreshProfileProposalPreview();renderAll();});}
 function downloadProfileAudit(){
   var blob=new Blob([profileAuditExportText()],{type:"text/markdown"});
   var a=document.createElement("a");
@@ -14397,6 +14680,14 @@ var actions={
     copyText(profileAuditExportText(),
       document.getElementById("profile-audit-feedback"),el);},
   "profile-audit-download":function(){downloadProfileAudit();},
+  "profile-proposal-select-default":function(){
+    var ui=profileImportState();ui.selected={};
+    if(ui.preview&&ui.preview.ok)ui.preview.rows.forEach(function(r){
+      if(r.matched&&(!r.setAside||ui.includeSetAside))ui.selected[r.id]=true;});
+    renderAll();},
+  "profile-proposal-clear":function(){
+    profileImportState().selected={};renderAll();},
+  "profile-proposal-apply":function(){applyProfileProposalImportFromUi();},
   "open-builder":function(el){
     openPromptBuilder(el.getAttribute("data-id"),
       el.getAttribute("data-cat"));},
@@ -15388,6 +15679,12 @@ document.addEventListener("input",function(ev){
       var s=$("profile-audit-search");
       if(s&&hadFocus){s.focus();try{s.setSelectionRange(pos,pos);}catch(e){}}
     },150);}
+  if(ev.target.id==="profile-proposal-confirm"){
+    profileImportState().confirmText=ev.target.value;
+    var applyBtn=document.querySelector("[data-action='profile-proposal-apply']");
+    if(applyBtn)applyBtn.disabled=ev.target.value!=="IMPORT"||
+      !Object.keys(profileImportState().selected).some(function(id){
+        return profileImportState().selected[id];});}
   if(ev.target.id==="builder-search"){
     state.builder.search=ev.target.value;
     var bsel=$("builder-character");
@@ -15478,6 +15775,16 @@ document.addEventListener("input",function(ev){
   if(ev.target.id==="new-universe-name")dialogUniverse.name=ev.target.value;
 });
 document.addEventListener("change",function(ev){
+  if(ev.target.id==="profile-proposal-file"){
+    handleProfileProposalFile(ev.target.files&&ev.target.files[0]);return;}
+  if(ev.target.id==="profile-proposal-include-set-aside"){
+    var pui=profileImportState();pui.includeSetAside=!!ev.target.checked;
+    refreshProfileProposalPreview();renderAll();return;}
+  var proposalId=ev.target.getAttribute?
+    ev.target.getAttribute("data-profile-proposal-id"):null;
+  if(proposalId){
+    profileImportState().selected[proposalId]=!!ev.target.checked;
+    renderAll();return;}
   var assetCatId=ev.target.getAttribute?ev.target.getAttribute("data-asset-category"):null;
   if(assetCatId){
     var newCat=ev.target.value;
@@ -15924,6 +16231,13 @@ window.AnansiGallery={state:state,renderAll:renderAll,newCatalogue:newCatalogue,
   profileAuditHtml:profileAuditHtml,
   profileReadinessBadgeHtml:profileReadinessBadgeHtml,
   profileReadinessWarningHtml:profileReadinessWarningHtml,
+  validateProfileProposalCandidate:validateProfileProposalCandidate,
+  profileProposalSetAside:profileProposalSetAside,
+  mergePromptProfileProposal:mergePromptProfileProposal,
+  profileProposalPreview:profileProposalPreview,
+  applyProfileProposalImport:applyProfileProposalImport,
+  profileImportHtml:profileImportHtml,
+  handleProfileProposalFile:handleProfileProposalFile,
   syncBuilderFromDom:syncBuilderFromDom,saveBuilderPreset:saveBuilderPreset,
   normalizeLlmConfig:normalizeLlmConfig,llmConfig:llmConfig,
   saveLlmConfig:saveLlmConfig,clearLlmApiKey:clearLlmApiKey,
