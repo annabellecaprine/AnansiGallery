@@ -264,7 +264,21 @@ node tests/prompt-builder-slice5.test.js # queue management, named build lists, 
 node tests/prompt-builder-slice6.test.js # LLM polish: Side A, proposal accept/reject, mock fetch
 node tests/generation-bridge.test.js # Gallery -> Krea mock courier, ledger, staging, accept/reject
 node tests/comfy-adapter.test.js     # real ComfyUI adapter against fake ComfyUI server
+node tests/forge-cover-steal.test.js # Forge IndexedDB cover steal plan -> Inbox
 ```
+
+## Steal covers from Forge
+
+**🛠 Maintenance → ⬆ Steal covers from Forge (IndexedDB)** reads Forge
+covers read-only from this browser's `anansi-forge` database (opened
+without a version, never written or upgraded). Preview shows found /
+already-in-Gallery / duplicate / invalid / orphan counts with suggested
+matches. Type `STEAL` to import every non-duplicate cover into
+**📥 Inbox** — nothing is auto-assigned as a cover; assign or delete
+from Inbox triage. Provenance (`forgeCoverProvenance`: cover id, owner,
+SHA-256, suggested match) and notes ride on each asset. Run it in the
+browser/profile that holds the real Forge data; cross-machine moves use
+the manual Forge export package fallback.
 
 ## Local generation bridge
 

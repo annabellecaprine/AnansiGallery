@@ -810,7 +810,8 @@ var state={
     newUniverseStatus:"",newUniverseReturnTo:""},
   forge:null, /* Forge roster importer session (parsed entries + preview choices) */
   maintenance:{busy:"",progress:"",lastReport:null,missing:null,orphans:null,
-    orphanHandles:{},nearGroups:null,integrity:null,trashFiles:null,verify:null},
+    orphanHandles:{},nearGroups:null,integrity:null,trashFiles:null,verify:null,
+    forgeSteal:{status:"",preview:null,confirmText:""}},
   relinkReturn:"" /* "maintenance" when relinking from the health view */
 };
 var thumbUrls={}; /* assetId -> object URL */
@@ -2809,7 +2810,9 @@ function normalizeCatalogue(c){
     var parts=normalizePromptParts(a.promptParts);
     if(parts)a.promptParts=parts;else delete a.promptParts;
     var prov=normalizeGenerationProvenance(a.generationProvenance);
-    if(prov)a.generationProvenance=prov;else delete a.generationProvenance;});
+    if(prov)a.generationProvenance=prov;else delete a.generationProvenance;
+    var fprov=normalizeForgeCoverProvenance(a.forgeCoverProvenance);
+    if(fprov)a.forgeCoverProvenance=fprov;else delete a.forgeCoverProvenance;});
   c.lastUndo=normalizeLastUndoShape(c.lastUndo);
   return c;}
 /* Restore the persisted one-level undo into the dock state after load. */
@@ -9422,13 +9425,17 @@ function stageOne(file,results){
         return decodeThumbnail(file,results);
       }).then(function(thumb){
         var assetId=uid();
-        var asset={id:assetId,title:file.name.replace(/\.[^.]+$/,"")||file.name,
+        var meta=file._forgeCoverMeta||null;
+        var asset={id:assetId,title:meta?meta.title:(file.name.replace(/\.[^.]+$/,"")||file.name),
           originalFilename:file.name,localRelativePath:relParts.join("/"),
-          hostedUrl:"",prompt:"",recipeId:null,tags:[],notes:"",
+          hostedUrl:"",prompt:"",recipeId:null,
+          tags:meta?["forge-cover"]:[],
+          notes:meta?meta.notes:"",
           contentHash:hash,format:ext,width:thumb.width,height:thumb.height,
           fileSize:file.size,favorite:false,reviewState:"unreviewed",
           importedAt:nowIso(),updatedAt:nowIso(),fileTrashed:false,trashRelativePath:"",
           decodeError:!!thumb.decodeError};
+        if(meta)asset.forgeCoverProvenance=meta.provenance;
         var written={parts:relParts,thumbParts:null};
         results._written.push(written);
         var finish=function(){
@@ -12195,6 +12202,200 @@ function refreshTrashInfoInternal(){
     return files;
   }).catch(function(){state.maintenance.trashFiles=[];});
 }
+
+/* ================= Forge cover steal (IndexedDB -> Inbox) =================
+   Bradley ruling: stolen covers sort into Inbox; he assigns or deletes
+   as warranted. No auto coverAssetId, suggested match is metadata only.
+   Forge DB is opened without a version and read in a readonly
+   transaction: Gallery never writes, upgrades, or reshapes Forge. */
+function normalizeForgeCoverProvenance(v){
+  if(!v||typeof v!=="object")return null;
+  if(v.source!=="forge-cover")return null;
+  return {source:"forge-cover",coverId:String(v.coverId||""),
+    ownerKind:String(v.ownerKind||"orphan"),ownerName:String(v.ownerName||""),
+    sha256:String(v.sha256||""),suggestedMatch:String(v.suggestedMatch||""),
+    stolenAt:String(v.stolenAt||"")};}
+function decodeForgeCoverDataUrl(dataUrl){
+  var m=/^data:(image\/(?:png|jpeg|webp|gif|avif));base64,([A-Za-z0-9+/=\s]+)$/
+    .exec(String(dataUrl||""));
+  if(!m)return null;
+  try{
+    var bin=atob(m[2].replace(/\s+/g,"")),bytes=new Uint8Array(bin.length);
+    for(var i=0;i<bin.length;i++)bytes[i]=bin.charCodeAt(i);
+    if(!bytes.length)return null;
+    var ext={"image/png":"png","image/jpeg":"jpg","image/webp":"webp",
+      "image/gif":"gif","image/avif":"avif"}[m[1]];
+    return {mime:m[1],ext:ext,bytes:bytes};
+  }catch(e){return null;}}
+function forgeCoverSuggestedMatch(cover,forgeProjects,forgeComponents,catalogue){
+  var id=String(cover&&cover.id||"");
+  var proj=(forgeProjects||[]).filter(function(x){return String(x.id)===id;})[0];
+  if(proj){
+    var pm=(catalogue.projects||[]).filter(function(x){
+      return String(x.name||"").toLowerCase()===String(proj.name||"").toLowerCase();});
+    return {ownerKind:"project",ownerName:String(proj.name||id),
+      suggested:pm.length===1?"Project: "+pm[0].name:
+        pm.length>1?"Ambiguous project name ("+pm.length+"): "+proj.name:
+        "No Gallery project named "+proj.name,
+      ambiguous:pm.length>1};}
+  var comp=(forgeComponents||[]).filter(function(x){
+    return String(x.name||"")===id||String(x.id)===id;})[0];
+  var cm=(catalogue.characters||[]).filter(function(x){
+    return String(x.name||"").toLowerCase()===id.toLowerCase();});
+  if(comp||cm.length)return {ownerKind:"character-name",
+    ownerName:comp?String(comp.name||id):id,
+    suggested:cm.length===1?"Character: "+cm[0].name:
+      cm.length>1?"Ambiguous character name ("+cm.length+"): "+id:
+      "No Gallery character named "+id,
+    ambiguous:cm.length>1};
+  return {ownerKind:"orphan",ownerName:id,
+    suggested:"Orphan — no Forge project/component owner",ambiguous:false};}
+function planForgeCoverSteal(prepared,catalogue){
+  var existing={},seen={},entries=[],counts={found:prepared.length,import:0,
+    duplicate:0,already:0,invalid:0,orphan:0,ambiguous:0};
+  (catalogue.assets||[]).forEach(function(a){
+    if(a.contentHash)existing[a.contentHash]=a;});
+  prepared.forEach(function(e){
+    var status;
+    if(!e.valid)status="invalid";
+    else if(existing[e.hash])status="already";
+    else if(seen[e.hash])status="duplicate";
+    else{status="import";seen[e.hash]=e;}
+    if(e.ownerKind==="orphan")counts.orphan++;
+    if(e.ambiguous)counts.ambiguous++;
+    counts[status==="import"?"import":status]++;
+    entries.push(Object.assign({},e,{status:status,
+      existingTitle:existing[e.hash]?existing[e.hash].title:""}));});
+  return {entries:entries,counts:counts};}
+function readForgeCoverStores(){
+  if(!window.indexedDB||typeof indexedDB.databases!=="function")
+    return Promise.reject(new Error(
+      "IndexedDB database listing is unavailable in this browser — use the manual package fallback."));
+  return indexedDB.databases().then(function(dbs){
+    if(!dbs.some(function(d){return d.name==="anansi-forge";}))
+      throw new Error("Forge database “anansi-forge” was not found in this browser/profile. "+
+        "Run the steal in the browser that holds your real Forge data, or use the manual package fallback.");
+    return new Promise(function(resolve,reject){
+      var req=indexedDB.open("anansi-forge"); /* no version: never upgrade Forge */
+      req.onerror=function(){reject(req.error||new Error("Could not open Forge database."));};
+      req.onsuccess=function(){
+        var db=req.result;
+        try{
+          if(!db.objectStoreNames.contains("covers"))
+            throw new Error("Forge database has no covers store — schema drift, nothing read.");
+          var stores=["covers"];
+          ["projects","components"].forEach(function(n){
+            if(db.objectStoreNames.contains(n))stores.push(n);});
+          var tx=db.transaction(stores,"readonly"),out={},pending=stores.length;
+          stores.forEach(function(n){
+            var r=tx.objectStore(n).getAll();
+            r.onsuccess=function(){out[n]=r.result||[];
+              if(--pending===0){db.close();resolve(out);}};
+            r.onerror=function(){db.close();reject(r.error);};});
+        }catch(err){db.close();reject(err);}
+      };});
+  });}
+function forgeStealState(){
+  if(!state.maintenance.forgeSteal)
+    state.maintenance.forgeSteal={status:"",preview:null,confirmText:""};
+  return state.maintenance.forgeSteal;}
+function previewForgeCoverSteal(){
+  var ui=forgeStealState();ui.status="⏳ Reading Forge covers (read-only)…";
+  ui.preview=null;ui.confirmText="";renderAll();
+  return readForgeCoverStores().then(function(stores){
+    var chain=Promise.resolve(),prepared=[];
+    (stores.covers||[]).forEach(function(cover){
+      chain=chain.then(function(){
+        var match=forgeCoverSuggestedMatch(cover,stores.projects,stores.components,cat());
+        var decoded=decodeForgeCoverDataUrl(cover.dataUrl);
+        if(!decoded){prepared.push({coverId:String(cover.id||""),valid:false,
+          ownerKind:match.ownerKind,ownerName:match.ownerName,
+          suggested:match.suggested,ambiguous:match.ambiguous,bytes:0,hash:""});
+          return null;}
+        var blob=new Blob([decoded.bytes],{type:decoded.mime});
+        return sha256Hex(blob).then(function(hash){
+          prepared.push({coverId:String(cover.id||""),valid:true,blob:blob,
+            mime:decoded.mime,ext:decoded.ext,bytes:decoded.bytes.length,hash:hash,
+            ownerKind:match.ownerKind,ownerName:match.ownerName,
+            suggested:match.suggested,ambiguous:match.ambiguous});});
+      });});
+    return chain.then(function(){
+      ui.preview=planForgeCoverSteal(prepared,cat());
+      var c=ui.preview.counts;
+      ui.status="✓ Preview ready: "+c.found+" Forge cover(s), "+c.import+
+        " to steal into Inbox, "+c.already+" already in Gallery, "+
+        c.duplicate+" duplicate(s), "+c.invalid+" invalid, "+c.orphan+" orphan(s).";
+      setMaintReport("⬆ Forge cover steal preview",[ui.status,
+        "All imported covers land in 📥 Inbox for assign/delete. No cover is auto-assigned."],[]);
+      renderAll();return ui.preview;});
+  }).catch(function(err){
+    ui.status="✕ "+errText(err);
+    setMaintReport("⬆ Forge cover steal",[ui.status],[]);
+    renderAll();return null;});}
+function applyForgeCoverSteal(){
+  var ui=forgeStealState();
+  if(!ui.preview){ui.status="⚠ Preview the steal first.";renderAll();return Promise.resolve(null);}
+  if(ui.confirmText!=="STEAL"){
+    ui.status="⚠ Type STEAL before importing covers into Inbox.";renderAll();
+    return Promise.resolve(null);}
+  var files=ui.preview.entries.filter(function(e){return e.status==="import";})
+    .map(function(e){
+      var safe=String(e.ownerName||e.coverId||"cover").replace(/[\\/:*?"<>|]+/g,"-").trim()||"cover";
+      var file=new File([e.blob],"Forge cover — "+safe+"."+e.ext,{type:e.mime});
+      file._forgeCoverMeta={
+        title:"Forge cover — "+(e.ownerName||e.coverId),
+        notes:"Stolen from Forge cover “"+e.coverId+"” ("+e.ownerKind+"). "+
+          "Suggested match: "+e.suggested+". Assign or delete from Inbox.",
+        provenance:{source:"forge-cover",coverId:e.coverId,ownerKind:e.ownerKind,
+          ownerName:e.ownerName,sha256:e.hash,suggestedMatch:e.suggested,
+          stolenAt:nowIso()}};
+      return file;});
+  if(!files.length){ui.status="✓ Nothing to steal — every valid cover is already in Gallery or duplicated.";
+    renderAll();return Promise.resolve(null);}
+  ui.status="⏳ Stealing "+files.length+" cover(s) into Inbox…";renderAll();
+  return stageFilesInternal(files).then(function(results){
+    ui.status="✓ Stolen into 📥 Inbox: "+results.staged.length+" cover(s); "+
+      results.duplicates.length+" duplicate(s) skipped; "+
+      results.failed.length+" failed. Assign or delete them from Inbox.";
+    setMaintReport("⬆ Forge covers stolen",[ui.status].concat(
+      results.staged.slice(0,20).map(function(r){return "📥 "+r.path;})),
+      results.failed);
+    ui.preview=null;ui.confirmText="";renderAll();return results;});}
+function forgeCoverStealHtml(){
+  var ui=forgeStealState(),h='<section class="panel"><h2>⬆ Steal covers from Forge (IndexedDB)</h2>'+
+    '<p class="muted small-text" style="margin-top:0">Reads Forge covers read-only from this '+
+    'browser’s <code>anansi-forge</code> IndexedDB (opened without a version, never written). '+
+    'Preview first; every non-duplicate cover lands in <strong>📥 Inbox</strong> for you to '+
+    'assign or delete — nothing is auto-assigned as a cover. Suggested matches ride in notes/provenance. '+
+    'Manual fallback: Forge full export → cover package import (cross-machine).</p>'+
+    '<div class="btn-row"><button type="button" class="secondary small" '+
+    'data-action="maint-forge-steal-preview"'+maintBusyAttr()+'>Preview Forge covers</button></div>';
+  if(ui.status)h+='<p role="status" aria-live="polite" style="margin-top:12px">'+esc(ui.status)+'</p>';
+  if(ui.preview){
+    var c=ui.preview.counts;
+    h+='<p style="margin-top:12px"><strong>'+c.found+' found · 📥 '+c.import+' to Inbox · '+
+      '✓ '+c.already+' already in Gallery · ⧉ '+c.duplicate+' duplicate · '+
+      '✕ '+c.invalid+' invalid · 🧭 '+c.orphan+' orphan · ⚠ '+c.ambiguous+' ambiguous</strong></p>'+
+      ui.preview.entries.slice(0,100).map(function(e){
+        var icon={import:"📥 Import to Inbox",already:"✓ Already in Gallery",
+          duplicate:"⧉ Duplicate",invalid:"✕ Invalid dataUrl"}[e.status]||e.status;
+        return '<div class="maint-row"><span class="grow"><strong>'+esc(e.ownerName||e.coverId)+
+          '</strong><br><span class="muted small-text">'+icon+' · '+esc(e.ownerKind)+' · '+
+          esc(e.suggested)+(e.bytes?' · '+fmtBytes(e.bytes):"")+
+          (e.hash?'<br><code>'+esc(e.hash.slice(0,16))+'…</code>':"")+
+          '</span></span></div>';}).join("");
+    if(ui.preview.entries.length>100)h+='<p class="muted small-text">Showing first 100 of '+
+      ui.preview.entries.length+'.</p>';
+    h+='<div class="field" style="margin-top:14px"><label for="forge-steal-confirm">'+
+      'Type STEAL to import '+c.import+' cover(s) into Inbox</label>'+
+      '<input id="forge-steal-confirm" type="text" value="'+esc(ui.confirmText)+
+      '" autocomplete="off" placeholder="STEAL"></div>'+
+      '<div class="btn-row"><button type="button" class="small" '+
+      'data-action="maint-forge-steal-apply"'+
+      (ui.confirmText==="STEAL"&&c.import?"":" disabled")+'>📥 Steal into Inbox</button></div>';
+  }
+  return h+'</section>';}
+
 function maintenanceHtml(){
   var m=state.maintenance;
   var h='<div class="roster-head"><h1>🛠 Maintenance</h1></div>'+
@@ -12208,6 +12409,8 @@ function maintenanceHtml(){
     h+='<section class="panel" aria-label="Last maintenance report"><h2>Last report</h2>'+
       reportHtml(m.lastReport.title,m.lastReport.lines,m.lastReport.failures)+'</section>';
   }
+
+  h+=forgeCoverStealHtml();
 
   /* Trash */
   var entries=cat().trashedAssets||[];
@@ -15619,6 +15822,8 @@ var actions={
     state.relinkAssetId=el.getAttribute("data-id");
     state.relinkReturn="maintenance";
     $("file-relink").click();},
+  "maint-forge-steal-preview":function(){previewForgeCoverSteal();},
+  "maint-forge-steal-apply":function(){applyForgeCoverSteal();},
   "maint-scan-orphans":function(){maintRun("Orphan scan",function(){
     setBulkProgress("Walking library root…");
     return scanOrphans().then(function(list){
@@ -15779,6 +15984,11 @@ document.addEventListener("input",function(ev){
       var s=$("profile-audit-search");
       if(s&&hadFocus){s.focus();try{s.setSelectionRange(pos,pos);}catch(e){}}
     },150);}
+  if(ev.target.id==="forge-steal-confirm"){
+    forgeStealState().confirmText=ev.target.value;
+    var stealBtn=document.querySelector("[data-action='maint-forge-steal-apply']");
+    if(stealBtn)stealBtn.disabled=ev.target.value!=="STEAL"||
+      !(forgeStealState().preview&&forgeStealState().preview.counts.import);}
   if(ev.target.id==="profile-proposal-confirm"){
     profileImportState().confirmText=ev.target.value;
     var applyBtn=document.querySelector("[data-action='profile-proposal-apply']");
@@ -16370,6 +16580,14 @@ window.AnansiGallery={state:state,renderAll:renderAll,newCatalogue:newCatalogue,
   integrityFix:integrityFix,catalogueSummary:catalogueSummary,
   verifyBackupFile:verifyBackupFile,restoreCatalogue:restoreCatalogue,
   maintenanceHtml:maintenanceHtml,trashScopeDialog:trashScopeDialog,
+  normalizeForgeCoverProvenance:normalizeForgeCoverProvenance,
+  decodeForgeCoverDataUrl:decodeForgeCoverDataUrl,
+  forgeCoverSuggestedMatch:forgeCoverSuggestedMatch,
+  planForgeCoverSteal:planForgeCoverSteal,
+  readForgeCoverStores:readForgeCoverStores,
+  previewForgeCoverSteal:previewForgeCoverSteal,
+  applyForgeCoverSteal:applyForgeCoverSteal,
+  forgeCoverStealHtml:forgeCoverStealHtml,
   mergeUniverseDialog:mergeUniverseDialog,emptyTrashDialog:emptyTrashDialog,
   characterDeletePreview:characterDeletePreview,deleteCharacter:deleteCharacter,
   universeDeletePreview:universeDeletePreview,deleteUniverse:deleteUniverse,
