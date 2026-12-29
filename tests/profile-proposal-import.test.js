@@ -132,4 +132,15 @@ test("audit view exposes import panel, merge semantics, typed confirmation",()=>
  assert(view.includes("profile-proposal-file"));
 });
 
+test("zero-change rows unselected, found traits named with values",()=>{
+ const cat=catalogue([char("c1","Canon",profile({Age:{short:"adult"},Skin:{short:"olive skin"}}))]);
+ const same={characters:[{id:"c1",name:"Canon",classification:"non-oc",
+   promptProfile:profile({Age:{short:"adult"},Skin:{short:"olive skin"}}),
+   mergeMetadata:{conflicts:[]}}]};
+ const preview=AG.profileProposalPreview(same,cat,false);
+ assert.strictEqual(preview.rows[0].changeTotal,0);
+ assert.strictEqual(preview.rows[0].selected,false);
+ assert(preview.rows[0].foundTraits.some(t=>t.trait==="Skin"&&t.value==="olive skin"));
+});
+
 console.log(passed+" profile proposal import tests passed");

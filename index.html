@@ -1955,6 +1955,15 @@ function mergePromptProfileProposal(existingProfile,candidateEntry,categoryDefs)
   else if(existing.confidence)profile.confidence=existing.confidence;
   return {profile:normalizePromptProfile(profile,categoryDefs)||profile,
     stats:stats};}
+function profileProposalFoundTraits(entry){
+  var forms=((entry&&entry.promptProfile)||{}).forms||[],out=[];
+  forms.forEach(function(form){(form.traits||[]).forEach(function(t){
+    var v=promptStr(t.long).trim()||promptStr(t.short).trim();
+    if(v)out.push({trait:promptStr(t.trait)||promptStr(t.id),value:v});});});
+  return out;}
+function profileProposalChangeTotal(stats){stats=stats||{};
+  return (stats.rowsFilled||0)+(stats.rowsReplaced||0)+
+    (stats.outfitsAdded||0)+(stats.outfitsUpdated||0)+(stats.formsAdded||0);}
 function profileProposalPreview(candidateData,catalogue,includeSetAside){
   var checked=validateProfileProposalCandidate(candidateData);
   if(!checked.ok)return {ok:false,error:checked.error,rows:[],
@@ -1973,7 +1982,10 @@ function profileProposalPreview(candidateData,catalogue,includeSetAside){
       matched:!!ch,setAside:setAside,
       classification:entry.classification||
         (entry.mergeMetadata&&entry.mergeMetadata.ocClassification)||"",
-      selected:!!ch&&(!setAside||!!includeSetAside),
+      foundTraits:profileProposalFoundTraits(entry),
+      changeTotal:merged?profileProposalChangeTotal(merged.stats):0,
+      selected:!!ch&&(!setAside||!!includeSetAside)&&
+        !!merged&&profileProposalChangeTotal(merged.stats)>0,
       stats:merged?merged.stats:{rowsFilled:0,rowsReplaced:0,rowsSkipped:0,
         outfitsAdded:0,outfitsUpdated:0,outfitsSkipped:0,formsAdded:0,
         conflicts:Array.isArray(entry.mergeMetadata&&
@@ -2058,7 +2070,14 @@ function profileImportHtml(){
           ' — fill '+r.stats.rowsFilled+', replace '+r.stats.rowsReplaced+
           ', keep '+r.stats.rowsSkipped+', outfits +'+r.stats.outfitsAdded+
           '/update '+r.stats.outfitsUpdated+', forms +'+r.stats.formsAdded+
-          ', conflicts '+r.stats.conflicts+"</label>";}).join("")+"</div></details>"+
+          ', conflicts '+r.stats.conflicts+
+          (r.changeTotal?"":" · ○ no changes (already matches)")+
+          '<br><span class="muted">found: '+
+          (r.foundTraits&&r.foundTraits.length?
+            r.foundTraits.map(function(t){
+              return esc(t.trait)+": "+esc(t.value);}).join(" · "):
+            "no trait values")+"</span></label>";}).join("")+"</div></details>"+
+      (p.rows.some(function(r){return r.matched&&ui.selected[r.id]&&r.changeTotal>0;})?
       '<div class="field"><label for="profile-proposal-confirm">Type IMPORT to apply selected</label>'+
       '<input id="profile-proposal-confirm" type="text" value="'+esc(ui.confirmText)+
       '" autocomplete="off" placeholder="IMPORT"></div>'+
@@ -2066,7 +2085,8 @@ function profileImportHtml(){
       'which writes catalogue backups and bumps revision; a failed save rolls back.</p>'+
       '<div class="btn-row"><button type="button" data-action="profile-proposal-apply"'+
       (ui.confirmText==="IMPORT"&&selectedCount?"":" disabled")+
-      '>⬆ Apply selected profile proposals</button></div>';}
+      '>⬆ Apply selected profile proposals</button></div>':
+      '<p class="small-text" role="status">○ Selected proposals make no changes — nothing to import.</p>');}
   if(ui.feedback)h+='<p class="small-text" role="status">'+esc(ui.feedback)+"</p>";
   return h+"</section>";}
 function refreshProfileProposalPreview(){
@@ -15148,12 +15168,12 @@ var actions={
   "profile-proposal-select-default":function(){
     var ui=profileImportState();ui.selected={};
     if(ui.preview&&ui.preview.ok)ui.preview.rows.forEach(function(r){
-      if(r.matched&&(!r.setAside||ui.includeSetAside))ui.selected[r.id]=true;});
+      if(r.matched&&r.changeTotal>0&&(!r.setAside||ui.includeSetAside))ui.selected[r.id]=true;});
     renderAll();},
   "profile-proposal-clear":function(){
     profileImportState().selected={};renderAll();},
   "profile-proposal-apply":function(){applyProfileProposalImportFromUi();},
-  "profile-proposal-load-inbox":function(){var ui=profileImportState(),inbox=crossPollinatorInbox();if(!inbox.length){ui.feedback="○ Cross-pollinator inbox empty.";renderAll();return;}ui.candidate={characters:inbox.flatMap(function(x){return x.characters||[];})};ui.fileName="cross-pollinator inbox";refreshProfileProposalPreview();ui.feedback="🌸 Loaded "+inbox.length+" cross-pollinator proposal(s) — preview below.";renderAll();},
+  "profile-proposal-load-inbox":function(){var ui=profileImportState(),inbox=crossPollinatorInbox();if(!inbox.length){ui.feedback="○ Cross-pollinator inbox empty.";renderAll();return;}ui.candidate={characters:inbox.flatMap(function(x){return x.characters||[];})};ui.fileName="cross-pollinator inbox";refreshProfileProposalPreview();var rows=(ui.preview&&ui.preview.rows)||[];if(rows.length&&rows.every(function(r){return !r.changeTotal;})){try{localStorage.removeItem("anansi-cross-pollinator-inbox");}catch(e){}ui.candidate=null;ui.preview=null;ui.selected={};ui.confirmText="";ui.feedback="🌸 Cross-pollinator inbox had "+inbox.length+" proposal(s) making zero changes (already in Gallery) — cleared, nothing to import.";renderAll();return;}ui.feedback="🌸 Loaded "+inbox.length+" cross-pollinator proposal(s) — preview below shows traits found per character.";renderAll();},
   "profile-proposal-clear-inbox":function(){try{localStorage.removeItem("anansi-cross-pollinator-inbox");}catch(e){}profileImportState().feedback="○ Cross-pollinator inbox cleared.";renderAll();},
   "open-builder":function(el){
     openPromptBuilder(el.getAttribute("data-id"),
