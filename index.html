@@ -1845,10 +1845,11 @@ function validateProfileProposalCandidate(data){
   var seen={},characters=[],invalid=0,duplicates=0;
   list.forEach(function(entry){
     if(!entry||typeof entry!=="object"||Array.isArray(entry)||
-       typeof entry.id!=="string"||!entry.id.trim()||
+       !(typeof entry.id==="string"&&entry.id.trim())&&
+       !(typeof entry.name==="string"&&entry.name.trim())||
        !entry.promptProfile||typeof entry.promptProfile!=="object"||
        Array.isArray(entry.promptProfile)){invalid++;return;}
-    var id=entry.id.trim();
+    var id=(entry.id||("name:"+entry.name)).trim();entry.id=id;
     if(seen[id]){duplicates++;return;}
     seen[id]=true;characters.push(entry);});
   if(!characters.length)return {ok:false,
@@ -1962,9 +1963,10 @@ function profileProposalPreview(candidateData,catalogue,includeSetAside){
       outfitsAdded:0,outfitsUpdated:0,formsAdded:0},
     invalid:checked.invalid||0,duplicates:checked.duplicates||0};
   var c=catalogue||(typeof state!=="undefined"?state.cat:null);
-  var byId={};((c&&c.characters)||[]).forEach(function(ch){byId[ch.id]=ch;});
+  var byId={},byName={};((c&&c.characters)||[]).forEach(function(ch){byId[ch.id]=ch;var k=ch.name.trim().toLowerCase();byName[k]=byName[k]?null:ch;});
   var rows=checked.characters.map(function(entry){
-    var ch=byId[entry.id]||null,setAside=profileProposalSetAside(entry);
+    var ch=byId[entry.id]||byName[String(entry.name||"").trim().toLowerCase()]||null,setAside=profileProposalSetAside(entry);
+    if(ch)entry.id=ch.id;
     var merged=ch?mergePromptProfileProposal(ch.promptProfile,entry,
       c&&c.categoryDefs):null;
     return {id:entry.id,name:promptStr(entry.name)||(ch?ch.name:entry.id),
@@ -2000,19 +2002,20 @@ function applyProfileProposalImport(candidateData,selectedIds,catalogue){
   var checked=validateProfileProposalCandidate(candidateData);
   if(!checked.ok)throw new Error(checked.error);
   var selected={};(selectedIds||[]).forEach(function(id){selected[id]=true;});
-  var byId={};(c.characters||[]).forEach(function(ch){byId[ch.id]=ch;});
+  var byId={},byName={};(c.characters||[]).forEach(function(ch){byId[ch.id]=ch;var k=ch.name.trim().toLowerCase();byName[k]=byName[k]?null:ch;});
   var totals={rowsFilled:0,rowsReplaced:0,rowsSkipped:0,outfitsAdded:0,
     outfitsUpdated:0,outfitsSkipped:0,formsAdded:0,conflicts:0};
   var applied=0,unmatched=0;
   checked.characters.forEach(function(entry){
     if(!selected[entry.id])return;
-    var ch=byId[entry.id];
+    var ch=byId[entry.id]||byName[String(entry.name||"").trim().toLowerCase()];
     if(!ch){unmatched++;return;}
     var merged=mergePromptProfileProposal(ch.promptProfile,entry,c.categoryDefs);
     ch.promptProfile=merged.profile;applied++;
     Object.keys(totals).forEach(function(k){
       totals[k]+=merged.stats[k]||0;});});
   return {applied:applied,unmatched:unmatched,stats:totals};}
+function crossPollinatorInbox(){try{var v=JSON.parse(localStorage.getItem("anansi-cross-pollinator-inbox")||"[]");return Array.isArray(v)?v:[];}catch(e){return[];}}
 function profileImportHtml(){
   var ui=profileImportState(),p=ui.preview;
   var h='<section class="panel" aria-label="Import trait profile proposals">'+
@@ -2023,7 +2026,8 @@ function profileImportHtml(){
     'replace only for high-confidence / evidence-backed proposals, otherwise existing text is kept. '+
     'Hand-polished appearance prose is preserved. Outfits merge by id/name and existing outfits are preserved. '+
     'OC / set-aside records are excluded by default.</p>'+
-    '<div class="field"><label for="profile-proposal-file">Candidate JSON</label>'+
+    '<div class="btn-row"><button type="button" class="secondary small" data-action="profile-proposal-load-inbox">🌸 Load cross-pollinator inbox ('+crossPollinatorInbox().length+' pending)</button><button type="button" class="ghost small" data-action="profile-proposal-clear-inbox">Clear inbox</button><span class="muted small-text">Forge sends here directly on shared origin — no JSON file step.</span></div>'+
+    '<div class="field"><label for="profile-proposal-file">Candidate JSON (fallback)</label>'+
     '<input id="profile-proposal-file" type="file" accept="application/json,.json"></div>'+
     '<label class="small-text"><input id="profile-proposal-include-set-aside" type="checkbox"'+
     (ui.includeSetAside?" checked":"")+'> Include OC / set-aside records (opt-in)</label>';
@@ -15149,6 +15153,8 @@ var actions={
   "profile-proposal-clear":function(){
     profileImportState().selected={};renderAll();},
   "profile-proposal-apply":function(){applyProfileProposalImportFromUi();},
+  "profile-proposal-load-inbox":function(){var ui=profileImportState(),inbox=crossPollinatorInbox();if(!inbox.length){ui.feedback="○ Cross-pollinator inbox empty.";renderAll();return;}ui.candidate={characters:inbox.flatMap(function(x){return x.characters||[];})};ui.fileName="cross-pollinator inbox";refreshProfileProposalPreview();ui.feedback="🌸 Loaded "+inbox.length+" cross-pollinator proposal(s) — preview below.";renderAll();},
+  "profile-proposal-clear-inbox":function(){try{localStorage.removeItem("anansi-cross-pollinator-inbox");}catch(e){}profileImportState().feedback="○ Cross-pollinator inbox cleared.";renderAll();},
   "open-builder":function(el){
     openPromptBuilder(el.getAttribute("data-id"),
       el.getAttribute("data-cat"));},
