@@ -161,7 +161,7 @@ const html = fs.readFileSync(path.join(__dirname, "..", "index.html"), "utf8");
 const script = html.match(/<script>([\s\S]*)<\/script>/)[1];
 const sandbox = {
   console, document: documentStub, navigator: {},
-  setTimeout, clearTimeout, URL, Blob, crypto: globalThis.crypto,
+  setTimeout, clearTimeout, URL, Blob, Response, CompressionStream, DecompressionStream, crypto: globalThis.crypto,
   isSecureContext: true, scrollTo() {}, addEventListener() {}
 };
 sandbox.window = sandbox;
@@ -221,6 +221,8 @@ const tick = () => new Promise(r => setTimeout(r, 10));
   await writePath(root, ".anansigallery/catalogue.json", JSON.stringify(baseCatalogue(), null, 2));
   await writePath(root, ".anansigallery/catalogue.bak1.json",
     JSON.stringify(Object.assign(baseCatalogue(), { revision: 536 }), null, 2));
+  await writePath(root, ".anansigallery/generation-ledger.json",
+    JSON.stringify({schemaVersion:1,revision:1,generationJobs:[],generationTakes:[],generationBatches:[]}));
   await writePath(root, "_Inbox/inbox-one.png", "inboxdata");
   await writePath(root, "Marvel/Dinah Lance/Costume/Dinah-Lance_Costume_001.png", "fileddata");
   // 12 pre-existing backup generations to exercise pruning.
@@ -250,6 +252,14 @@ const tick = () => new Promise(r => setTimeout(r, 10));
     const gens = (await listDir(root, ".anansigallery/backups"))
       .filter(n => n.startsWith("catalogue-"));
     assert.strictEqual(gens.length, 10, "pruned to newest 10, got " + gens.length);
+    const backupFiles = await listDir(root, ".anansigallery/backups");
+    assert(backupFiles.some(n => n.endsWith(".json.gz")), "gzip generation written: " + backupFiles);
+    assert(backupFiles.some(n => n.startsWith("generation-ledger-")), "ledger in backup scope");
+    const manifestName = backupFiles.find(n => n.endsWith(".manifest.json"));
+    assert(manifestName, "backup manifest written");
+    const backupManifest = JSON.parse(await readPath(root, ".anansigallery/backups/" + manifestName));
+    assert.strictEqual(backupManifest.ledgerIncluded, true);
+    assert(backupManifest.files.every(f => f.sha256 && f.bytes > 0));
   });
 
   await test("file-op gate runs operations one at a time in order", async () => {

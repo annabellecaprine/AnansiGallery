@@ -16,7 +16,7 @@ for (const banned of ["document.", "window.", "state.", "indexedDB", "fetch("]) 
   assert(!pure.includes(banned), "pure section must not reference " + banned);
 }
 const api = new Function(pure + `
-  return {BACKUP_KEEP, backupFileName, isBackupFileName, selectBackupsToPrune,
+  return {BACKUP_KEEP, backupFileName, isBackupFileName, selectBackupsToPrune, backupGenerationNames, backupCompanionNames, buildBackupManifest,
     snapshotFileName, safeHttpUrl, needsLargeBatchConfirm, makeSerialQueue,
     characterFolderCollisionIn, categoryFolderCollisionIn,
     findHashRestoreCandidate, makeLastUndo, normalizeLastUndoShape,
@@ -77,6 +77,19 @@ function baseCatalogue() {
     for (let i = 1; i <= 4; i++) assert(doomed.some(n => n.includes("-r" + (500 + i) + "-")));
     assert.deepStrictEqual(api.selectBackupsToPrune(names.slice(0, 5)), []);
     assert.strictEqual(api.selectBackupsToPrune(names, 3).length, 11);
+  });
+
+  await test("gzip backup names, companions, manifest ledger scope", () => {
+    const names = api.backupGenerationNames(new Date(2026,11,25,19,50,45,123),537,"ab12cd34",true);
+    assert(names.catalogue.endsWith(".json.gz") && api.isBackupFileName(names.catalogue));
+    assert(names.ledger.startsWith("generation-ledger-") && names.ledger.endsWith(".json.gz"));
+    assert(names.manifest.endsWith(".manifest.json"));
+    assert(api.backupCompanionNames(names.catalogue).includes(names.manifest));
+    const manifest = api.buildBackupManifest({catalogueRevision:537,files:[
+      {role:"catalogue",name:names.catalogue,bytes:10,sha256:"a",encoding:"gzip"},
+      {role:"generation-ledger",name:names.ledger,bytes:5,sha256:"b",encoding:"gzip"}]});
+    assert.strictEqual(manifest.ledgerIncluded,true);
+    assert.strictEqual(manifest.files.length,2);
   });
 
   await test("snapshot names carry ms + random suffix", () => {

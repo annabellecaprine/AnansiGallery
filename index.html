@@ -520,7 +520,24 @@ function backupFileName(date,revision,rand){
   return "catalogue-"+stampParts(date)+"-r"+(revision==null?"x":revision)+
     "-"+String(rand||"").replace(/[^a-z0-9]/gi,"").slice(0,8)+".json";}
 function isBackupFileName(name){
-  return /^catalogue-\d{8}-\d{6}-\d{3}-r[^/]+\.json$/.test(String(name||""));}
+  return /^catalogue-\d{8}-\d{6}-\d{3}-r[^/]+\.json(\.gz)?$/.test(String(name||""));}
+function backupGenerationNames(date,revision,rand,gz){
+  var base=backupFileName(date,revision,rand).replace(/\.json$/,"");
+  var ext=gz?".json.gz":".json";
+  return {catalogue:base+ext,ledger:base.replace(/^catalogue-/,"generation-ledger-")+ext,
+    manifest:base+".manifest.json",stamp:base};}
+function backupCompanionNames(name){
+  var base=String(name||"").replace(/\.json(\.gz)?$/,"");
+  return [base.replace(/^catalogue-/,"generation-ledger-")+".json",
+    base.replace(/^catalogue-/,"generation-ledger-")+".json.gz",base+".manifest.json"];}
+function buildBackupManifest(input){
+  var v=input||{};
+  return {schema:"anansi-gallery-backup",version:1,createdAt:v.createdAt||null,
+    catalogueRevision:v.catalogueRevision==null?null:v.catalogueRevision,
+    files:(v.files||[]).map(function(f){return {role:f.role,name:f.name,
+      bytes:f.bytes==null?null:f.bytes,sha256:f.sha256||null,
+      encoding:f.encoding||"raw"};}),
+    ledgerIncluded:!!(v.files||[]).some(function(f){return f.role==="generation-ledger";})};}
 /* Names sort lexicographically by timestamp; keep the newest `keep`. */
 function selectBackupsToPrune(names,keep){
   var sorted=(names||[]).filter(isBackupFileName).slice().sort().reverse();
@@ -849,6 +866,19 @@ function sha256Hex(blob){return blob.arrayBuffer().then(function(buf){
   return crypto.subtle.digest("SHA-256",buf);}).then(function(d){
   return Array.prototype.map.call(new Uint8Array(d),function(b){return ("0"+b.toString(16)).slice(-2);}).join("");});}
 function pathParts(rel){return String(rel||"").split("/").filter(Boolean);}
+function gzipTextBlob(text){
+  if(typeof CompressionStream!=="function"||typeof Blob!=="function")return Promise.resolve(null);
+  try{
+    var stream=new Blob([text],{type:"application/json"}).stream()
+      .pipeThrough(new CompressionStream("gzip"));
+    return new Response(stream).blob().catch(function(){return null;});
+  }catch(e){return Promise.resolve(null);}}
+function readBackupFileText(file,name){
+  if(!/\.gz$/i.test(String(name||"")))return file.text();
+  if(typeof DecompressionStream!=="function")
+    return Promise.reject(new Error("gzip backup requires DecompressionStream support"));
+  var stream=file.stream().pipeThrough(new DecompressionStream("gzip"));
+  return new Response(stream).text();}
 
 /* ================= catalogue model ================= */
 function defaultCategoryDefs(){return [
@@ -3200,15 +3230,60 @@ function listBackupNames(){
   }).catch(function(err){
     if(err&&err.name==="NotFoundError")return [];
     throw err;});}
+function listBackupDirNames(){
+  return getDir(state.root,[META_DIR,"backups"],false).then(function(dir){
+    var names=[],iterator=dir.values();
+    function step(){return iterator.next().then(function(r){
+      if(r.done)return names;
+      if(r.value.kind==="file")names.push(r.value.name);
+      return step();});}
+    return step();
+  }).catch(function(err){
+    if(err&&err.name==="NotFoundError")return [];
+    throw err;});}
 function pruneBackups(){
-  return listBackupNames().then(function(names){
-    var doomed=selectBackupsToPrune(names,BACKUP_KEEP);
+  return Promise.all([listBackupNames(),listBackupDirNames()]).then(function(pair){
+    var doomed=selectBackupsToPrune(pair[0],BACKUP_KEEP),all={};
+    pair[1].forEach(function(n){all[n]=true;});
     var chain=Promise.resolve();
     doomed.forEach(function(name){
-      chain=chain.then(function(){
-        return deleteAt(state.root,[META_DIR,"backups",name]);});});
+      [name].concat(backupCompanionNames(name)).forEach(function(target){
+        if(!all[target])return;
+        chain=chain.then(function(){
+          return deleteAt(state.root,[META_DIR,"backups",target]);});});});
     return chain;
   });}
+function writeBackupGeneration(text,revision){
+  var date=new Date(),rand=randomSuffix();
+  return Promise.all([gzipTextBlob(text),
+    existsAt(state.root,[META_DIR,"generation-ledger.json"]).then(function(exists){
+      if(!exists)return null;
+      return readFileAt(state.root,[META_DIR,"generation-ledger.json"])
+        .then(function(f){return f.text();}).catch(function(){return null;});})])
+  .then(function(pair){
+    var gz=!!pair[0],names=backupGenerationNames(date,revision,rand,gz);
+    var catalogueData=gz?pair[0]:text,ledgerText=pair[1];
+    return (ledgerText!=null?gzipTextBlob(ledgerText):Promise.resolve(null))
+      .then(function(ledgerGz){
+        var files=[{role:"catalogue",name:names.catalogue,
+          bytes:gz?pair[0].size:new Blob([text]).size,
+          encoding:gz?"gzip":"raw"}];
+        var chain=writeFileAt(state.root,[META_DIR,"backups",names.catalogue],catalogueData);
+        if(ledgerText!=null){
+          var ledgerName=names.ledger.replace(/\.json(\.gz)?$/,ledgerGz?".json.gz":".json");
+          files.push({role:"generation-ledger",name:ledgerName,
+            bytes:ledgerGz?ledgerGz.size:new Blob([ledgerText]).size,
+            encoding:ledgerGz?"gzip":"raw"});
+          chain=chain.then(function(){return writeFileAt(state.root,
+            [META_DIR,"backups",ledgerName],ledgerGz||ledgerText);});}
+        return Promise.all(files.map(function(f){
+          var source=f.role==="catalogue"?text:ledgerText;
+          return sha256Hex(new Blob([source])).then(function(h){f.sha256=h;});}))
+        .then(function(){return chain;}).then(function(){
+          var manifest=buildBackupManifest({createdAt:date.toISOString(),
+            catalogueRevision:revision,files:files});
+          return writeFileAt(state.root,[META_DIR,"backups",names.manifest],
+            JSON.stringify(manifest,null,2)+"\n");});});});}
 /* Save with multi-generation backups + stale-tab guard. Throws on failure
    (caller reports and rolls back). The previous on-disk catalogue is kept
    as catalogue.bak1.json (compat) AND as a timestamped generation in
@@ -3235,9 +3310,8 @@ function doSaveCatalogue(){
     }
     var backupStep=Promise.resolve();
     if(text!=null){
-      var genName=backupFileName(new Date(),onDisk.revision,randomSuffix());
       backupStep=writeFileAt(state.root,[META_DIR,BACKUP],text)
-        .then(function(){return writeFileAt(state.root,[META_DIR,"backups",genName],text);});
+        .then(function(){return writeBackupGeneration(text,onDisk.revision);});
     }
     return backupStep.then(function(){
       state.cat.revision=Math.max(state.cat.revision,state.loadedRevision||0)+1;
@@ -3330,7 +3404,7 @@ function findLatestValidBackup(){
     function attempt(i){
       if(i>=candidates.length)return {candidate:null,tried:tried};
       var cand=candidates[i];
-      return readFileAt(state.root,cand.parts).then(function(f){return f.text();})
+      return readFileAt(state.root,cand.parts).then(function(f){return readBackupFileText(f,cand.name);})
         .then(function(text){
           var parsed;
           try{parsed=JSON.parse(text);}catch(e){
@@ -3376,7 +3450,7 @@ function recoverLatestBackup(){
       if(!ok)return null;
       return withFileOp("Restoring catalogue backup",function(){
         /* Re-read and re-validate inside the gate. */
-        return readFileAt(state.root,cand.parts).then(function(f){return f.text();})
+        return readFileAt(state.root,cand.parts).then(function(f){return readBackupFileText(f,cand.name);})
           .then(function(text){
             var parsed=JSON.parse(text);
             var problem=validateCatalogue(parsed);
@@ -16673,7 +16747,7 @@ window.AnansiGallery={state:state,renderAll:renderAll,newCatalogue:newCatalogue,
   deleteAssetRecord:deleteAssetRecord,restoreDeletedRecord:restoreDeletedRecord,
   trashSingleAsset:trashSingleAsset,restoreSingleAsset:restoreSingleAsset,
   relinkAndSave:relinkAndSave,createCharacterRecord:createCharacterRecord,
-  findLatestValidBackup:findLatestValidBackup,recoverLatestBackup:recoverLatestBackup,
+  findLatestValidBackup:findLatestValidBackup,recoverLatestBackup:recoverLatestBackup,backupGenerationNames:backupGenerationNames,buildBackupManifest:buildBackupManifest,gzipTextBlob:gzipTextBlob,readBackupFileText:readBackupFileText,writeBackupGeneration:writeBackupGeneration,
   integrityIssuesFor:integrityIssuesFor,characterFolderCollision:characterFolderCollision,
   categoryFolderCollision:categoryFolderCollision,safeHttpUrl:safeHttpUrl,
   GENERATION_ASPECT_RATIOS:GENERATION_ASPECT_RATIOS,
