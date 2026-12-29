@@ -100,12 +100,66 @@ function orderOf(haystack, needles) {
       "order: " + needles[i - 1] + " before " + needles[i]);
 }
 
-test("sidebar order: Characters, Coverage, Collections, Search, Inbox, universes", () => {
+test("sidebar groups Library, Create, Audit, then universe filter", () => {
   state.view = "roster"; state.universeFilter = "all";
   const h = AG.sidebarHtml();
-  orderOf(h, ["👤 Characters", "▦ Coverage", "Collections",
-    "👥 Ensembles", "🗂 Projects", "🔎 Search", "📥 Inbox",
-    "Universe filter", "All characters", "JLA", "Library health"]);
+  orderOf(h, ["📚 Library / Collections", "👤 Characters",
+    "👥 Ensembles", "🗂 Projects", "👔 Wardrobe", "🔎 Search", "📥 Inbox",
+    "✨ Create", "🧩 Prompt Builder", "📋 Build queue",
+    "🩺 Audit", "▦ Coverage", "🩺 Profile readiness",
+    "🔀 Prompt migration", "⚠ Known issues", "⧉ Duplicate names",
+    "🛠 Maintenance", "🌐 Universe filter", "All characters",
+    "DC Comics", "JLA", "Unassigned"]);
+  assert(!h.includes("Library health"), "maintenance lives under Audit");
+});
+
+test("universe filters sort A-Z case-insensitively, All first", () => {
+  const original = state.cat.universes;
+  state.cat.universes = [
+    { id: "u-zeta", name: "zeta", sortOrder: 0 },
+    { id: "u-alpha", name: "Alpha", sortOrder: 99 },
+    { id: "u-beta", name: "beta", sortOrder: 1 },
+    { id: "u-dc", name: "DC Comics", sortOrder: 50 }
+  ];
+  try {
+    assert.deepStrictEqual(
+      AG.sortedUniverses().map(u => u.name),
+      ["Alpha", "beta", "DC Comics", "zeta"]);
+    state.view = "roster"; state.universeFilter = "all";
+    orderOf(AG.sidebarHtml(),
+      ["All characters", "Alpha", "beta", "DC Comics", "zeta", "Unassigned"]);
+    orderOf(AG.searchHtml(),
+      ["All universes", "Alpha", "beta", "DC Comics", "zeta",
+       "Inbox / unassigned universe"]);
+    orderOf(AG.coverageHtml(),
+      ["All universes", "Alpha", "beta", "DC Comics", "zeta", "Unassigned"]);
+  } finally {
+    state.cat.universes = original;
+  }
+});
+
+test("Create and Audit active states stay on their own nav items", () => {
+  for (const [view, action] of [
+    ["builder", "nav-builder"],
+    ["queue", "nav-queue"],
+    ["profile-audit", "nav-profile-audit"],
+    ["coverage", "nav-coverage"],
+    ["migration", "nav-migration"],
+    ["issues", "nav-issues"],
+    ["duplicates", "nav-duplicates"],
+    ["maintenance", "nav-maintenance"]
+  ]) {
+    state.view = view;
+    const h = AG.sidebarHtml();
+    const active = h.match(new RegExp(
+      'class="uni-item active" data-action="' + action +
+      '" aria-pressed="true"'));
+    assert(active, view + " marks " + action + " active");
+    assert.strictEqual(
+      (h.match(/class="uni-item active" data-action="(?:nav-|open-inbox)/g) || []).length,
+      1, view + " has exactly one active nav item");
+  }
+  state.view = "roster";
 });
 
 test("universe tab counts are per-universe and accurate", () => {

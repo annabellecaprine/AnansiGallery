@@ -2102,6 +2102,12 @@ function clearLastUndoIf(kind,entryId){
   var u=cat().lastUndo;
   if(u&&u.kind===kind&&(!entryId||u.entryId===entryId))cat().lastUndo=null;}
 function cat(){return state.cat;}
+function compareUniverseNames(a,b){
+  return String(a&&a.name||"").localeCompare(String(b&&b.name||""),undefined,
+    {sensitivity:"base",numeric:true})||
+    String(a&&a.id||"").localeCompare(String(b&&b.id||""));}
+function sortedUniverses(list){
+  return (list||cat().universes||[]).slice().sort(compareUniverseNames);}
 function universeById(id){return cat().universes.filter(function(u){return u.id===id;})[0]||null;}
 function characterById(id){return cat().characters.filter(function(c){return c.id===id;})[0]||null;}
 function categoryById(id){return cat().categoryDefs.filter(function(c){return c.id===id;})[0]||null;}
@@ -2853,19 +2859,19 @@ function sidebarHtml(){
       '<button type="button" class="uni-item'+(active?" active":"")+'" data-action="'+action+
       '" aria-pressed="'+(active?"true":"false")+'">'+
       '<span class="grow">'+label+'</span>'+countHtml+'</button></div>';}
-  /* Top-level order (Bradley, Dec 25): Characters, Coverage, Collections
-     (Ensembles + Projects), Search, Inbox — the daily destinations first,
-     the universe filter below them as a filter, not buried navigation. */
-  var h='<h2>Browse</h2>'+
+  /* Navigation flow (Bradley, Dec 28): library records, creation tools,
+     and audit tools are separate jobs. Universe remains a filter below
+     navigation, sorted alphabetically rather than by creation order. */
+  var _ts=trashSummary();
+  var nTrashed=_ts.bulkTrashed+_ts.filesInTrash+_ts.deletedRecords+_ts.deletedProjects;
+  function navSection(label){return '<h2 style="margin-top:18px">'+label+'</h2>';}
+  var h='<h2>📚 Library / Collections</h2>'+
     navItem("nav-characters","👤 Characters",
       state.view==="roster"||state.view==="character",
       '<span class="count">'+chars.length+'</span>'+
       (promptProgress("character").remaining
         ?'<span class="badge prompt-needs" title="Characters still needing prompt text">● '+
           promptProgress("character").remaining+' prompt</span>':""))+
-    navItem("nav-coverage","▦ Coverage",state.view==="coverage",
-      '<span class="count">'+chars.length+' char.</span>')+
-    '<h2 style="margin-top:18px">Collections</h2>'+
     navItem("nav-ensembles","👥 Ensembles",
       state.view==="ensembles"||state.view==="ensemble",
       '<span class="count">'+cat().ensembles.length+'</span>')+
@@ -2874,48 +2880,47 @@ function sidebarHtml(){
       '<span class="count">'+cat().projects.length+'</span>')+
     navItem("nav-wardrobe","👔 Wardrobe",state.view==="wardrobe",
       '<span class="count">'+(cat().wardrobe||[]).length+' shared</span>')+
-    navItem("nav-migration","🔀 Prompt migration",state.view==="migration",
-      migrationProgress().remaining
-        ?'<span class="badge prompt-needs">● '+migrationProgress().remaining+' to review</span>'
-        :'<span class="count">done</span>')+
+    navItem("nav-search","🔎 Search",state.view==="search",
+      '<span class="kbd" aria-hidden="true">/</span>')+
+    navItem("open-inbox","📥 Inbox",state.view==="inbox",
+      nInbox?'<span class="inbox-badge" title="'+nInbox+' unassigned">📥 '+nInbox+'</span>'
+            :'<span class="count">empty</span>')+
+    navSection("✨ Create")+
     navItem("nav-builder","🧩 Prompt Builder",state.view==="builder",
       '<span class="count">manual</span>')+
+    navItem("nav-queue","📋 Build queue",state.view==="queue",
+      queuePlannedCount()
+        ?'<span class="badge prompt-needs">● '+queuePlannedCount()+' planned</span>'
+        :'<span class="count">empty</span>')+
+    navSection("🩺 Audit")+
+    navItem("nav-coverage","▦ Coverage",state.view==="coverage",
+      '<span class="count">'+chars.length+' char.</span>')+
     navItem("nav-profile-audit","🩺 Profile readiness",state.view==="profile-audit",
       (function(){var pc=profileReadinessAudit().counts;
         return pc.needs+pc.missing
           ?'<span class="badge issue">⚠ '+(pc.needs+pc.missing)+' to review</span>'
           :'<span class="count">✓ ready</span>';})())+
-    navItem("nav-queue","📋 Build queue",state.view==="queue",
-      queuePlannedCount()
-        ?'<span class="badge prompt-needs">● '+queuePlannedCount()+' planned</span>'
-        :'<span class="count">empty</span>')+
-    '<h2 style="margin-top:18px">Retrieval</h2>'+
-    navItem("nav-search","🔎 Search",state.view==="search",
-      '<span class="kbd" aria-hidden="true">/</span>')+
+    navItem("nav-migration","🔀 Prompt migration",state.view==="migration",
+      migrationProgress().remaining
+        ?'<span class="badge prompt-needs">● '+migrationProgress().remaining+' to review</span>'
+        :'<span class="count">done</span>')+
     navItem("nav-issues","⚠ Known issues",state.view==="issues",
       nIssues?'<span class="badge issue">⚠ '+nIssues+'</span>':'<span class="count">none</span>')+
     navItem("nav-duplicates","⧉ Duplicate names",state.view==="duplicates",
       duplicateNameData().counts.groups
         ?'<span class="badge dup">⧉ '+duplicateNameData().counts.groups+' group(s)</span>'
         :'<span class="count">none</span>')+
-    '<h2 style="margin-top:18px">Inbox</h2>'+
-    navItem("open-inbox","📥 Inbox",state.view==="inbox",
-      nInbox?'<span class="inbox-badge" title="'+nInbox+' unassigned">📥 '+nInbox+'</span>'
-            :'<span class="count">empty</span>')+
-    '<h2 style="margin-top:18px">Universe filter</h2>'+
+    navItem("nav-maintenance","🛠 Maintenance",state.view==="maintenance",
+      nTrashed?'<span class="badge">🗑 '+nTrashed+' trash/deleted</span>'
+              :'<span class="count">trash · health</span>')+
+    navSection("🌐 Universe filter")+
     '<p class="faint small-text" style="margin:0 0 6px">Pick a universe to see its '+
-    'characters, ensembles, or projects.</p>';
+    'characters, ensembles, or projects. Universes are listed A–Z.</p>';
   h+=uniItemHtml("all","All characters",countFor("all"),false);
-  cat().universes.slice().sort(function(a,b){return (a.sortOrder||0)-(b.sortOrder||0)||a.name.localeCompare(b.name);})
+  sortedUniverses()
     .forEach(function(u){h+=uniItemHtml(u.id,u.name,countFor(u.id),true);});
   h+=uniItemHtml("unassigned","Unassigned",countFor("unassigned"),false);
   h+='<div style="margin-top:14px"><button type="button" class="secondary small" data-action="add-universe">+ Universe</button></div>';
-  var _ts=trashSummary();
-  var nTrashed=_ts.bulkTrashed+_ts.filesInTrash+_ts.deletedRecords+_ts.deletedProjects;
-  h+='<h2 style="margin-top:18px">Library health</h2>'+
-    navItem("nav-maintenance","🛠 Maintenance",state.view==="maintenance",
-      nTrashed?'<span class="badge">🗑 '+nTrashed+' trash/deleted</span>'
-              :'<span class="count">trash · health</span>');
   h+='<p class="faint small-text" style="margin-top:18px">'+cat().characters.length+' character(s) · '+
     cat().ensembles.length+' ensemble(s) · '+cat().projects.length+' project(s) · '+
     cat().assets.length+' asset(s) · '+cat().recipes.length+' recipe(s)</p>';
@@ -3386,7 +3391,7 @@ function loadThumbs(){
 
 function universeOptions(selectedId,includeUnassigned,includeNew){
   var h=includeUnassigned?'<option value="">— Unassigned —</option>':"";
-  cat().universes.slice().sort(function(a,b){return a.name.localeCompare(b.name);}).forEach(function(u){
+  sortedUniverses().forEach(function(u){
     h+='<option value="'+esc(u.id)+'"'+(u.id===selectedId?" selected":"")+'>'+esc(u.name)+'</option>';});
   if(includeNew)h+='<option value="__new__"'+(selectedId==="__new__"?" selected":"")+'>+ New universe…</option>';
   return h;
@@ -4744,7 +4749,7 @@ function builderPresetUniverseHtml(){
     '<span class="faint">(applies to next saved preset; matching presets sort first)</span></label>'+
     '<select id="builder-preset-universe">'+
     '<option value=""'+(!b.presetUniverseId?" selected":"")+'>Global (no universe tag)</option>'+
-    cat().universes.slice().sort(function(x,y){return x.name.localeCompare(y.name);})
+    sortedUniverses()
       .map(function(u){
         return '<option value="'+esc(u.id)+'"'+
           (u.id===b.presetUniverseId?" selected":"")+'>🌐 '+esc(u.name)+'</option>';})
@@ -6356,8 +6361,7 @@ function wardrobeHtml(){
     .sort(function(x,y){return (x.sortOrder||0)-(y.sortOrder||0);});
   var ensembles=cat().ensembles.slice()
     .sort(function(a,b){return a.name.localeCompare(b.name);});
-  var universes=cat().universes.slice()
-    .sort(function(a,b){return (a.sortOrder||0)-(b.sortOrder||0)||a.name.localeCompare(b.name);});
+  var universes=sortedUniverses();
   var ui=state.wardrobeUi;
   function matches(o){
     var catLabel=null;
@@ -7047,7 +7051,7 @@ function castFilterOptionsHtml(){
 function searchHtml(){
   var r=state.retrieval;
   var uniOpts='<option value="all"'+(r.universe==="all"?" selected":"")+'>All universes</option>'+
-    cat().universes.slice().sort(function(a,b){return a.name.localeCompare(b.name);}).map(function(u){
+    sortedUniverses().map(function(u){
       return '<option value="'+esc(u.id)+'"'+(r.universe===u.id?" selected":"")+'>'+esc(u.name)+'</option>';}).join("")+
     '<option value="__none__"'+(r.universe==="__none__"?" selected":"")+'>📥 Inbox / unassigned universe</option>';
   var catOpts='<option value="">Any category</option>'+cat().categoryDefs.slice()
@@ -7234,7 +7238,7 @@ function coverageHtml(){
   var complete=data.rows.filter(function(r){return r.complete;}).length;
   var missingSlots=data.rows.reduce(function(n,r){return n+r.missingDefaults;},0);
   var uniOpts='<option value="all"'+(cov.universe==="all"?" selected":"")+'>All universes</option>'+
-    cat().universes.slice().sort(function(a,b){return a.name.localeCompare(b.name);}).map(function(u){
+    sortedUniverses().map(function(u){
       return '<option value="'+esc(u.id)+'"'+(cov.universe===u.id?" selected":"")+'>'+esc(u.name)+'</option>';}).join("")+
     '<option value="unassigned"'+(cov.universe==="unassigned"?" selected":"")+'>Unassigned</option>';
   var h='<div class="roster-head"><h1>▦ Coverage</h1>'+
@@ -11575,8 +11579,7 @@ function mergePreviewHtml(sourceId,targetId){
 }
 function mergeUniverseDialog(sourceId){
   var source=universeById(sourceId);if(!source)return;
-  var targets=cat().universes.filter(function(u){return u.id!==sourceId;})
-    .sort(function(a,b){return a.name.localeCompare(b.name);});
+  var targets=sortedUniverses(cat().universes.filter(function(u){return u.id!==sourceId;}));
   if(!targets.length){
     showBanner("","<p><strong>No target universe.</strong> Create another universe first.</p>");
     return;
@@ -12406,7 +12409,7 @@ function forgeStatHtml(n,label){
 function forgeMappingOptionsHtml(row){
   var f=state.forge,choice=f.mapping[row.key];
   var h="";
-  cat().universes.slice().sort(function(a,b){return a.name.localeCompare(b.name);})
+  sortedUniverses()
     .forEach(function(u){
       var v="existing:"+u.id;
       h+='<option value="'+esc(v)+'"'+(choice===v?" selected":"")+'>'+
@@ -15124,7 +15127,8 @@ window.AnansiGallery={state:state,renderAll:renderAll,newCatalogue:newCatalogue,
   changeAssetCategory:changeAssetCategory,changeReferenceCategory:changeReferenceCategory,
   trashSummary:trashSummary,clearDeletedRecords:clearDeletedRecords,
   clearDeletedProjects:clearDeletedProjects,assetPromptLightHtml:assetPromptLightHtml,
-  sidebarHtml:sidebarHtml,universeTabsHtml:universeTabsHtml,
+  sidebarHtml:sidebarHtml,sortedUniverses:sortedUniverses,
+  universeTabsHtml:universeTabsHtml,
   universeTabCounts:universeTabCounts,collectionListHtml:collectionListHtml,
   collectionListTitle:collectionListTitle,rosterTitle:rosterTitle,
   visibleCharacters:visibleCharacters,flaggedCharacters:flaggedCharacters,

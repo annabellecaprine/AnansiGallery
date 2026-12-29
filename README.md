@@ -33,8 +33,12 @@ name), with an opt-in to import them separately. The Projects list supports
 multi-select (checkboxes, select-all-visible, Shift ranges) and batch delete
 behind a typed `DELETE` confirmation with exact counts; primary assets
 return to the Inbox, and a restore entry plus persisted undo can bring the
-batch back. Navigation puts Characters, Coverage, and Collections
-(Ensembles/Projects) at the top of the sidebar; picking a universe opens
+batch back. Navigation is grouped by job: 📚 Library / Collections
+(Characters, Ensembles, Projects, Wardrobe, Search, Inbox), ✨ Create
+(Prompt Builder, Build queue), and 🩺 Audit (Coverage, Profile readiness,
+Prompt migration, Known issues, Duplicate names, Maintenance). The
+🌐 Universe filter sits below navigation with All characters first, then
+universes A–Z (case-insensitive), then Unassigned; picking a universe opens
 its Characters / Ensembles / Projects tab view with counts, remembering
 the last-used tab. Duplicate/likely-duplicate names across characters and
 projects (exact, normalized, and similar tiers; cross-kind groups flagged)
@@ -83,7 +87,7 @@ wardrobe scopes — three levels of wardrobe: 🌐 Universal and
 👥 Team / Organization outfits in `catalogue.wardrobe[]` (team outfits
 scoped by `ensembleIds` and/or `universeIds`), alongside
 👤 Character-specific `promptProfile.outfits[]`. A Wardrobe view
-(sidebar, under Collections) manages the shared levels; each
+(sidebar, under 📚 Library / Collections) manages the shared levels; each
 character page lists applicable shared wardrobe read-only (selectable
 reference + copy) under their prompt profile. Name resolution for the
 builder is character-specific > team > universal, with shadowing
@@ -121,7 +125,7 @@ persists in `catalogue.promptMigration.reviewed`, so the queue
 resumes where it stopped; skipped characters can be revisited and
 progress reset without deleting written profiles. `asset.prompt` is
 canonical and never altered by migration. Slice 3 adds the manual
-single-character 🧩 Prompt Builder (dedicated view; sidebar, character
+single-character 🧩 Prompt Builder (dedicated view; sidebar ✨ Create, character
 page sticky bar, and Coverage missing-cell 🧩 Build entries — a
 Coverage entry preselects the best-scope outfit tagged for that
 category): search/pick character, recipe (Opening / Composition /
@@ -172,7 +176,7 @@ Ollama, OpenAI-compatible chat endpoint) and lives in localStorage
 only, key masked, never in the catalogue or backups. Proposals show
 a before/after diff and apply all-or-nothing on accept (stale
 proposals are refused); every success or failure lands in a durable
-status line. The 🩺 Profile readiness audit (sidebar) is a deterministic,
+status line. The 🩺 Profile readiness audit (sidebar 🩺 Audit) is a deterministic,
 manual-first check of each character's appearance / signature / palette for
 generation anchors — explicit age/adult status, face details, skin tone,
 hair, eyes, build/body, signature item/mark, and palette. Characters sort
