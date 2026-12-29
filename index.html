@@ -194,6 +194,25 @@ main{padding:20px 22px 64px;min-width:0}
 .builder-preview textarea{min-height:220px}
 .builder-field-list{margin:8px 0;padding-left:22px}
 @media(max-width:900px){.builder-layout{grid-template-columns:1fr}.builder-preview{position:static}}
+/* Trait-fields profile rebuild: form tabs + Trait | Short | Long table.
+   Selected form is text + aria-pressed + underline, never color alone. */
+.form-tabs{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:10px 0}
+.form-tab{background:transparent;border:1.5px solid var(--line2);color:var(--muted)}
+.form-tab.active{border-color:var(--gold);color:var(--ink);font-weight:700;
+  box-shadow:inset 0 -3px 0 var(--gold)}
+.trait-form-card{border:1.5px solid var(--line2);border-radius:12px;
+  padding:14px;margin:10px 0;background:var(--panel2)}
+.trait-form-card[hidden]{display:none}
+.trait-table-wrap{overflow-x:auto}
+.trait-table{width:100%;border-collapse:collapse;min-width:760px}
+.trait-table th{text-align:left;color:var(--faint);font-size:.86rem;
+  padding:6px 8px 6px 0;vertical-align:bottom}
+.trait-table td{padding:6px 8px 6px 0;vertical-align:top}
+.trait-table td:first-child{width:170px}.trait-table td:last-child{width:190px}
+.trait-table textarea{min-height:58px}
+.trait-hint{margin:5px 0 0;color:var(--warn);font-size:.86rem}
+.trait-generated{border:1px solid var(--line);border-radius:10px;
+  padding:10px 12px;background:var(--panel);margin:8px 0}
 .wardrobe-applicable{border:1.5px solid var(--line2);border-radius:12px;padding:0;margin:0 0 8px;background:var(--panel2)}
 .wardrobe-applicable h4{margin:0 0 6px;display:flex;flex-wrap:wrap;gap:8px;align-items:center}
 .wardrobe-applicable p{margin:0 0 8px}
@@ -758,7 +777,7 @@ var state={
      state applied in place, never rerendering unsaved edits away. */
   outfitExpanded:{}, wardrobeExpanded:{}, applicableExpanded:{},
   migrationExpanded:{}, migrationCharacterId:null,
-  builder:{mode:"single",characterId:"",search:"",recipeId:"",outfitKey:"",customOutfit:"",categoryId:"",
+  builder:{mode:"single",characterId:"",formId:"",search:"",recipeId:"",outfitKey:"",customOutfit:"",categoryId:"",
     pose:"",setting:"",posePresetId:"",settingPresetId:"",
     posePresetName:"",settingPresetName:"",feedback:"",
     composition:"",compositionPresetId:"",compositionPresetName:"",
@@ -768,6 +787,7 @@ var state={
     polishBrief:"",polishStatus:"",polishProposal:null,polishBusy:false},
   wardrobeUi:{query:"",scope:"all",categoryId:"all",layout:"list"},
   profileAudit:{search:"",filter:"all",feedback:""},
+  profileFormByCharacter:{},traitProposalDismissed:{},
   inbox:{selected:{},lastClickedId:null,sort:"date",mode:"grid",seqIndex:0,
     assign:{destType:"character",characterId:"",categoryId:"",recipeId:null,prompt:"",search:"",
       ensembleId:"",projectId:"",ensSearch:"",projSearch:""},
@@ -1032,6 +1052,236 @@ function legacyOutfits(attireByCategory,groomingByCategory,categoryDefs,existing
       description:attire[categoryId]||"",categoryId:categoryId,
       grooming:grooming[categoryId]||"",tags:[],source:"migrated"});});
   return out;}
+/* Trait-fields profile rebuild (Bradley Dec 28, 2026): identity is
+   person/base in Trait | Short | Long boxes; outfits remain the role
+   (Bruce Wayne in traits, Batman in wardrobe). Form is + to add:
+   everyone defaults to one Base form, shapeshifters / Billy vs
+   Shazam can add forms. Legacy appearance/signature/palette remain
+   as a Base-form mirror for back-compat; they are not destroyed. */
+var STANDARD_TRAITS=[
+  {key:"age",id:"trait-age",trait:"Age",
+    shortPlaceholder:"adult woman, mid-20s",
+    longPlaceholder:"adult woman in her mid-20s with mature facial structure"},
+  {key:"skin",id:"trait-skin",trait:"Skin",
+    shortPlaceholder:"warm olive skin",
+    longPlaceholder:"warm olive complexion with golden undertones"},
+  {key:"face",id:"trait-face",trait:"Face",
+    shortPlaceholder:"strong jaw, high cheekbones",
+    longPlaceholder:"angular face, strong jaw, high cheekbones, thick brows"},
+  {key:"eyes",id:"trait-eyes",trait:"Eyes",
+    shortPlaceholder:"emerald-green eyes",
+    longPlaceholder:"vivid emerald-green eyes under thick straight brows"},
+  {key:"hair",id:"trait-hair",trait:"Hair",
+    shortPlaceholder:"short jet-black hair",
+    longPlaceholder:"short, neatly styled jet-black hair"},
+  {key:"build",id:"trait-build",trait:"Build",
+    shortPlaceholder:"compact athletic build",
+    longPlaceholder:"compact, lean martial artist's physique with athletic shoulders"},
+  {key:"signature",id:"trait-signature",trait:"Signature",
+    shortPlaceholder:"gold star earring",
+    longPlaceholder:"small gold star earring, visible in every image"},
+  {key:"palette",id:"trait-palette",trait:"Palette",
+    shortPlaceholder:"crimson, gold, black",
+    longPlaceholder:"crimson-red, antique gold, and black color palette"}];
+function standardTraitDef(key){
+  return STANDARD_TRAITS.filter(function(d){return d.key===key;})[0]||null;}
+function traitSlug(text){
+  return String(text||"").trim().toLowerCase()
+    .replace(/[^a-z0-9]+/g,"-").replace(/^-+|-+$/g,"");}
+function standardTraitKeyForRow(row){
+  if(!row||typeof row!=="object")return "";
+  var byId=STANDARD_TRAITS.filter(function(d){return d.id===row.id;})[0];
+  if(byId)return byId.key;
+  var name=String(row.trait||"").trim().toLowerCase();
+  var aliases={age:"age","age / adult anchor":"age",skin:"skin",
+    "skin tone":"skin",face:"face","face details":"face",eyes:"eyes",
+    eye:"eyes",hair:"hair",build:"build","build / body":"build",
+    body:"build",signature:"signature","signature item / mark":"signature",
+    palette:"palette","color palette":"palette",colours:"palette",
+    colors:"palette"};
+  return aliases[name]||"";}
+function normalizeTraitRows(v){
+  var rows=[],seenIds={},seenStandard={};
+  (Array.isArray(v)?v:[]).forEach(function(r,index){
+    if(!r||typeof r!=="object"||Array.isArray(r))return;
+    var key=standardTraitKeyForRow(r);
+    if(key&&seenStandard[key])return;
+    var trait=promptStr(r.trait).trim()||
+      (key?standardTraitDef(key).trait:"Custom trait");
+    var short=promptStr(r.short),long=promptStr(r.long);
+    if(!key&&!trait.trim()&&!short.trim()&&!long.trim())return;
+    var id=typeof r.id==="string"&&r.id.trim()?r.id.trim():"";
+    if(key&&(!id||id===standardTraitDef(key).id))id=standardTraitDef(key).id;
+    if(!id)id="trait-"+(traitSlug(trait)||"custom")+"-"+(index+1);
+    var baseId=id,suffix=2;
+    while(seenIds[id])id=baseId+"-"+(suffix++);
+    seenIds[id]=true;
+    if(key)seenStandard[key]=true;
+    rows.push({id:id,trait:trait,short:short,long:long});});
+  var missing=STANDARD_TRAITS.filter(function(d){
+    return !seenStandard[d.key];}).map(function(d){
+      return {id:d.id,trait:d.trait,short:"",long:""};});
+  return missing.concat(rows);}
+function traitRowForKey(form,key){
+  if(!form||!Array.isArray(form.traits))return null;
+  return form.traits.filter(function(r){
+    return standardTraitKeyForRow(r)===key;})[0]||null;}
+function traitDescriptor(row,mode){
+  if(!row)return "";
+  var short=promptStr(row.short).trim(),long=promptStr(row.long).trim();
+  return mode==="short"?(short||long):(long||short);}
+function generatedAppearanceProse(form){
+  var traits=form&&Array.isArray(form.traits)?form.traits:
+    (Array.isArray(form)?form:[]);
+  return traits.filter(function(r){
+      var key=standardTraitKeyForRow(r);
+      return key!=="signature"&&key!=="palette";})
+    .map(function(r){return traitDescriptor(r,"long");})
+    .filter(Boolean).map(promptSentence).join(" ");}
+function normalizePromptForms(v,legacy){
+  legacy=legacy||{};
+  var input=Array.isArray(v)?v.filter(function(f){
+    return f&&typeof f==="object"&&!Array.isArray(f);}):[];
+  if(!input.length)
+    input=[{id:"form-base",name:"Base",traits:[],
+      appearanceProse:promptStr(legacy.appearance)}];
+  var seen={},forms=input.map(function(f,index){
+    var id=typeof f.id==="string"&&f.id.trim()?f.id.trim():
+      (index===0?"form-base":"form-"+(index+1));
+    var baseId=id,suffix=2;
+    while(seen[id])id=baseId+"-"+(suffix++);
+    seen[id]=true;
+    return {id:id,
+      name:promptStr(f.name).trim()||(index===0?"Base":"New form"),
+      traits:normalizeTraitRows(f.traits),
+      appearanceProse:promptStr(f.appearanceProse),
+      appearanceModifiedFromTraits:false};});
+  var base=forms[0];
+  ["signature","palette"].forEach(function(key){
+    var row=traitRowForKey(base,key);
+    if(row&&!row.short.trim()&&!row.long.trim()&&
+       promptStr(legacy[key]).trim()){
+      row.short=promptStr(legacy[key]);
+      row.long=promptStr(legacy[key]);}});
+  if(!base.appearanceProse.trim()&&promptStr(legacy.appearance).trim())
+    base.appearanceProse=promptStr(legacy.appearance);
+  forms.forEach(function(form){
+    var generated=generatedAppearanceProse(form);
+    if(!form.appearanceProse.trim()&&generated)
+      form.appearanceProse=generated;
+    form.appearanceModifiedFromTraits=!!(
+      form.appearanceProse.trim()&&generated.trim()&&
+      form.appearanceProse.trim().replace(/\s+/g," ")!==
+        generated.trim().replace(/\s+/g," "));});
+  return forms;}
+function defaultPromptForm(){
+  return normalizePromptForms([],{})[0];}
+function promptFormsOfProfile(prof){
+  if(prof&&Array.isArray(prof.forms)&&prof.forms.length)return prof.forms;
+  return normalizePromptForms([],prof||{});}
+function promptFormForCharacter(ch,formId){
+  var prof=ch?normalizePromptProfile(ch.promptProfile,
+    (typeof state!=="undefined"&&state.cat&&state.cat.categoryDefs)||null):null;
+  var forms=promptFormsOfProfile(prof||{});
+  return forms.filter(function(f){return f.id===formId;})[0]||forms[0];}
+function formAppearanceText(form,mode){
+  if(!form)return "";
+  if(mode==="short"){
+    var parts=(form.traits||[]).filter(function(r){
+        var key=standardTraitKeyForRow(r);
+        return key!=="signature"&&key!=="palette";})
+      .map(function(r){return traitDescriptor(r,"short");})
+      .filter(Boolean);
+    if(parts.length)return parts.map(promptSentence).join(" ");}
+  return promptStr(form.appearanceProse).trim()||
+    generatedAppearanceProse(form);}
+function formTraitText(form,key,mode,fallback){
+  var text=traitDescriptor(traitRowForKey(form,key),mode);
+  return text||promptStr(fallback).trim();}
+function vagueTraitHints(row){
+  if(!row)return [];
+  var key=standardTraitKeyForRow(row);
+  var text=(promptStr(row.short)+" "+promptStr(row.long)).trim();
+  var lower=text.toLowerCase(),hints=[];
+  function add(term,message){
+    if(!hints.some(function(h){return h.term===term;}))
+      hints.push({term:term,message:message});}
+  var hasAgeAnchor=/\badult\b|\bmature\b|\b\d{1,3}[- ]years?[- ]old\b|\b(?:early|mid|late)[- ](?:20s|30s|40s|50s|60s|twenties|thirties|forties|fifties|sixties)\b/.test(lower);
+  if((key==="age"||key==="face")&&/\b(young|youthful|teen(?:age|ager)?|boyish|girlish)\b/.test(lower)&&!hasAgeAnchor)
+    add("young","⚠ “Young” is vague here — give an adult age anchor: adult, mid-20s, mature facial structure, or an age range.");
+  if(key==="build"&&/\bshort\b/.test(lower)&&
+     !/\b\d\s*(?:ft|feet|')|\bcompact\b|\bpetite\b|\bstocky\b|\bathletic\b|\bmuscular\b/.test(lower))
+    add("short","⚠ “Short” needs a reference — height, compact/petite frame, proportions, or build beside others.");
+  if(key==="build"&&/\btall\b/.test(lower)&&
+     !/\b\d\s*(?:ft|feet|')|\btowering\b|\bbroad\b|\blanky\b|\bpowerful\b|\bmuscular\b/.test(lower))
+    add("tall","⚠ “Tall” needs a reference — height, towering/lanky frame, shoulders, or proportions.");
+  if(/\b(beautiful|handsome|pretty|attractive|gorgeous|stunning)\b/.test(lower)&&
+     !/\b(jaw|cheek|nose|lips|brows|eyes|face|facial|smile|freckles|scar)\b/.test(lower))
+    add("beautiful","⚠ Beauty words do not anchor identity — name the face structure, features, or marks instead.");
+  if(/\b(normal|average|ordinary|plain)\b/.test(lower))
+    add("average","⚠ “Normal/average” gives the model nothing specific — replace it with visible anchors.");
+  if(key==="hair"&&/^\s*(long|short)\s+hair\s*$/i.test(text))
+    add("hair length","⚠ Hair length alone is weak — add color, texture, part, or silhouette.");
+  if(key==="skin"&&/^\s*(fair|dark|light)\s*$/i.test(text))
+    add("skin tone","⚠ Skin tone needs a fuller anchor — complexion, undertone, markings, or exact color.");
+  return hints;}
+function traitProposalClean(text){
+  return String(text||"").replace(/\s+/g," ")
+    .replace(/^[,;.\s]+|[,;.\s]+$/g,"").trim();}
+function traitMigrationProposal(profile){
+  var prof=profile&&profile.forms?profile:
+    normalizePromptProfile(profile||{},null);
+  if(!prof)return [];
+  var form=promptFormsOfProfile(prof)[0];
+  var appearance=promptStr(prof.appearance)||
+    promptStr(form&&form.appearanceProse);
+  var lower=appearance.toLowerCase(),rows=[];
+  function add(key,short,long,evidence){
+    short=traitProposalClean(short);long=traitProposalClean(long||short);
+    if(!short&&!long)return;
+    var def=standardTraitDef(key);
+    rows.push({traitId:def.id,trait:def.trait,short:short||long,
+      long:long||short,evidence:evidence||"legacy appearance"});}
+  var age=appearance.match(/(?:approximately\s+)?(?:\d{1,3}[- ]years?[- ]old(?:\s+adult)?(?:\s+(?:male|female|man|woman))?|adult\s+(?:male|female|man|woman)|(?:young\s+)?adult\s+(?:male|female|man|woman)|in\s+(?:his|her|their)\s+(?:early|mid|late)\s+(?:20s|30s|40s|50s|60s|70s|twenties|thirties|forties|fifties|sixties|seventies)|(?:early|mid|late)[- ](?:20s|30s|40s|50s|60s|twenties|thirties|forties|fifties|sixties))/i);
+  if(age)add("age",age[0],age[0],"legacy appearance");
+  var skin=appearance.match(/((?:warm|cool|deep|rich|pale|fair|light|olive|tan|tanned|brown|dark|golden|bronze|ebony|porcelain|ruddy|sallow|ashen|grey|gray|green|blue|red|orange|purple|pink|metallic)[\w -]{0,35}?\b(?:skin|complexion)\b)/i);
+  if(skin)add("skin",skin[1],skin[1],"legacy appearance");
+  var eyes=appearance.match(/((?:vivid|bright|pale|deep|glowing|piercing)?\s*(?:[a-z]+(?:-[a-z]+)?\s+){0,2}eyes\b)/i);
+  if(eyes)add("eyes",eyes[1],eyes[1],"legacy appearance");
+  var clauses=appearance.split(/[.;]/).flatMap(function(s){
+    return s.split(",");}).flatMap(function(s){
+      return s.split(/\s+and\s+/i);}).map(traitProposalClean).filter(Boolean);
+  function clauseText(pattern,max){
+    return clauses.filter(function(c){return pattern.test(c);})
+      .slice(0,max||2).join(", ");}
+  var face=clauseText(/\b(eyebrows?|brows?|cheekbones?|jaw|facial features|face|nose|lips|freckles|beard|stubble|mustache|moustache|goatee|chin|forehead)\b/i,3);
+  if(face)add("face",face.split(",").slice(0,2).join(", "),face,
+    "legacy appearance");
+  var hair=clauseText(/\bhair\b|\bbald\b|\bshaved head\b/i,1)
+    .replace(/^.*?\bwith\s+/i,"");
+  if(hair)add("hair",hair,hair,"legacy appearance");
+  var build=clauseText(/\b(physique|build|shoulders|waist|musculature|muscular|lean|compact|towering|broad|slender|athletic|stocky|petite|curvaceous|heavyset|frame)\b/i,4)
+    .replace(/^.*?\bwith\s+/i,"");
+  if(build)add("build",build.split(",").slice(0,2).join(", "),build,
+    "legacy appearance");
+  if(promptStr(prof.signature).trim())
+    add("signature",prof.signature,prof.signature,"legacy signature");
+  if(promptStr(prof.palette).trim())
+    add("palette",prof.palette,prof.palette,"legacy palette");
+  return rows;}
+function applyTraitMigrationProposalToForm(form,proposal){
+  if(!form)return 0;
+  var filled=0;
+  (proposal||[]).forEach(function(candidate){
+    var row=(form.traits||[]).filter(function(r){
+      return r.id===candidate.traitId||
+        standardTraitKeyForRow(r)===standardTraitKeyForRow(
+          {id:candidate.traitId,trait:candidate.trait});})[0];
+    if(!row)return;
+    if(!row.short.trim()&&candidate.short){row.short=candidate.short;filled++;}
+    if(!row.long.trim()&&candidate.long){row.long=candidate.long;filled++;}});
+  if(filled)form.appearanceProse=generatedAppearanceProse(form);
+  return filled;}
 function normalizePromptProfile(p,categoryDefs){
   if(!p||typeof p!=="object"||Array.isArray(p))return null;
   var outfits=normalizePromptOutfits(p.outfits);
@@ -1042,12 +1292,24 @@ function normalizePromptProfile(p,categoryDefs){
      point (the maps themselves never survive normalization). */
   outfits=outfits.concat(legacyOutfits(p.attireByCategory,
     p.groomingByCategory,categoryDefs,existingIds));
-  var out={appearance:promptStr(p.appearance),signature:promptStr(p.signature),
-    palette:promptStr(p.palette),outfits:outfits};
+  var legacy={appearance:promptStr(p.appearance),
+    signature:promptStr(p.signature),palette:promptStr(p.palette)};
+  var forms=normalizePromptForms(p.forms,legacy);
+  var base=forms[0];
+  var out={appearance:base.appearanceProse||generatedAppearanceProse(base),
+    signature:formTraitText(base,"signature","long",legacy.signature),
+    palette:formTraitText(base,"palette","long",legacy.palette),
+    forms:forms,outfits:outfits};
   if(["manual","migrated","llm"].indexOf(p.source)>=0)out.source=p.source;
   if(["high","low"].indexOf(p.confidence)>=0)out.confidence=p.confidence;
+  var hasTraitText=forms.some(function(form){
+    return promptStr(form.appearanceProse).trim()||
+      (form.traits||[]).some(function(r){
+        return promptStr(r.short).trim()||promptStr(r.long).trim();});});
+  var hasNamedForm=forms.length>1||forms.some(function(form){
+    return form.name.trim().toLowerCase()!=="base";});
   var empty=!out.appearance.trim()&&!out.signature.trim()&&!out.palette.trim()&&
-    !out.outfits.length;
+    !out.outfits.length&&!hasTraitText&&!hasNamedForm;
   return empty?null:out;}
 var PROMPT_ASSEMBLY_FIELDS=["opening","appearance","signature","palette",
   "attire","grooming","pose","setting","text","interaction","composition","avoid"];
@@ -1115,81 +1377,133 @@ function normalizePromptPresets(p){
    failures: a profile with no face details rendered white/headless,
    Jubilee read as 12 without adult anchors, and a five-person
    ensemble all came out looking like kids. */
-var PROFILE_AUDIT_FIELDS=["appearance","signature","palette"];
+var PROFILE_AUDIT_FIELDS=["trait boxes","legacy appearance",
+  "legacy signature","legacy palette"];
 function profileAuditText(prof){
   prof=prof||{};
-  return PROFILE_AUDIT_FIELDS.map(function(f){
-    return promptStr(prof[f]);}).join(" \n ");}
+  var traitText=promptFormsOfProfile(prof).map(function(form){
+    return [form.name,form.appearanceProse].concat((form.traits||[]).map(
+      function(r){return r.trait+" "+r.short+" "+r.long;})).join(" \n ");}).join(" \n ");
+  return PROFILE_AUDIT_FIELDS.slice(1).map(function(f){
+    return promptStr(prof[f.replace("legacy ","")]);}).join(" \n ")+
+    " \n "+traitText;}
 function profileAuditMatch(text,patterns){
   for(var i=0;i<patterns.length;i++){
     var m=String(text||"").match(patterns[i]);
     if(m)return m[0];}
   return "";}
-function profileAuditCheck(key,label,critical,status,message,evidence){
+function profileAuditCheck(key,label,critical,status,message,evidence,fields){
   return {key:key,label:label,critical:!!critical,status:status,
     icon:status==="pass"?"✓":status==="weak"?"◐":"⚠",
     message:message,evidence:evidence||"",
-    fields:PROFILE_AUDIT_FIELDS.slice()};}
-function auditCharacterProfile(ch,catalogue){
+    fields:(fields||PROFILE_AUDIT_FIELDS).slice()};}
+function auditCharacterProfile(ch,catalogue,formId){
   var defs=catalogue&&catalogue.categoryDefs;
   var prof=(ch&&normalizePromptProfile(ch.promptProfile,defs))||null;
   var name=ch?promptStr(ch.name)||"(unnamed)":"(unknown)";
-  if(!prof||!promptStr(prof.appearance).trim()){
+  var forms=prof?promptFormsOfProfile(prof):[defaultPromptForm()];
+  var form=forms.filter(function(f){return f.id===formId;})[0]||forms[0];
+  var identityText=prof?[prof.appearance,prof.signature,prof.palette,
+    form.appearanceProse].concat((form.traits||[]).map(function(r){
+      return r.short+" "+r.long;})).join(" ").trim():"";
+  if(!prof||!identityText){
     var missingChecks=[profileAuditCheck("profile","Prompt profile",true,"missing",
-      "○ Missing profile — no appearance text for the model to hold onto.",
-      "Searched appearance / signature / palette; appearance is empty.")];
+      "○ Missing profile — no trait boxes or appearance text for the model to hold onto.",
+      "Searched "+form.name+" form trait boxes first, then legacy appearance / signature / palette; all are empty.",
+      [form.name+" form trait boxes","legacy appearance","legacy signature","legacy palette"])];
     return {characterId:ch?ch.id:"",name:name,status:"missing",
       label:"○ Missing profile",score:0,total:8,checks:missingChecks,
-      gaps:["profile"],ageRisk:true,provisional:true};}
+      gaps:["profile"],ageRisk:true,provisional:true,
+      formId:form.id,formName:form.name};}
   var appearance=promptStr(prof.appearance),signature=promptStr(prof.signature),
       palette=promptStr(prof.palette);
-  var text=profileAuditText(prof),lower=text.toLowerCase();
+  var legacyText=[appearance,signature,palette].join(" \n "),
+      legacyLower=legacyText.toLowerCase();
   var checks=[];
-  /* Age: explicit adult anchor required. "woman/man" alone is weak —
-     ensembles of "young women" still rendered as kids. */
-  var adult=profileAuditMatch(lower,[
+  function rowFor(key){return traitRowForKey(form,key);}
+  function rowText(key){
+    var row=rowFor(key);
+    return row?[row.short,row.long].filter(function(x){
+      return promptStr(x).trim();}).join(" / "):"";}
+  function rowEvidence(key){
+    var row=rowFor(key);
+    return form.name+" form · "+(row?row.trait:key)+" trait row: \u201c"+
+      rowText(key).slice(0,120)+"\u201d";}
+  function auditFields(key){
+    var row=rowFor(key);
+    return [form.name+" form · "+(row?row.trait:key)+" trait row",
+      "legacy appearance","legacy signature","legacy palette"];}
+  /* Age: explicit adult anchor required. Trait row first; legacy prose
+     is fallback evidence only. "woman/man" alone is weak — ensembles
+     of "young women" still rendered as kids. */
+  var ageRowText=rowText("age");
+  var ageText=(ageRowText||appearance).toLowerCase();
+  var youthfulText=(ageText+" "+rowText("face").toLowerCase()+" "+
+    promptStr(form.appearanceProse).toLowerCase());
+  var adult=profileAuditMatch(ageText,[
     /\badult\b/,/\bmature\b/,/\bgrown(?:-up)?\b/,
-    /\b(?:early|mid|late)[- ](?:20s|30s|40s|50s|60s|twenties|thirties|forties|fifties|sixties)\b/,
-    /\bin (?:her|his|their) (?:20s|30s|40s|50s|60s|70s|twenties|thirties|forties|fifties|sixties|seventies)\b/,
-    /\b(?:1[89]|[2-9][0-9])[- ]year[- ]old\b/,
+    /\b(?:early|mid|late)[- ](?:20s|30s|40s|50s|60s|70s|twenties|thirties|forties|fifties|sixties|seventies)\b/,
+    /\bin (?:her|his|their) (?:early |mid |late )?(?:20s|30s|40s|50s|60s|70s|twenties|thirties|forties|fifties|sixties|seventies)\b/,
+    /\b(?:1[89]|[2-9][0-9])[- ]years?[- ]old\b/,
     /\bage[d]?\s*(?:1[89]|[2-9][0-9])\b/,
-    /\b(?:twenty|thirty|forty|fifty|sixty)[- ](?:one|two|three|four|five|six|seven|eight|nine)[- ]year[- ]old\b/,
+    /\b(?:twenty|thirty|forty|fifty|sixty)[- ](?:one|two|three|four|five|six|seven|eight|nine)[- ]years?[- ]old\b/,
     /\bmiddle[- ]aged\b/,/\belderly\b/,/\bsenior\b/]);
-  var youthful=profileAuditMatch(lower,[
+  var youthful=profileAuditMatch(youthfulText,[
     /\byoung\b/,/\byouthful\b/,/\bteen(?:age|ager)?\b/,/\badolescent\b/,
     /\bboy\b/,/\bgirl\b/,/\bkid\b/,/\bchild(?:like)?\b/,
     /\bbaby[- ]faced\b/,/\bschoolgirl\b/,/\bschoolboy\b/]);
-  var gendered=profileAuditMatch(lower,[/\bwoman\b/,/\bman\b/,/\blady\b/,/\bgentleman\b/]);
+  var gendered=profileAuditMatch(ageText,[/\bwoman\b/,/\bman\b/,/\blady\b/,/\bgentleman\b/]);
+  var ageSource=ageRowText?rowEvidence("age"):
+    "Age trait row empty; legacy appearance fallback searched.";
   if(adult&&youthful)
     checks.push(profileAuditCheck("age","Age / adult anchor",true,"weak",
       "◐ Adult anchor present but youthful wording may fight it — check the balance.",
-      "Found adult anchor \u201c"+adult+"\u201d and youthful term \u201c"+youthful+"\u201d in appearance / signature / palette."));
+      ageSource+" Found adult anchor \u201c"+adult+"\u201d and youthful term \u201c"+youthful+"\u201d.",
+      auditFields("age")));
   else if(adult)
     checks.push(profileAuditCheck("age","Age / adult anchor",true,"pass",
       "✓ Explicit adult age anchor found.",
-      "Found \u201c"+adult+"\u201d in appearance / signature / palette."));
+      ageSource+" Found \u201c"+adult+"\u201d.",auditFields("age")));
   else if(youthful)
     checks.push(profileAuditCheck("age","Age / adult anchor",true,"missing",
       "⚠⚠ Youthful wording with no adult anchor — high risk of rendering too young.",
-      "Found youthful term \u201c"+youthful+"\u201d; no adult / mature / age-range anchor in appearance / signature / palette."));
+      ageSource+" Found youthful term \u201c"+youthful+"\u201d; no adult / mature / age-range anchor.",
+      auditFields("age")));
   else if(gendered)
     checks.push(profileAuditCheck("age","Age / adult anchor",true,"weak",
       "◐ Age anchor weak — \u201c"+gendered+"\u201d alone may still render too young; add adult / mid-20s / mature facial structure.",
-      "Found \u201c"+gendered+"\u201d but no explicit adult age anchor in appearance / signature / palette."));
+      ageSource+" Found \u201c"+gendered+"\u201d but no explicit adult age anchor.",
+      auditFields("age")));
   else
     checks.push(profileAuditCheck("age","Age / adult anchor",true,"missing",
       "⚠ Age anchor missing — may render too young.",
-      "No adult / mature / age number / age-range anchor in appearance / signature / palette."));
+      ageSource+" No adult / mature / age number / age-range anchor.",
+      auditFields("age")));
   function anchorCheck(key,label,critical,patterns,missingMsg,weakPatterns,weakMsg){
-    var found=profileAuditMatch(lower,patterns);
+    var row=rowFor(key),text=rowText(key);
+    if(text){
+      var hints=vagueTraitHints(row);
+      if(hints.length)
+        return profileAuditCheck(key,label,critical,"weak",
+          "◐ "+label+" trait row is vague. "+hints[0].message,
+          rowEvidence(key),auditFields(key));
+      return profileAuditCheck(key,label,critical,"pass",
+        "✓ "+label+" anchor found in trait row.",rowEvidence(key),
+        auditFields(key));}
+    var found=profileAuditMatch(legacyLower,patterns);
     if(found)return profileAuditCheck(key,label,critical,"pass",
-      "✓ "+label+" anchor found.","Found \u201c"+found+"\u201d in appearance / signature / palette.");
-    var weak=weakPatterns?profileAuditMatch(lower,weakPatterns):"";
+      "✓ "+label+" anchor found in legacy fallback.",
+      (row?row.trait:label)+" trait row empty; found \u201c"+found+
+        "\u201d in legacy appearance / signature / palette.",auditFields(key));
+    var weak=weakPatterns?profileAuditMatch(legacyLower,weakPatterns):"";
     if(weak)return profileAuditCheck(key,label,critical,"weak",
       weakMsg||("◐ "+label+" anchor is weak."),
-      "Only found \u201c"+weak+"\u201d in appearance / signature / palette.");
+      (row?row.trait:label)+" trait row empty; only found \u201c"+weak+
+        "\u201d in legacy appearance / signature / palette.",auditFields(key));
     return profileAuditCheck(key,label,critical,"missing",missingMsg,
-      "No "+label.toLowerCase()+" anchor found in appearance / signature / palette.");}
+      (row?row.trait:label)+" trait row empty; no "+label.toLowerCase()+
+        " anchor found in legacy appearance / signature / palette.",
+      auditFields(key));}
   checks.push(anchorCheck("face","Face details",true,[
     /\bface\b/,/\bfacial\b/,/\bjaw(?:line)?\b/,/\bcheek(?:s|bones)?\b/,
     /\bnose\b/,/\blips?\b/,/\bbrows?\b/,/\bfreckles?\b/,/\bbeard\b/,
@@ -1222,37 +1536,54 @@ function auditCharacterProfile(ch,catalogue){
     /\bheavyset\b/,/\bslight\b/,/\blanky\b/,/\bpowerful frame\b/,
     /\bshoulders\b/,/\bheight\b/,/\b\d\s*(?:ft|feet|')\s*\d/],
     "⚠ Build/body anchor missing — add height, frame, or build."));
-  if(signature.trim())
+  if(rowText("signature"))
     checks.push(profileAuditCheck("signature","Signature item / mark",false,"pass",
-      "✓ Signature field filled.","Signature: \u201c"+signature.trim().slice(0,90)+"\u201d"));
+      "✓ Signature trait row filled.",rowEvidence("signature"),
+      auditFields("signature")));
+  else if(signature.trim())
+    checks.push(profileAuditCheck("signature","Signature item / mark",false,"pass",
+      "✓ Signature found in legacy fallback.",
+      "Signature trait row empty; legacy signature: \u201c"+
+        signature.trim().slice(0,90)+"\u201d",auditFields("signature")));
   else{
-    var sigWeak=profileAuditMatch(lower,[/\bemblem\b/,/\btattoo\b/,/\bscar\b/,
+    var sigWeak=profileAuditMatch(legacyLower,[/\bemblem\b/,/\btattoo\b/,/\bscar\b/,
       /\bglasses\b/,/\bmask\b/,/\bhat\b/,/\bheadband\b/,/\bshades\b/,
       /\bsunglasses\b/,/\bearrings?\b/,/\bnecklace\b/,/\bprosthetic\b/,
       /\bcybernetic\b/,/\bhorns?\b/,/\btail\b/,/\bwings?\b/]);
     checks.push(sigWeak
       ?profileAuditCheck("signature","Signature item / mark",false,"weak",
-        "◐ Signature field empty; a possible signature mark appears in appearance.",
-        "Found \u201c"+sigWeak+"\u201d in appearance; signature field is empty.")
+        "◐ Signature trait row empty; a possible signature mark appears in legacy appearance.",
+        "Found \u201c"+sigWeak+"\u201d in legacy appearance; Signature trait row is empty.",
+        auditFields("signature"))
       :profileAuditCheck("signature","Signature item / mark",false,"missing",
         "⚠ Signature item/mark missing — add the item or mark that makes them recognizable at a glance.",
-        "Signature field empty; no signature mark found in appearance / palette."));}
+        "Signature trait row empty; no signature mark found in legacy appearance / palette.",
+        auditFields("signature")));}
   var colorWords=/\b(?:black|white|red|blue|green|yellow|orange|purple|violet|pink|gold|golden|silver|brown|grey|gray|teal|cyan|magenta|crimson|scarlet|emerald|sapphire|ivory|cream|tan|olive|maroon|navy|turquoise|lavender|peach|coral)\b/;
-  if(palette.trim()&&colorWords.test(palette.toLowerCase()))
+  var paletteRowText=rowText("palette");
+  if(paletteRowText&&colorWords.test(paletteRowText.toLowerCase()))
     checks.push(profileAuditCheck("palette","Palette",false,"pass",
-      "✓ Palette field names colors.","Palette: \u201c"+palette.trim().slice(0,90)+"\u201d"));
-  else if(palette.trim())
+      "✓ Palette trait row names colors.",rowEvidence("palette"),
+      auditFields("palette")));
+  else if(paletteRowText)
     checks.push(profileAuditCheck("palette","Palette",false,"weak",
-      "◐ Palette field filled but names no recognizable color.",
-      "Palette: \u201c"+palette.trim().slice(0,90)+"\u201d"));
+      "◐ Palette trait row filled but names no recognizable color.",
+      rowEvidence("palette"),auditFields("palette")));
+  else if(palette.trim()&&colorWords.test(palette.toLowerCase()))
+    checks.push(profileAuditCheck("palette","Palette",false,"pass",
+      "✓ Palette found in legacy fallback.",
+      "Palette trait row empty; legacy palette: \u201c"+
+        palette.trim().slice(0,90)+"\u201d",auditFields("palette")));
   else if(colorWords.test((appearance+" "+signature).toLowerCase()))
     checks.push(profileAuditCheck("palette","Palette",false,"weak",
-      "◐ Palette field empty; colors appear in appearance/signature only.",
-      "Palette field empty; color words found in appearance / signature."));
+      "◐ Palette trait row empty; colors appear in legacy appearance/signature only.",
+      "Palette trait row empty; color words found in legacy appearance / signature.",
+      auditFields("palette")));
   else
     checks.push(profileAuditCheck("palette","Palette",false,"missing",
       "⚠ Palette missing — add signature colors.",
-      "Palette field empty; no color words in appearance / signature."));
+      "Palette trait row empty; no color words in legacy appearance / signature.",
+      auditFields("palette")));
   var gaps=checks.filter(function(c){return c.status!=="pass";})
     .map(function(c){return c.key;});
   var criticalGaps=checks.filter(function(c){
@@ -1262,7 +1593,8 @@ function auditCharacterProfile(ch,catalogue){
     label:status==="ready"?"✓ Ready":"⚠ Needs anchors",
     score:checks.filter(function(c){return c.status==="pass";}).length,
     total:checks.length,checks:checks,gaps:gaps,
-    ageRisk:checks[0].status!=="pass",provisional:true};}
+    ageRisk:checks[0].status!=="pass",provisional:true,
+    formId:form.id,formName:form.name};}
 function profileReadinessAudit(catalogue){
   var c=catalogue||(typeof state!=="undefined"?state.cat:null);
   if(!c)return {rows:[],counts:{ready:0,needs:0,missing:0,total:0,ageRisk:0}};
@@ -1290,9 +1622,9 @@ function profileAuditExportText(catalogue){
         (chk.evidence?" Evidence: "+chk.evidence:""));});
     lines.push("");});
   return lines.join("\n");}
-function profileReadinessBadgeHtml(ch){
+function profileReadinessBadgeHtml(ch,formId){
   if(!ch)return "";
-  var r=auditCharacterProfile(ch,typeof state!=="undefined"?state.cat:null);
+  var r=auditCharacterProfile(ch,typeof state!=="undefined"?state.cat:null,formId);
   if(r.status==="ready")
     return '<span class="badge">✓ Profile ready '+r.score+"/"+r.total+"</span>";
   var gapLabels=r.checks.filter(function(c){return c.status!=="pass";})
@@ -1300,23 +1632,23 @@ function profileReadinessBadgeHtml(ch){
   return '<span class="badge issue" title="Provisional profile readiness flags — human decides">'+
     esc(r.label)+" "+r.score+"/"+r.total+
     (gapLabels.length?": "+esc(gapLabels.join(", ")):"")+"</span>";}
-function profileReadinessWarningHtml(ch){
+function profileReadinessWarningHtml(ch,formId){
   if(!ch)return "";
-  var r=auditCharacterProfile(ch,typeof state!=="undefined"?state.cat:null);
+  var r=auditCharacterProfile(ch,typeof state!=="undefined"?state.cat:null,formId);
   if(r.status==="ready")
     return '<p class="muted small-text">✓ Profile readiness: ready ('+
       r.score+"/"+r.total+' anchors found). Provisional check, not a verdict.</p>';
   return '<div class="panel" role="status"><strong>'+esc(r.label)+
     " — "+esc(r.name)+" ("+r.score+"/"+r.total+')</strong>'+
     '<p class="small-text" style="margin:4px 0">Provisional flags from '+
-    'appearance / signature / palette. The audit never edits the profile; '+
+    'trait boxes first, then legacy appearance / signature / palette. The audit never edits the profile; '+
     'you decide what is deliberate.</p><ul class="builder-field-list small-text">'+
     r.checks.filter(function(c){return c.status!=="pass";}).map(function(c){
       return "<li>"+esc(c.message)+
         (c.evidence?' <span class="faint">Evidence: '+esc(c.evidence)+"</span>":"")+"</li>";}).join("")+
     '</ul><div class="btn-row"><button type="button" class="secondary small" '+
     'data-action="builder-open-character" data-id="'+esc(ch.id)+
-    '">✎ Edit prompt profile</button>'+
+    '">✎ Edit trait fields</button>'+
     '<button type="button" class="ghost small" data-action="nav-profile-audit">'+
     '🩺 Open readiness audit</button></div></div>';}
 function profileAuditState(){
@@ -1336,7 +1668,7 @@ function profileAuditHtml(){
     '<span class="badge">○ '+c.missing+' missing profile</span>'+
     '<span class="badge issue">⚠ '+c.ageRisk+' age-anchor risk</span></div>'+
     '<p class="muted" style="margin-top:0">Deterministic, manual-first check of '+
-    'appearance / signature / palette for generation anchors: explicit age/adult '+
+    'trait boxes first, then legacy appearance / signature / palette, for generation anchors: explicit age/adult '+
     'status, face, skin tone, hair, eyes, build, signature item/mark, and palette. '+
     '<strong>Flags are provisional evidence, not verdicts</strong> — like Delphi, '+
     'they prompt a look; you decide what is deliberate. Nothing is auto-edited '+
@@ -1372,11 +1704,11 @@ function profileAuditHtml(){
           ' <span class="faint">Fields searched: '+esc(chk.fields.join(" / "))+"</span></li>";}).join("")+
       '</ul><div class="btn-row">'+
       '<button type="button" class="secondary small" data-action="builder-open-character" data-id="'+
-      esc(r.characterId)+'">✎ Open profile</button>'+
+      esc(r.characterId)+'">✎ Open trait fields</button>'+
       '<button type="button" class="ghost small" data-action="open-builder" data-id="'+
       esc(r.characterId)+'">🧩 Open in Prompt Builder</button></div>'+
       (ch&&promptProfileOf(ch).appearance
-        ?'<p class="small-text"><strong>Appearance:</strong> '+
+        ?'<p class="small-text"><strong>'+esc(r.formName||"Base")+' appearance prose:</strong> '+
           esc(promptProfileOf(ch).appearance)+"</p>":"")+
       "</details>";});
   return h;}
@@ -1426,18 +1758,23 @@ function assemblePromptParts(parts,assemblyOrder){
     if(order.indexOf(f)<0)order.push(f);});
   return order.map(function(f){return promptSentence(values[f]);})
     .filter(Boolean).join(" ");}
-function builderPartsFor(ch,recipe,outfit,pose,setting,composition,customOutfit){
-  var prof=ch?promptProfileOf(ch):{appearance:"",signature:"",palette:"",outfits:[]};
+function builderPartsFor(ch,recipe,outfit,pose,setting,composition,customOutfit,formArg){
+  var prof=ch?promptProfileOf(ch):{appearance:"",signature:"",palette:"",forms:[defaultPromptForm()],outfits:[]};
+  var forms=promptFormsOfProfile(prof);
+  var form=(formArg&&typeof formArg==="object"&&Array.isArray(formArg.traits))
+    ?formArg:forms.filter(function(f){return f.id===formArg;})[0]||forms[0];
   var tpl=(recipe&&normalizePromptTemplate(recipe.promptTemplate))||{};
-  return {opening:tpl.opening||"",appearance:prof.appearance||"",
-    signature:prof.signature||"",palette:prof.palette||"",
+  return {opening:tpl.opening||"",
+    appearance:formAppearanceText(form,"long")||prof.appearance||"",
+    signature:formTraitText(form,"signature","long",prof.signature),
+    palette:formTraitText(form,"palette","long",prof.palette),
     attire:outfit?outfit.description||"":promptStr(customOutfit).trim(),
     grooming:outfit?outfit.grooming||"":"",
     pose:pose||"",setting:setting||"",text:"",interaction:"",
     composition:promptStr(composition).trim()?composition:(tpl.composition||""),avoid:tpl.avoid||""};}
-function assembleBuilderPrompt(ch,recipe,outfit,pose,setting,composition,customOutfit){
+function assembleBuilderPrompt(ch,recipe,outfit,pose,setting,composition,customOutfit,formArg){
   var tpl=(recipe&&normalizePromptTemplate(recipe.promptTemplate))||{};
-  return assemblePromptParts(builderPartsFor(ch,recipe,outfit,pose,setting,composition,customOutfit),
+  return assemblePromptParts(builderPartsFor(ch,recipe,outfit,pose,setting,composition,customOutfit,formArg),
     tpl.assemblyOrder);}
 /* ===== Prompt Builder slice 4: ensemble + prop modes =====
    Ensemble: each member contributes identity + outfit + own pose;
@@ -1489,12 +1826,18 @@ function assembleEnsemblePrompt(members,recipe,setting,interaction,composition){
     list.map(function(m,i){return (i+1)+". "+m.character.name;}).join(", ")));
   list.forEach(function(m,i){
     var prof=promptProfileOf(m.character);
+    var forms=promptFormsOfProfile(prof);
+    var form=(m.form&&Array.isArray(m.form.traits))?m.form:
+      forms.filter(function(f){return f.id===m.formId;})[0]||forms[0];
     var place=ensembleMemberPlacement(m);
     var where=[place.position,place.depth].filter(Boolean).join(", ");
     var parts=[(i+1)+". "+m.character.name+(where?" ("+where+")":"")+": "+
-      (prof.appearance||"identity not yet described")];
-    if(prof.signature)parts.push(prof.signature);
-    if(prof.palette)parts.push("Color palette: "+prof.palette.trim());
+      (formAppearanceText(form,"short")||prof.appearance||
+        "identity not yet described")];
+    var signature=formTraitText(form,"signature","short",prof.signature);
+    var palette=formTraitText(form,"palette","short",prof.palette);
+    if(signature)parts.push(signature);
+    if(palette)parts.push("Color palette: "+palette.trim());
     var attire=m.outfit&&m.outfit.description?m.outfit.description:
       (m.outfitKey==="__none__"?promptStr(m.customOutfit).trim():"");
     if(attire)
@@ -1593,7 +1936,8 @@ function normalizePlannedGenerations(v){
       notes:promptStr(r.notes),createdAt:promptStr(r.createdAt)};
     ["characterId","categoryId","recipeId","outfitId","outfitScope","outfitKey",
      "posePresetId","settingPresetId","interactionPresetId","compositionPresetId",
-     "ensembleId","projectId","buildListId","matchedAssetId","aspectRatio"]
+     "ensembleId","projectId","buildListId","matchedAssetId","aspectRatio",
+     "formId","formName"]
       .forEach(function(k){
         if(typeof r[k]==="string"&&r[k])rec[k]=r[k];});
     if(typeof r.customOutfit==="string"&&r.customOutfit.trim())rec.customOutfit=r.customOutfit;
@@ -1612,6 +1956,8 @@ function normalizePlannedGenerations(v){
         if(typeof m.outfitScope==="string"&&m.outfitScope)c.outfitScope=m.outfitScope;
         if(typeof m.outfitKey==="string"&&m.outfitKey)c.outfitKey=m.outfitKey;
         if(typeof m.posePresetId==="string"&&m.posePresetId)c.posePresetId=m.posePresetId;
+        if(typeof m.formId==="string"&&m.formId)c.formId=m.formId;
+        if(typeof m.formName==="string"&&m.formName)c.formName=m.formName;
         if(typeof m.customOutfit==="string"&&m.customOutfit.trim())c.customOutfit=m.customOutfit;
         if(place.foreground)c.foreground=true;
         if(c.order===undefined)delete c.order;
@@ -2034,9 +2380,17 @@ function applyMigrationAccept(charId,values,iso){
     var key=(o.name||"").trim().toLowerCase()+"|"+
       (o.description||"").trim().toLowerCase().replace(/\s+/g," ");
     if(seen[key])return;seen[key]=true;merged.push(o);});
+  var forms=promptFormsOfProfile(existing).map(function(form,index){
+    var copy=JSON.parse(JSON.stringify(form));
+    if(index===0){
+      copy.appearanceProse=values.appearance||"";
+      ["signature","palette"].forEach(function(key){
+        var row=traitRowForKey(copy,key);
+        if(row){row.short=values[key]||"";row.long=values[key]||"";}});}
+    return copy;});
   var prof=normalizePromptProfile({
     appearance:values.appearance,signature:values.signature,
-    palette:values.palette,outfits:merged,source:"migrated",
+    palette:values.palette,forms:forms,outfits:merged,source:"migrated",
     confidence:migrationProposal(ch).confidence},cat().categoryDefs);
   if(prof)ch.promptProfile=prof;else delete ch.promptProfile;
   (values.assets||[]).forEach(function(r){
@@ -2055,7 +2409,8 @@ function applyMigrationSkip(charId,iso){
 function promptProfileOf(ch){
   var defs=(typeof state!=="undefined"&&state.cat&&state.cat.categoryDefs)||null;
   return (ch&&normalizePromptProfile(ch.promptProfile,defs))||
-    {appearance:"",signature:"",palette:"",outfits:[]};}
+    {appearance:"",signature:"",palette:"",forms:[defaultPromptForm()],
+      outfits:[]};}
 /* validateCatalogue lives in the SAFETY-PURE section above. */
 /* Backward-compatible/* Backward-compatible defaults, applied on every load/restore. */
 function normalizeCatalogue(c){
@@ -3751,6 +4106,149 @@ function outfitCardHtml(ch,outfit,cats,filter,visibleIndex,visibleCount){
     esc(ch.id)+'" data-outfit-id="'+esc(outfit.id)+'">🗑 Delete outfit…</button>'+
     '</div></div></div>';
   return h;}
+function selectedProfileFormId(ch,forms){
+  if(!state.profileFormByCharacter)state.profileFormByCharacter={};
+  var wanted=state.profileFormByCharacter[ch.id];
+  var found=(forms||[]).filter(function(f){return f.id===wanted;})[0];
+  return found?found.id:(forms&&forms[0]?forms[0].id:"");}
+function traitRowHtml(ch,form,row,index,count){
+  var key=standardTraitKeyForRow(row),def=standardTraitDef(key);
+  var hints=vagueTraitHints(row);
+  var base="pp-"+form.id+"-"+row.id;
+  return '<tr data-trait-row data-trait-id="'+esc(row.id)+'">'+
+    '<td><label for="'+esc(base)+'-trait">'+
+      (def?"✓ Standard trait":"Custom trait")+'</label>'+
+      '<input id="'+esc(base)+'-trait" data-trait-field="trait" value="'+
+      esc(row.trait)+'"'+(def?" readonly":"")+' aria-label="Trait name"></td>'+
+    '<td><label for="'+esc(base)+'-short">Descriptor Short</label>'+
+      '<textarea id="'+esc(base)+'-short" data-trait-field="short" rows="2" '+
+      'placeholder="'+esc(def?def.shortPlaceholder:"Short ensemble anchor…")+'">'+
+      esc(row.short)+'</textarea></td>'+
+    '<td><label for="'+esc(base)+'-long">Descriptor Long</label>'+
+      '<textarea id="'+esc(base)+'-long" data-trait-field="long" rows="2" '+
+      'placeholder="'+esc(def?def.longPlaceholder:"Long single-portrait descriptor…")+'">'+
+      esc(row.long)+'</textarea>'+
+      '<div data-vague-hint>'+hints.map(function(h){
+        return '<p class="trait-hint">'+esc(h.message)+'</p>';}).join("")+'</div></td>'+
+    '<td><div class="btn-row">'+
+      '<button type="button" class="ghost small" data-action="trait-move" '+
+      'data-id="'+esc(ch.id)+'" data-form-id="'+esc(form.id)+
+      '" data-trait-id="'+esc(row.id)+'" data-dir="-1"'+
+      (index<=0?" disabled":"")+' aria-label="Move '+esc(row.trait)+' trait up">↑</button>'+
+      '<button type="button" class="ghost small" data-action="trait-move" '+
+      'data-id="'+esc(ch.id)+'" data-form-id="'+esc(form.id)+
+      '" data-trait-id="'+esc(row.id)+'" data-dir="1"'+
+      (index>=count-1?" disabled":"")+' aria-label="Move '+esc(row.trait)+' trait down">↓</button>'+
+      (def?'<span class="badge">Standard</span>':
+        '<button type="button" class="danger small" data-action="trait-delete" '+
+        'data-id="'+esc(ch.id)+'" data-form-id="'+esc(form.id)+
+        '" data-trait-id="'+esc(row.id)+'">🗑 Remove</button>')+
+      '</div></td></tr>';}
+function traitFormHtml(ch,form,selected,formCount){
+  var generated=generatedAppearanceProse(form);
+  var modified=!!form.appearanceModifiedFromTraits;
+  var h='<section class="trait-form-card" data-form-card data-form-id="'+
+    esc(form.id)+'"'+(selected?"":' hidden style="display:none"')+'>'+
+    '<div class="grid2"><div class="field"><label for="pp-form-'+esc(form.id)+
+    '-name">Form name <span class="faint">(Base, Shazam, Wolf, Armored…)</span></label>'+
+    '<input id="pp-form-'+esc(form.id)+'-name" data-form-field="name" value="'+
+    esc(form.name)+'"></div>'+
+    '<div class="field"><label>Form status</label><p class="small-text" '+
+    'data-modified-indicator>'+(modified
+      ?"◐ Appearance prose modified from trait boxes / legacy prose — boxes and prose differ."
+      :"✓ Appearance prose matches generated trait prose.")+'</p></div></div>'+
+    '<div class="trait-table-wrap"><table class="trait-table"><thead><tr>'+
+    '<th>Trait</th><th>Descriptor Short <span class="faint">(ensemble)</span></th>'+
+    '<th>Descriptor Long <span class="faint">(single portrait)</span></th>'+
+    '<th>Order</th></tr></thead><tbody>'+
+    form.traits.map(function(row,i){
+      return traitRowHtml(ch,form,row,i,form.traits.length);}).join("")+
+    '</tbody></table></div>'+
+    '<div class="btn-row"><button type="button" class="secondary small" '+
+    'data-action="trait-add" data-id="'+esc(ch.id)+'" data-form-id="'+
+    esc(form.id)+'">+ Add custom trait</button>'+
+    (formCount>1?'<button type="button" class="danger small" '+
+      'data-action="profile-form-delete" data-id="'+esc(ch.id)+
+      '" data-form-id="'+esc(form.id)+'">🗑 Delete form…</button>':"")+
+    '</div>'+
+    '<div class="trait-generated"><strong>Generated appearance prose</strong> '+
+    '<span class="faint">(from Long descriptors, Short as fallback; Signature/Palette stay separate)</span>'+
+    '<p class="small-text" data-generated-prose>'+
+    esc(generated||"○ Fill trait boxes to generate appearance prose.")+'</p>'+
+    '<button type="button" class="secondary small" '+
+    'data-action="trait-use-generated" data-form-id="'+esc(form.id)+
+    '">↙ Use generated prose</button></div>'+
+    '<div class="field"><label for="pp-form-'+esc(form.id)+
+    '-prose">Appearance prose <span class="faint">(editable manually; LLM polish later)</span></label>'+
+    '<textarea id="pp-form-'+esc(form.id)+'-prose" data-form-field="appearanceProse" '+
+    'rows="4" placeholder="Generated from trait boxes, then polish here…">'+
+    esc(form.appearanceProse)+'</textarea></div></section>';
+  return h;}
+function traitMigrationProposalHtml(ch,prof,selectedFormId){
+  if(state.traitProposalDismissed&&state.traitProposalDismissed[ch.id])return "";
+  var forms=promptFormsOfProfile(prof);
+  var form=forms.filter(function(f){return f.id===selectedFormId;})[0]||forms[0];
+  if(form.id!==forms[0].id)return "";
+  var proposal=traitMigrationProposal(prof).filter(function(candidate){
+    var row=traitRowForKey(form,standardTraitKeyForRow(
+      {id:candidate.traitId,trait:candidate.trait}));
+    return row&&(!row.short.trim()||!row.long.trim());});
+  if(!proposal.length)return "";
+  return '<section class="panel" data-trait-proposal style="margin:12px 0">'+
+    '<h3>🧩 Trait migration proposal</h3>'+
+    '<p class="muted small-text">Deterministic candidates mined from legacy '+
+    'appearance / signature / palette. Nothing is overwritten silently: '+
+    'accepting fills only blank Short/Long boxes in the selected form, then '+
+    'regenerates appearance prose for your polish.</p><ul class="builder-field-list small-text">'+
+    proposal.map(function(c){
+      return '<li><strong>'+esc(c.trait)+'</strong> — Short: '+esc(c.short)+
+        ' · Long: '+esc(c.long)+' <span class="faint">Evidence: '+
+        esc(c.evidence)+'</span></li>';}).join("")+'</ul>'+
+    '<div class="btn-row"><button type="button" class="secondary small" '+
+    'data-action="trait-proposal-accept" data-id="'+esc(ch.id)+
+    '" data-form-id="'+esc(form.id)+'">✓ Accept proposal into blank boxes</button>'+
+    '<button type="button" class="ghost small" data-action="trait-llm-fill" '+
+    'data-id="'+esc(ch.id)+'">✨ LLM fill short boxes (later)</button>'+
+    '<button type="button" class="ghost small" data-action="trait-proposal-dismiss" '+
+    'data-id="'+esc(ch.id)+'">Dismiss for now</button></div></section>';}
+function collectTraitFormCard(card){
+  function field(name){
+    var el=card.querySelector?card.querySelector('[data-form-field="'+name+'"]'):null;
+    return el?el.value:"";}
+  var traits=[];
+  var rows=card.querySelectorAll?card.querySelectorAll("[data-trait-row]"):[];
+  Array.prototype.forEach.call(rows,function(row){
+    if(!row.getAttribute||!row.getAttribute("data-trait-id"))return;
+    function tf(name){
+      var el=row.querySelector?row.querySelector('[data-trait-field="'+name+'"]'):null;
+      return el?el.value:"";}
+    traits.push({id:row.getAttribute("data-trait-id"),trait:tf("trait"),
+      short:tf("short"),long:tf("long")});});
+  return {id:card.getAttribute("data-form-id"),name:field("name"),
+    traits:traits,appearanceProse:field("appearanceProse")};}
+function updateTraitFormPreview(card){
+  if(!card||!card.querySelector)return;
+  var form=collectTraitFormCard(card);
+  form.traits=normalizeTraitRows(form.traits);
+  var generated=generatedAppearanceProse(form);
+  var box=card.querySelector("[data-generated-prose]");
+  if(box)box.textContent=generated||
+    "○ Fill trait boxes to generate appearance prose.";
+  var indicator=card.querySelector("[data-modified-indicator]");
+  if(indicator){
+    var modified=!!(form.appearanceProse.trim()&&generated.trim()&&
+      form.appearanceProse.trim().replace(/\s+/g," ")!==
+        generated.trim().replace(/\s+/g," "));
+    indicator.textContent=modified
+      ?"◐ Appearance prose modified from trait boxes / legacy prose — boxes and prose differ."
+      :"✓ Appearance prose matches generated trait prose.";}
+  var rows=card.querySelectorAll?card.querySelectorAll("[data-trait-row]"):[];
+  Array.prototype.forEach.call(rows,function(rowEl){
+    var row=form.traits.filter(function(r){
+      return r.id===rowEl.getAttribute("data-trait-id");})[0];
+    var hintBox=rowEl.querySelector?rowEl.querySelector("[data-vague-hint]"):null;
+    if(row&&hintBox)hintBox.innerHTML=vagueTraitHints(row).map(function(h){
+      return '<p class="trait-hint">'+esc(h.message)+'</p>';}).join("");});}
 function promptProfileHtml(ch){
   var prof=promptProfileOf(ch);
   var cats=cat().categoryDefs.slice()
@@ -3762,28 +4260,35 @@ function promptProfileHtml(ch){
     if(o.categoryId&&counts[o.categoryId]!=null)counts[o.categoryId]++;
     else if(!o.categoryId)counts.none++;});
   var defaultOutfit=prof.outfits.filter(function(o){return o.default;})[0]||null;
+  var forms=promptFormsOfProfile(prof);
+  var selectedFormId=selectedProfileFormId(ch,forms);
   var h='<section class="panel" id="prompt-profile"><h2>✎ Prompt profile — reusable components</h2>'+
     '<p class="muted small-text" style="margin-top:0">Identity pieces the Prompt Builder '+
-    'will assemble. <strong>Appearance</strong> stays stable across every image; '+
-    '<strong>outfits</strong> are named, selectable looks — add as many as the character '+
-    'needs (classic/modern variants, seasonal casuals). A category is only a tag for '+
-    'filtering outfits. Existing image prompts are not changed. '+
-    'Outfits: <strong>'+prof.outfits.length+'</strong>'+
+    'will assemble. <strong>Trait boxes describe the person/base</strong> — Bruce Wayne, '+
+    'not Batman — and populate appearance prose. <strong>Outfits describe the role</strong>: '+
+    'named, selectable looks. Short descriptors serve ensembles; Long descriptors serve '+
+    'single portraits. A category is only a tag for filtering outfits. Existing image '+
+    'prompts are not changed. Outfits: <strong>'+prof.outfits.length+'</strong>'+
     (defaultOutfit?' · ★ Default: <strong>'+esc(defaultOutfit.name.trim()||"Untitled outfit")+
       '</strong>':"")+'.</p>'+
-    '<div class="field"><label for="pp-appearance">Appearance '+promptFieldBadge(prof.appearance)+
-    ' <span class="faint">(age, build, face, hair, eyes, distinguishing anatomy)</span></label>'+
-    '<textarea id="pp-appearance" rows="3" placeholder="Stable physical identity…">'+
-    esc(prof.appearance)+'</textarea></div>'+
-    '<div class="grid2"><div class="field"><label for="pp-signature">Signature '+
-    promptFieldBadge(prof.signature)+
-    ' <span class="faint">(the one visual tell in every image)</span></label>'+
-    '<textarea id="pp-signature" rows="2" placeholder="Scar, emblem placement, hair silhouette…">'+
-    esc(prof.signature)+'</textarea></div>'+
-    '<div class="field"><label for="pp-palette">Palette '+promptFieldBadge(prof.palette)+
-    ' <span class="faint">(color anchors)</span></label>'+
-    '<textarea id="pp-palette" rows="2" placeholder="Colors that keep variants recognizably them…">'+
-    esc(prof.palette)+'</textarea></div></div>';
+    '<div id="trait-fields"><h3>🧬 Trait fields</h3>'+
+    '<p class="muted small-text">Everyone defaults to one <strong>Base</strong> form. '+
+    'Use <strong>+ Add form</strong> only when the body actually changes — Billy vs Shazam, '+
+    'shapeshifters, armored transformations. Standard trait rows are where the readiness '+
+    'audit lands; custom traits can be added, removed, and reordered.</p>'+
+    '<div class="form-tabs" role="tablist" aria-label="Character forms">'+
+    forms.map(function(form){
+      var active=form.id===selectedFormId;
+      return '<button type="button" class="form-tab'+(active?" active":"")+
+        '" data-action="profile-form-tab" data-id="'+esc(ch.id)+
+        '" data-form-id="'+esc(form.id)+'" aria-pressed="'+active+'">'+
+        (active?"✓ ":"")+esc(form.name)+'</button>';}).join("")+
+    '<button type="button" class="secondary small" data-action="profile-form-add" '+
+    'data-id="'+esc(ch.id)+'">+ Add form</button></div>'+
+    traitMigrationProposalHtml(ch,prof,selectedFormId)+
+    forms.map(function(form){
+      return traitFormHtml(ch,form,form.id===selectedFormId,forms.length);}).join("")+
+    '</div>';
   h+='<h3 style="margin:18px 0 4px">👕 Outfits ('+prof.outfits.length+')</h3>'+
     '<div class="btn-row"><button type="button" class="secondary small" data-action="outfit-add" data-id="'+
     esc(ch.id)+'">+ Add outfit</button>'+
@@ -3843,6 +4348,17 @@ function collectPromptProfileValues(root){
        (outfit.grooming.trim()||outfit.tags.length||outfit.categoryId||outfit.default))
       outfit.name="Untitled outfit";
     outfits.push(outfit);});
+  var forms=[];
+  var formCards=root.querySelectorAll?root.querySelectorAll("[data-form-card]"):[];
+  Array.prototype.forEach.call(formCards,function(card){
+    if(!card.getAttribute||!card.getAttribute("data-form-id"))return;
+    forms.push(collectTraitFormCard(card));});
+  if(forms.length){
+    var base=normalizePromptForms(forms,{})[0];
+    return {appearance:base.appearanceProse,
+      signature:formTraitText(base,"signature","long",""),
+      palette:formTraitText(base,"palette","long",""),
+      forms:forms,outfits:outfits};}
   return {appearance:val("pp-appearance"),signature:val("pp-signature"),
     palette:val("pp-palette"),outfits:outfits};}
 function savePromptProfile(charId,values){
@@ -3851,7 +4367,7 @@ function savePromptProfile(charId,values){
     if(!ch)throw new Error("Character no longer exists.");
     var prof=normalizePromptProfile({
       appearance:values.appearance,signature:values.signature,
-      palette:values.palette,outfits:values.outfits,
+      palette:values.palette,forms:values.forms,outfits:values.outfits,
       attireByCategory:values.attireByCategory,
       groomingByCategory:values.groomingByCategory,source:"manual"},
       cat().categoryDefs);
@@ -3875,6 +4391,24 @@ function showPromptProfileSaved(message,outfitId,focusAction){
 function saveOutfitChange(charId,values,message,outfitId,focusAction){
   return savePromptProfile(charId,values).then(function(){
     showPromptProfileSaved(message,outfitId,focusAction);});}
+function profileValuesForm(values,formId){
+  if(!values.forms||!values.forms.length)
+    values.forms=[{id:"form-base",name:"Base",traits:normalizeTraitRows([]),
+      appearanceProse:values.appearance||""}];
+  return values.forms.filter(function(f){return f.id===formId;})[0]||
+    values.forms[0];}
+function ensureProfileValuesForms(values,ch,formId){
+  if(!values.forms||!values.forms.length||
+     (formId&&!values.forms.some(function(f){return f.id===formId;})))
+    values.forms=JSON.parse(JSON.stringify(
+      promptFormsOfProfile(promptProfileOf(ch))));
+  return values;}
+function saveTraitChange(charId,values,message){
+  return savePromptProfile(charId,values).then(function(){
+    var f=document.getElementById("pp-feedback");
+    if(f)f.textContent=message;
+    var sec=document.getElementById("trait-fields");
+    if(sec&&sec.scrollIntoView)sec.scrollIntoView({block:"start"});});}
 
 /* Applicable shared wardrobe on the character page (spec v1.2):
    universal + team outfits this character can wear, read-only and
@@ -3959,7 +4493,7 @@ function applicableWardrobeHtml(ch){
    LLM polish is slice 6; queue management slice 5. */
 function builderState(){
   var b=state.builder||(state.builder={});
-  var defaults={mode:"single",characterId:"",search:"",recipeId:"",
+  var defaults={mode:"single",characterId:"",formId:"",search:"",recipeId:"",
     outfitKey:"",customOutfit:"",categoryId:"",pose:"",setting:"",posePresetId:"",
     settingPresetId:"",posePresetName:"",settingPresetName:"",feedback:"",
     composition:"",compositionPresetId:"",compositionPresetName:"",
@@ -3985,10 +4519,13 @@ function builderEnsureSelection(){
   if(!characterById(b.characterId)){
     var sorted=cat().characters.slice()
       .sort(function(x,y){return x.name.localeCompare(y.name);});
-    b.characterId=sorted.length?sorted[0].id:"";b.outfitKey="";}
+    b.characterId=sorted.length?sorted[0].id:"";b.outfitKey="";b.formId="";}
   if(!recipeById(b.recipeId))
     b.recipeId=cat().recipes.length?cat().recipes[0].id:"";
   var ch=characterById(b.characterId);
+  if(ch){
+    var forms=promptFormsOfProfile(promptProfileOf(ch));
+    if(!forms.some(function(f){return f.id===b.formId;}))b.formId=forms[0].id;}
   if(ch&&b.outfitKey!=="__none__"){
     var entries=availableOutfitsForCharacter(ch);
     var current=entries.filter(function(e){
@@ -4008,6 +4545,10 @@ function builderEnsureSelection(){
     return m&&characterById(m.characterId);});
   b.ensembleMembers.forEach(function(m){
     var mc=characterById(m.characterId);
+    if(mc){
+      var memberForms=promptFormsOfProfile(promptProfileOf(mc));
+      if(!memberForms.some(function(f){return f.id===m.formId;}))
+        m.formId=memberForms[0].id;}
     var ok=m.outfitKey==="__none__"||availableOutfitsForCharacter(mc).some(function(e){
       return builderOutfitKey(e)===m.outfitKey&&!e.shadowedBy;});
     if(!ok)m.outfitKey=builderDefaultOutfitKey(mc);});
@@ -4018,7 +4559,8 @@ function builderSelection(){
   var recipe=recipeById(b.recipeId);
   var entry=ch?availableOutfitsForCharacter(ch).filter(function(e){
     return builderOutfitKey(e)===b.outfitKey;})[0]||null:null;
-  return {builder:b,character:ch,recipe:recipe,entry:entry,
+  var form=ch?promptFormForCharacter(ch,b.formId):defaultPromptForm();
+  return {builder:b,character:ch,form:form,recipe:recipe,entry:entry,
     outfit:entry?entry.outfit:null};}
 function builderEnsembleMembers(){
   var b=builderEnsureSelection();
@@ -4027,7 +4569,9 @@ function builderEnsembleMembers(){
     var entry=ch?availableOutfitsForCharacter(ch).filter(function(e){
       return builderOutfitKey(e)===m.outfitKey;})[0]||null:null;
     var place=ensembleMemberPlacement(m);
-    return {character:ch,entry:entry,outfit:entry?entry.outfit:null,outfitKey:m.outfitKey||"",
+    var form=ch?promptFormForCharacter(ch,m.formId):defaultPromptForm();
+    return {character:ch,form:form,formId:form.id,formName:form.name,
+      entry:entry,outfit:entry?entry.outfit:null,outfitKey:m.outfitKey||"",
       pose:m.pose||"",posePresetId:m.posePresetId||"",customOutfit:m.customOutfit||"",placement:place.placement,
       position:place.position,depth:place.depth,foreground:place.foreground};}).filter(function(m){return m.character;});}
 function moveBuilderEnsembleMember(index,delta){
@@ -4075,15 +4619,16 @@ function builderAssembledPrompt(){
     return assemblePropPrompt(sel.recipe,b.propSubject,b.propDetails,
       b.propText,b.propSetting,b.composition);
   return assembleBuilderPrompt(sel.character,sel.recipe,sel.outfit,
-    b.pose,b.setting,b.composition,b.outfitKey==="__none__"?b.customOutfit:"");}
+    b.pose,b.setting,b.composition,b.outfitKey==="__none__"?b.customOutfit:"",
+    sel.form);}
 function builderMissingFields(sel){
   var b=builderState();
   if(b.mode==="ensemble"){
     var members=builderEnsembleMembers(),missing=[];
     if(!members.length)missing.push("Cast members");
     members.forEach(function(m){
-      var prof=promptProfileOf(m.character);
-      if(!prof.appearance.trim())missing.push(m.character.name+" Appearance");
+      if(!formAppearanceText(m.form,"short").trim())
+        missing.push(m.character.name+" Appearance");
       if(!m.outfit&&m.outfitKey!=="__none__")missing.push(m.character.name+" outfit");
       if(!String(m.pose||"").trim())missing.push(m.character.name+" pose");});
     if(!b.interaction.trim())missing.push("Interaction");
@@ -4095,7 +4640,8 @@ function builderMissingFields(sel){
     if(!b.propSetting.trim())pm.push("Setting / surface");
     return pm;}
   var parts=builderPartsFor(sel.character,sel.recipe,sel.outfit,
-    b.pose,b.setting,b.composition,b.outfitKey==="__none__"?b.customOutfit:"");
+    b.pose,b.setting,b.composition,b.outfitKey==="__none__"?b.customOutfit:"",
+    sel.form);
   var labels={opening:"Opening (recipe)",appearance:"Appearance",
     signature:"Signature",palette:"Palette",attire:"Outfit description",
     pose:"Pose",setting:"Setting",composition:"Composition & Style"};
@@ -4218,7 +4764,8 @@ function builderPreviewHtml(){
   var who=b.mode==="ensemble"
     ?"👥 Ensemble · "+builderEnsembleMembers().length+" member(s)"
     :b.mode==="prop"?"🧱 Prop / scenery"
-    :(sel.character?esc(sel.character.name):"no character")+
+    :(sel.character?esc(sel.character.name)+
+      (sel.form&&sel.form.name!=="Base"?" · 🧬 "+esc(sel.form.name):""):"no character")+
       (sel.entry?' · '+esc(wardrobeScopeLabel(sel.entry.scope))+' outfit “'+
         esc(sel.outfit.name.trim()||"Untitled outfit")+'”':" · ○ no outfit");
   return '<p class="muted small-text" role="status"><strong>'+
@@ -4240,6 +4787,7 @@ function syncBuilderFromDom(){
   function val(id){var el=document.getElementById(id);return el?el.value:null;}
   var v;
   if((v=val("builder-character"))!=null)b.characterId=v;
+  if((v=val("builder-form"))!=null)b.formId=v;
   if((v=val("builder-recipe"))!=null)b.recipeId=v;
   if((v=val("builder-outfit"))!=null)b.outfitKey=v;
   if((v=val("builder-custom-outfit"))!=null)b.customOutfit=v;
@@ -4271,7 +4819,7 @@ function syncBuilderFromDom(){
 function openPromptBuilder(characterId,categoryId,mode,collectionId){
   var b=builderState();
   if(characterId&&characterById(characterId)){
-    if(b.characterId!==characterId)b.outfitKey="";
+    if(b.characterId!==characterId){b.outfitKey="";b.formId="";}
     b.characterId=characterId;}
   b.categoryId=categoryId||"";
   if(categoryId)b.outfitKey="";
@@ -4289,7 +4837,8 @@ function loadBuilderEnsemble(ensembleId){
   if(!ens)return;
   b.ensembleId=ensembleId;
   b.ensembleMembers=membersOf(ensembleId).map(function(ch){
-    return {characterId:ch.id,outfitKey:builderDefaultOutfitKey(ch),
+    return {characterId:ch.id,formId:promptFormForCharacter(ch,"").id,
+      outfitKey:builderDefaultOutfitKey(ch),
       pose:"",posePresetId:"",customOutfit:"",placement:"",position:"",depth:"",foreground:false};});
   if(ens.universeId)b.presetUniverseId=ens.universeId;}
 function saveBuilderPreset(kind){
@@ -4377,6 +4926,7 @@ function savePlannedGeneration(){
     status:"planned",createdAt:nowIso()};
   if(b.mode==="single"){
     rec.characterId=sel.character.id;
+    rec.formId=sel.form.id;rec.formName=sel.form.name;
     rec.categoryId=(sel.outfit&&sel.outfit.categoryId)||b.categoryId||undefined;
     rec.outfitId=sel.outfit?sel.outfit.id:undefined;
     rec.outfitScope=sel.entry?sel.entry.scope:undefined;
@@ -4387,7 +4937,8 @@ function savePlannedGeneration(){
     rec.ensembleId=b.ensembleId||undefined;
     rec.setting=b.setting;rec.interaction=b.interaction;
     rec.cast=builderEnsembleMembers().map(function(m,i){
-      var c={characterId:m.character.id,order:i,pose:m.pose,placement:m.placement,
+      var c={characterId:m.character.id,formId:m.formId,formName:m.formName,
+        order:i,pose:m.pose,placement:m.placement,
         position:m.position||undefined,depth:m.depth||undefined,
         posePresetId:presetIdIfTextMatches("poses",m.posePresetId,m.pose)};
       if(m.outfit)c.outfitId=m.outfit.id;
@@ -4754,6 +5305,19 @@ function builderPresetUniverseHtml(){
         return '<option value="'+esc(u.id)+'"'+
           (u.id===b.presetUniverseId?" selected":"")+'>🌐 '+esc(u.name)+'</option>';})
       .join("")+'</select></div>';}
+function builderFormOptionsHtml(ch,selectedFormId){
+  var forms=ch?promptFormsOfProfile(promptProfileOf(ch)):[defaultPromptForm()];
+  return forms.map(function(form){
+    return '<option value="'+esc(form.id)+'"'+
+      (form.id===selectedFormId?" selected":"")+'>🧬 '+esc(form.name)+'</option>';}).join("");}
+function builderFormFieldHtml(ch,selectedFormId,id,memberIndex){
+  var forms=ch?promptFormsOfProfile(promptProfileOf(ch)):[];
+  if(forms.length<=1)return "";
+  var attrs=memberIndex==null?"":' data-builder-member="'+memberIndex+
+    '" data-builder-member-field="formId"';
+  return '<div class="field"><label for="'+id+'">🧬 Form</label>'+
+    '<select id="'+id+'"'+attrs+'>'+
+    builderFormOptionsHtml(ch,selectedFormId)+'</select></div>';}
 function builderSingleHtml(sel){
   var b=builderState(),ch=sel.character,h="";
   h+='<div class="field"><label for="builder-search">Search characters</label>'+
@@ -4761,25 +5325,33 @@ function builderSingleHtml(sel){
     '" placeholder="Name, alias, universe…"></div>'+
     '<div class="field"><label for="builder-character">Character</label>'+
     '<select id="builder-character">'+builderCharacterOptionsHtml()+'</select></div>'+
+    builderFormFieldHtml(ch,sel.form?sel.form.id:b.formId,"builder-form",null)+
     '<div class="field"><label for="builder-outfit">Outfit '+
     '<span class="faint">(own + team + universal)</span></label>'+
     '<select id="builder-outfit">'+builderOutfitOptionsHtml(ch)+'</select></div>'+
     (b.outfitKey==="__none__"?'<div class="field"><label for="builder-custom-outfit">○ Custom one-time outfit <span class="faint">(blank = truly no outfit; not saved to wardrobe)</span></label>'+
       '<textarea id="builder-custom-outfit" rows="2" placeholder="One-time outfit for this build only…">'+esc(b.customOutfit||"")+'</textarea></div>':"");
-  if(ch)h+=profileReadinessWarningHtml(ch);
+  if(ch)h+=profileReadinessWarningHtml(ch,sel.form?sel.form.id:"");
   if(ch){
-    var prof=promptProfileOf(ch);
-    h+='<details><summary>Identity fields for '+esc(ch.name)+
-      ' (Appearance '+promptFieldBadge(prof.appearance)+' Signature '+
-      promptFieldBadge(prof.signature)+' Palette '+
-      promptFieldBadge(prof.palette)+')</summary>'+
+    var prof=promptProfileOf(ch),form=sel.form||promptFormForCharacter(ch,b.formId);
+    var appearance=formAppearanceText(form,"long");
+    var signature=formTraitText(form,"signature","long",prof.signature);
+    var palette=formTraitText(form,"palette","long",prof.palette);
+    h+='<details><summary>Identity fields for '+esc(ch.name)+' · 🧬 '+esc(form.name)+
+      ' (Appearance '+promptFieldBadge(appearance)+' Signature '+
+      promptFieldBadge(signature)+' Palette '+
+      promptFieldBadge(palette)+')</summary>'+
       '<ul class="builder-field-list small-text">'+
-      '<li><strong>Appearance:</strong> '+esc(prof.appearance||"○ empty")+'</li>'+
-      '<li><strong>Signature:</strong> '+esc(prof.signature||"○ empty")+'</li>'+
-      '<li><strong>Palette:</strong> '+esc(prof.palette||"○ empty")+'</li></ul>'+
+      '<li><strong>Appearance prose:</strong> '+esc(appearance||"○ empty")+'</li>'+
+      form.traits.map(function(row){
+        var text=traitDescriptor(row,"long");
+        return '<li><strong>'+esc(row.trait)+':</strong> '+
+          esc(text||"○ empty")+'</li>';}).join("")+
+      '<li><strong>Signature:</strong> '+esc(signature||"○ empty")+'</li>'+
+      '<li><strong>Palette:</strong> '+esc(palette||"○ empty")+'</li></ul>'+
       '<div class="btn-row"><button type="button" class="secondary small" '+
       'data-action="builder-open-character" data-id="'+esc(ch.id)+
-      '">✎ Edit prompt profile</button></div></details>';}
+      '">✎ Edit trait fields</button></div></details>';}
   h+=builderPresetFieldHtml("poses")+builderPresetFieldHtml("settings");
   return h;}
 function builderEnsembleHtml(){
@@ -4810,7 +5382,7 @@ function builderEnsembleHtml(){
       (summary.placement===summary.count?'✓':'⚠')+' Placement '+summary.placement+'/'+summary.count+
       (summary.warning?'<br>'+esc(summary.warning):'')+
       (summary.duplicates.length?'<br>⚠ Duplicate member(s): '+esc(summary.duplicates.join(", ")):'')+
-      (function(){var risks=members.map(function(m){return auditCharacterProfile(m.character,cat());}).filter(function(r){return r.status!=="ready";});return risks.length?'<br>🩺 Profile readiness: ⚠ '+risks.length+'/'+members.length+' need anchors ('+esc(risks.map(function(r){return r.name+": "+r.gaps.join(", ");}).join("; "))+')':'';})()+
+      (function(){var risks=members.map(function(m){return auditCharacterProfile(m.character,cat(),m.formId);}).filter(function(r){return r.status!=="ready";});return risks.length?'<br>🩺 Profile readiness: ⚠ '+risks.length+'/'+members.length+' need anchors ('+esc(risks.map(function(r){return r.name+": "+r.gaps.join(", ");}).join("; "))+')':'';})()+
       '</div>';
     var outfitNames={};
     members.forEach(function(m){availableOutfitsForCharacter(m.character).forEach(function(e){
@@ -4829,18 +5401,18 @@ function builderEnsembleHtml(){
   if(!members.length)
     h+='<p class="muted small-text">○ No cast yet — load an ensemble or add characters.</p>';
   members.forEach(function(m,i){
-    var prof=promptProfileOf(m.character);
     h+='<details open><summary>'+(i+1)+'. '+esc(m.character.name)+
-      ' — left-to-right #'+(i+1)+
-      ' (Appearance '+promptFieldBadge(prof.appearance)+
+      ' — left-to-right #'+(i+1)+(m.formName&&m.formName!=="Base"?' · 🧬 '+esc(m.formName):'')+
+      ' (Appearance '+promptFieldBadge(formAppearanceText(m.form,"short"))+
       (m.outfit?' · ✓ outfit':m.outfitKey==="__none__"?(m.customOutfit?' · ✓ custom outfit':' · ○ no outfit'):' · ⚠ outfit missing')+
       (m.pose?' · ✓ pose':' · ⚠ pose missing')+
       (m.position?' · '+esc(m.position):' · ⚠ position missing')+
-      (m.depth?' · '+esc(m.depth):'')+') '+profileReadinessBadgeHtml(m.character)+'</summary>'+profileReadinessWarningHtml(m.character)+
+      (m.depth?' · '+esc(m.depth):'')+') '+profileReadinessBadgeHtml(m.character,m.formId)+'</summary>'+profileReadinessWarningHtml(m.character,m.formId)+
       '<div class="btn-row">'+
       '<button type="button" class="secondary small" data-action="builder-member-move" data-index="'+i+'" data-delta="-1"'+(i===0?' disabled':'')+'>⬅ Move left</button>'+
       '<button type="button" class="secondary small" data-action="builder-member-move" data-index="'+i+'" data-delta="1"'+(i===members.length-1?' disabled':'')+'>Move right ➡</button>'+
       '<button type="button" class="ghost small" data-action="builder-remove-member" data-index="'+i+'">✕ Remove '+esc(m.character.name)+'</button></div>'+
+      builderFormFieldHtml(m.character,m.formId,"builder-member-form-"+i,i)+
       '<div class="field"><label for="builder-member-outfit-'+i+'">Outfit for '+
       esc(m.character.name)+'</label>'+
       '<select id="builder-member-outfit-'+i+'" data-builder-member="'+i+
@@ -13565,6 +14137,130 @@ var actions={
     var ch=characterById(el.getAttribute("data-id"));if(!ch)return;
     saveOutfitChange(ch.id,collectPromptProfileValues(),
       "✓ Prompt profile saved.",null,null);},
+  "profile-form-tab":function(el){
+    var charId=el.getAttribute("data-id"),formId=el.getAttribute("data-form-id");
+    if(!state.profileFormByCharacter)state.profileFormByCharacter={};
+    state.profileFormByCharacter[charId]=formId;
+    Array.prototype.forEach.call(document.querySelectorAll("[data-form-card]"),
+      function(card){
+        var active=card.getAttribute("data-form-id")===formId;
+        card.style.display=active?"":"none";
+        if(active)card.removeAttribute("hidden");
+        else card.setAttribute("hidden","");});
+    Array.prototype.forEach.call(
+      document.querySelectorAll('[data-action="profile-form-tab"]'),
+      function(btn){
+        var active=btn.getAttribute("data-form-id")===formId;
+        btn.classList.toggle("active",active);
+        btn.setAttribute("aria-pressed",String(active));
+        btn.textContent=(active?"✓ ":"")+
+          btn.textContent.replace(/^✓\s*/,"");});},
+  "profile-form-add":function(el){
+    var ch=characterById(el.getAttribute("data-id"));if(!ch)return;
+    var values=ensureProfileValuesForms(collectPromptProfileValues(),ch,null);
+    var names={};values.forms.forEach(function(f){
+      names[String(f.name||"").trim().toLowerCase()]=true;});
+    var name="New form",n=2;
+    while(names[name.toLowerCase()])name="New form "+(n++);
+    var form={id:uid(),name:name,traits:normalizeTraitRows([]),
+      appearanceProse:""};
+    values.forms.push(form);
+    if(!state.profileFormByCharacter)state.profileFormByCharacter={};
+    state.profileFormByCharacter[ch.id]=form.id;
+    saveTraitChange(ch.id,values,
+      "✓ Form added — prompt profile saved. Name it and fill its trait boxes.");},
+  "profile-form-delete":function(el){
+    var ch=characterById(el.getAttribute("data-id"));if(!ch)return;
+    var formId=el.getAttribute("data-form-id");
+    var values=ensureProfileValuesForms(collectPromptProfileValues(),ch,formId);
+    var form=profileValuesForm(values,formId);
+    if(!values.forms||values.forms.length<=1)return;
+    confirmDialog("Delete form?",
+      "<p>Delete the form <strong>“"+esc(form.name||"Untitled form")+
+      "”</strong> and its trait boxes from "+esc(ch.name)+
+      "’s prompt profile?</p><p>Outfits, image files, and existing image "+
+      "prompts are not changed. The rest of the prompt profile, including "+
+      "unsaved edits, is saved.</p>","Delete form",true).then(function(ok){
+      if(!ok)return;
+      values.forms=values.forms.filter(function(f){return f.id!==formId;});
+      if(!state.profileFormByCharacter)state.profileFormByCharacter={};
+      state.profileFormByCharacter[ch.id]=values.forms[0].id;
+      saveTraitChange(ch.id,values,
+        "✓ Form deleted — prompt profile saved.");});},
+  "trait-add":function(el){
+    var ch=characterById(el.getAttribute("data-id"));if(!ch)return;
+    var values=ensureProfileValuesForms(collectPromptProfileValues(),ch,
+      el.getAttribute("data-form-id"));
+    var form=profileValuesForm(values,el.getAttribute("data-form-id"));
+    form.traits=normalizeTraitRows(form.traits);
+    var names={};form.traits.forEach(function(r){
+      names[String(r.trait||"").trim().toLowerCase()]=true;});
+    var name="Custom trait",n=2;
+    while(names[name.toLowerCase()])name="Custom trait "+(n++);
+    form.traits.push({id:uid(),trait:name,short:"",long:""});
+    saveTraitChange(ch.id,values,
+      "✓ Custom trait added — prompt profile saved.");},
+  "trait-delete":function(el){
+    var ch=characterById(el.getAttribute("data-id"));if(!ch)return;
+    var values=ensureProfileValuesForms(collectPromptProfileValues(),ch,
+      el.getAttribute("data-form-id"));
+    var form=profileValuesForm(values,el.getAttribute("data-form-id"));
+    var traitId=el.getAttribute("data-trait-id");
+    form.traits=(form.traits||[]).filter(function(r){
+      return r.id!==traitId||standardTraitKeyForRow(r);});
+    saveTraitChange(ch.id,values,
+      "✓ Custom trait removed — prompt profile saved.");},
+  "trait-move":function(el){
+    var ch=characterById(el.getAttribute("data-id"));if(!ch)return;
+    var values=ensureProfileValuesForms(collectPromptProfileValues(),ch,
+      el.getAttribute("data-form-id"));
+    var form=profileValuesForm(values,el.getAttribute("data-form-id"));
+    form.traits=normalizeTraitRows(form.traits);
+    var traitId=el.getAttribute("data-trait-id");
+    var index=-1;
+    form.traits.forEach(function(r,i){if(r.id===traitId)index=i;});
+    var next=index+Number(el.getAttribute("data-dir")||0);
+    if(index<0||next<0||next>=form.traits.length)return;
+    var tmp=form.traits[index];form.traits[index]=form.traits[next];
+    form.traits[next]=tmp;
+    saveTraitChange(ch.id,values,
+      "✓ Trait order updated — prompt profile saved.");},
+  "trait-use-generated":function(el){
+    var card=el.closest?el.closest("[data-form-card]"):null;
+    if(!card)return;
+    var form=collectTraitFormCard(card);
+    form.traits=normalizeTraitRows(form.traits);
+    var generated=generatedAppearanceProse(form);
+    var prose=card.querySelector('[data-form-field="appearanceProse"]');
+    if(prose)prose.value=generated;
+    updateTraitFormPreview(card);
+    var f=document.getElementById("pp-feedback");
+    if(f)f.textContent=generated?
+      "✓ Generated prose placed in Appearance prose — save prompt profile to keep it.":
+      "○ Fill trait boxes first — no generated prose yet.";},
+  "trait-proposal-accept":function(el){
+    var ch=characterById(el.getAttribute("data-id"));if(!ch)return;
+    var values=ensureProfileValuesForms(collectPromptProfileValues(),ch,
+      el.getAttribute("data-form-id"));
+    var form=profileValuesForm(values,el.getAttribute("data-form-id"));
+    form.traits=normalizeTraitRows(form.traits);
+    var prof=normalizePromptProfile(values,cat().categoryDefs);
+    var filled=applyTraitMigrationProposalToForm(form,
+      traitMigrationProposal(prof));
+    saveTraitChange(ch.id,values,filled?
+      "✓ Trait proposal accepted into "+filled+" blank box(es) — prompt profile saved. Polish the prose where it matters.":
+      "ℹ No blank trait boxes matched the proposal — prompt profile saved unchanged.");},
+  "trait-proposal-dismiss":function(el){
+    var charId=el.getAttribute("data-id");
+    if(!state.traitProposalDismissed)state.traitProposalDismissed={};
+    state.traitProposalDismissed[charId]=true;
+    var panel=el.closest?el.closest("[data-trait-proposal]"):null;
+    if(panel)panel.style.display="none";
+    var f=document.getElementById("pp-feedback");
+    if(f)f.textContent="ℹ Trait proposal dismissed for now — unsaved edits kept.";},
+  "trait-llm-fill":function(){
+    var f=document.getElementById("pp-feedback");
+    if(f)f.textContent="ℹ LLM short-box fill is the next layer. Deterministic proposal and manual boxes are live now; existing LLM polish still never receives identity fields.";},
   /* Outfit structural ops collect the whole profile from the DOM first
      (identity + filter-hidden cards included), then save through gated
      mutate — unsaved identity edits are preserved, not lost. */
@@ -13707,7 +14403,7 @@ var actions={
   "builder-open-character":function(el){
     state.characterId=el.getAttribute("data-id");state.categoryId=null;
     state.view="character";state.importResults=null;renderAll();
-    var sec=$("prompt-profile");
+    var sec=$("trait-fields")||$("prompt-profile");
     if(sec&&sec.scrollIntoView)sec.scrollIntoView({block:"start"});},
   "builder-copy":function(el){
     syncBuilderFromDom();
@@ -13848,6 +14544,7 @@ var actions={
       b.feedback="⚠ "+ch.name+" is already in the cast — duplicate not added.";
     else if(ch){
       b.ensembleMembers.push({characterId:ch.id,
+        formId:promptFormForCharacter(ch,"").id,
         outfitKey:builderDefaultOutfitKey(ch),pose:"",posePresetId:"",
         placement:"",position:"",depth:"",customOutfit:"",foreground:false});
       b.addCharacterId="";b.feedback="";}
@@ -14704,6 +15401,11 @@ document.addEventListener("input",function(ev){
     syncBuilderFromDom();updateBuilderPreview();}
   if(/-preset-name$/.test(ev.target.id||"")&&
      ev.target.id.indexOf("builder-")===0)syncBuilderFromDom();
+  if(ev.target.getAttribute&&
+     (ev.target.getAttribute("data-trait-field")||
+      ev.target.getAttribute("data-form-field"))){
+    var traitCard=ev.target.closest?ev.target.closest("[data-form-card]"):null;
+    if(traitCard)updateTraitFormPreview(traitCard);}
   if(ev.target.id==="wardrobe-search"){
     state.wardrobeUi.query=ev.target.value;
     applyWardrobeFilter();}
@@ -14821,7 +15523,10 @@ document.addEventListener("change",function(ev){
   if(ev.target.id==="coll-sort"){state.collSort=ev.target.value;renderAll();}
   if(ev.target.id==="builder-character"){
     syncBuilderFromDom();state.builder.characterId=ev.target.value;
-    state.builder.outfitKey="";state.builder.categoryId="";
+    state.builder.outfitKey="";state.builder.categoryId="";state.builder.formId="";
+    state.builder.feedback="";builderEnsureSelection();renderAll();}
+  if(ev.target.id==="builder-form"){
+    syncBuilderFromDom();state.builder.formId=ev.target.value;
     state.builder.feedback="";builderEnsureSelection();renderAll();}
   if(ev.target.id==="builder-recipe"){
     syncBuilderFromDom();state.builder.recipeId=ev.target.value;
@@ -14831,7 +15536,8 @@ document.addEventListener("change",function(ev){
     state.builder.feedback="";renderAll();}
   if(ev.target.getAttribute&&ev.target.getAttribute("data-builder-member")!=null){
     syncBuilderFromDom();state.builder.feedback="";
-    if(ev.target.getAttribute("data-builder-member-field")==="outfitKey")renderAll();
+    if(["outfitKey","formId"].indexOf(
+      ev.target.getAttribute("data-builder-member-field"))>=0)renderAll();
     else updateBuilderPreview();}
   var memberPosePreset=ev.target.getAttribute?
     ev.target.getAttribute("data-builder-member-pose-preset"):null;
@@ -15153,6 +15859,19 @@ window.AnansiGallery={state:state,renderAll:renderAll,newCatalogue:newCatalogue,
   duplicateNameGroups:duplicateNameGroups,duplicateNameData:duplicateNameData,
   dupFlagFor:dupFlagFor,duplicatesHtml:duplicatesHtml,dupPairKey:dupPairKey,
   normalizePromptProfile:normalizePromptProfile,
+  STANDARD_TRAITS:STANDARD_TRAITS,normalizeTraitRows:normalizeTraitRows,
+  normalizePromptForms:normalizePromptForms,defaultPromptForm:defaultPromptForm,
+  promptFormsOfProfile:promptFormsOfProfile,
+  promptFormForCharacter:promptFormForCharacter,
+  traitRowForKey:traitRowForKey,traitDescriptor:traitDescriptor,
+  generatedAppearanceProse:generatedAppearanceProse,
+  formAppearanceText:formAppearanceText,formTraitText:formTraitText,
+  vagueTraitHints:vagueTraitHints,
+  traitMigrationProposal:traitMigrationProposal,
+  applyTraitMigrationProposalToForm:applyTraitMigrationProposalToForm,
+  collectTraitFormCard:collectTraitFormCard,
+  updateTraitFormPreview:updateTraitFormPreview,
+  builderFormOptionsHtml:builderFormOptionsHtml,
   normalizePromptTemplate:normalizePromptTemplate,
   normalizePromptParts:normalizePromptParts,
   normalizePromptPresets:normalizePromptPresets,

@@ -187,7 +187,25 @@ on ensemble cast cards. Age risk is called out specifically: no explicit
 adult anchor may render too young, and youthful wording without one is a
 stronger flag. Flags are provisional evidence for Bradley's review pass,
 not verdicts — the audit never auto-edits a profile and never blocks
-generation.
+generation. Trait-fields profile rebuild adds
+`promptProfile.forms[]`: everyone defaults to one Base form, with
+**+ Add form** for bodies that actually change (Billy vs Shazam,
+shapeshifters, armored transformations). Each form has
+Trait | Descriptor Short | Descriptor Long boxes — standard Age, Skin,
+Face, Eyes, Hair, Build, Signature, and Palette rows plus custom traits
+that can be added, removed, and reordered. Traits describe the
+person/base (Bruce Wayne); outfits describe the role (Batman). Long
+descriptors generate editable appearance prose for single portraits;
+Short descriptors serve ensembles. Signature and Palette remain separate
+assembly fields. Legacy Appearance / Signature / Palette are preserved as
+the Base-form mirror, and a deterministic migration proposal can mine them
+into blank trait boxes without silent overwrite. Vague wording such as
+“young” or “short” gets a specificity hint, never an auto-edit. The
+readiness audit now checks trait rows first and labels legacy fallback
+evidence; Prompt Builder shows a form picker only when a character has
+more than one form, and planned generations record `formId` / `formName`
+(single and ensemble cast). LLM filling of Short boxes is a later layer;
+existing LLM polish still never receives identity fields.
 
 - Specification: [docs/AnansiGallery-V1.2-Project-Specification.md](docs/AnansiGallery-V1.2-Project-Specification.md)
 - App: `index.html` (serve from HTTPS or `http://localhost` in Chrome/Edge;
@@ -217,6 +235,7 @@ node tests/prompt-builder-slice2.test.js # heuristic splitter, migration review 
 node tests/prompt-splitter-shapes.test.js # splitter failure shapes: opening leak, garment/posture, attire-noun flag
 node tests/prompt-builder-slice3.test.js # manual builder, assembly, presets, planned stub
 node tests/profile-readiness-audit.test.js # profile readiness anchors, age risk, export
+node tests/trait-fields-profile.test.js # forms, trait boxes, proposal, builder form selection
 node tests/prompt-builder-slice4.test.js # ensemble/prop modes, presets depth, planned per mode
 node tests/prompt-builder-slice5.test.js # queue management, named build lists, match auto-fill
 node tests/prompt-builder-slice6.test.js # LLM polish: Side A, proposal accept/reject, mock fetch

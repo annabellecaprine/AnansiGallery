@@ -101,7 +101,7 @@ test("missing age face and skin anchors are flagged with evidence",()=>{
   assert.strictEqual(check(row,"face").status,"missing");
   assert.strictEqual(check(row,"skin").status,"missing");
   assert(check(row,"skin").message.includes("default the character white"));
-  assert(check(row,"face").evidence.includes("appearance / signature / palette"));
+  assert(check(row,"face").evidence.includes("Face trait row empty"));
 });
 
 test("youthful wording without adult anchor is strong age risk",()=>{
@@ -145,7 +145,7 @@ test("audit counts, sorting, view, builder warnings, and export",()=>{
   assert(view.includes("Young Yara"));
   assert(!view.includes("Ready Rita ("));
   assert(view.includes("Copy audit list (Markdown)"));
-  assert(view.includes("Fields searched: appearance / signature / palette"));
+  assert(view.includes("Fields searched: Base form · Age trait row / legacy appearance / legacy signature / legacy palette"));
   const md=AG.profileAuditExportText();
   assert(md.includes("# Profile readiness audit"));
   assert(md.includes("Age-anchor risk: 2"));
