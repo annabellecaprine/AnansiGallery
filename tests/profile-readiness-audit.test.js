@@ -175,4 +175,67 @@ test("audit counts, sorting, view, builder warnings, and export",()=>{
   assert(sidebar.includes("2 to review"));
 });
 
+function traitProfile(rows){
+  const defs=[["trait-age","Age"],["trait-skin","Skin"],["trait-face","Face"],
+    ["trait-eyes","Eyes"],["trait-hair","Hair"],["trait-build","Build"],
+    ["trait-signature","Signature"],["trait-palette","Palette"]];
+  return {appearance:"",signature:"",palette:"",outfits:[],
+    forms:[{id:"form-base",name:"Base",appearanceProse:"",
+      traits:defs.map(([id,trait])=>({id,trait,
+        short:rows[trait]||"",long:rows[trait]||""}))}]};}
+test("species/form N/A: Yondu fin, Krypto dog, Lockheed, Groot, Hank",()=>{
+  const yondu=AG.auditCharacterProfile(char("y","Yondu Udonta",traitProfile(
+    {Age:"adult man",Skin:"blue-skinned",Face:"recognizable facial features",
+     Eyes:"intense red eyes",Build:"muscular",
+     Signature:"tall metallic red cranial fin",Palette:"blue, red"})),catalogue([]));
+  assert.strictEqual(check(yondu,"hair").status,"na");
+  assert.strictEqual(yondu.status,"ready");
+  const krypto=AG.auditCharacterProfile(char("k","Krypto",traitProfile(
+    {Age:"adult dog",Skin:"pristine white fur",Face:"muzzle",
+     Eyes:"expressive dark eyes",Build:"four-legged canine physique",
+     Palette:"red, gold"})),catalogue([]));
+  assert.strictEqual(check(krypto,"hair").status,"na");
+  assert.strictEqual(check(krypto,"signature").status,"optional");
+  assert.strictEqual(krypto.status,"ready");
+  for(const [name,rows] of [
+    ["Lockheed",{Age:"adult dragon",Skin:"violet scales",Face:"muzzle",
+      Eyes:"golden eyes",Build:"small dragon proportions",Palette:"violet"}],
+    ["Groot",{Age:"mature adult",Skin:"living wood bark",
+      Face:"head features branching wooden growths",Eyes:"amber eyes",
+      Build:"towering humanoid tree",Palette:"green, amber"}],
+    ["Hank McCoy",{Age:"adult",Skin:"cobalt-blue fur",
+      Face:"blue-furred cheekbones and fangs",Eyes:"yellow eyes, glasses",
+      Build:"powerfully built muscular",Signature:"swept-back blue fur tufts",
+      Palette:"blue, yellow"}]]){
+    const row=AG.auditCharacterProfile(char(name,name,traitProfile(rows)),catalogue([]));
+    assert.strictEqual(row.status,"ready",name+" gaps "+row.gaps);}});
+test("synthetic, bald, masked, robot profiles do not false-flag",()=>{
+  for(const [name,rows] of [
+    ["Vision",{Age:"adult synthezoid",Skin:"crimson synthetic skin",
+      Face:"sculpted angular facial features",Eyes:"pale blue eyes",
+      Hair:"hairless head",Build:"tall slender humanoid",Palette:"green, gold"}],
+    ["Bald Bob",{Age:"adult man",Skin:"warm brown skin",Face:"strong jaw",
+      Eyes:"brown eyes",Hair:"bald",Build:"stocky muscular",Palette:"black"}],
+    ["Scott Summers",{Age:"adult man",Skin:"fair skin",Face:"strong jawline",
+      Eyes:"brown eyes behind crimson eye coverage",Hair:"short brown hair",
+      Build:"tall athletic",Signature:"crimson glasses / visor",Palette:"blue, red"}],
+    ["Robot Rita",{Age:"adult android",Skin:"brushed steel metallic body",
+      Face:"smooth metal face plate",Eyes:"glowing blue optical sensors",
+      Hair:"n/a",Build:"humanoid robot proportions",Palette:"silver, blue"}]]){
+    const row=AG.auditCharacterProfile(char(name,name,traitProfile(rows)),catalogue([]));
+    assert.strictEqual(row.status,"ready",name+" gaps "+row.gaps);}});
+test("signature/palette genuinely none never blocks; young adult passes",()=>{
+  const row=AG.auditCharacterProfile(char("n","Normal Nora",traitProfile(
+    {Age:"young adult woman",Skin:"olive skin",Face:"defined cheekbones",
+     Eyes:"hazel eyes",Hair:"long dark hair",Build:"athletic build"})),catalogue([]));
+  assert.strictEqual(check(row,"age").status,"pass");
+  assert.strictEqual(check(row,"signature").status,"optional");
+  assert(["optional","weak"].includes(check(row,"palette").status));
+  assert.strictEqual(row.status,"ready");});
+test("normal human incomplete still flags true gaps",()=>{
+  const row=AG.auditCharacterProfile(char("i","Incomplete Ivy",traitProfile(
+    {Age:"adult woman",Hair:"long hair"})),catalogue([]));
+  assert.strictEqual(row.status,"needs");
+  for(const k of ["skin","face","eyes","build"])assert(row.gaps.includes(k),k);});
+
 console.log(passed+" profile readiness audit tests passed");

@@ -187,7 +187,16 @@ on ensemble cast cards. Age risk is called out specifically: no explicit
 adult anchor may render too young, and youthful wording without one is a
 stronger flag. Flags are provisional evidence for Bradley's review pass,
 not verdicts — the audit never auto-edits a profile and never blocks
-generation. Trait-fields profile rebuild adds
+generation. Criteria are species/form-aware (re-review Dec 28, 2026):
+a row explicitly marked none / n/a / bald / no hair counts satisfied
+(⊘, via the trait editor's **⊘ Mark N/A / none** button or descriptive
+text like "no hair, cranial fin instead"), anchors described in other
+rows satisfy their row (fur/scales/bark/metal for Skin, muzzle/mask for
+Face, fin/fur/horns for Hair, visor/glasses for Eyes), animal species
+satisfies Hair/Face/Skin/Build, and Signature/Palette are optional
+(○) — genuinely none/common never blocks ✓ Ready. Ready means no
+critical anchor (Age/Skin/Face/Eyes/Hair/Build) is missing; weak
+wording is a ◐ note, not a failure. Trait-fields profile rebuild adds
 `promptProfile.forms[]`: everyone defaults to one Base form, with
 **+ Add form** for bodies that actually change (Billy vs Shazam,
 shapeshifters, armored transformations). Each form has

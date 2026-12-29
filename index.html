@@ -1129,7 +1129,12 @@ function traitRowForKey(form,key){
 function traitDescriptor(row,mode){
   if(!row)return "";
   var short=promptStr(row.short).trim(),long=promptStr(row.long).trim();
-  return mode==="short"?(short||long):(long||short);}
+  var text=mode==="short"?(short||long):(long||short);
+  /* Pure N/A markers are audit metadata, not prompt prose. Descriptive
+     none ("no hair, cranial fin instead") stays — it anchors the model. */
+  if(/^(?:n\/?a|none|not applicable|no signature|no palette)[.!]?$/i.test(text))
+    return "";
+  return text;}
 function generatedAppearanceProse(form){
   var traits=form&&Array.isArray(form.traits)?form.traits:
     (Array.isArray(form)?form:[]);
@@ -1394,7 +1399,7 @@ function profileAuditMatch(text,patterns){
   return "";}
 function profileAuditCheck(key,label,critical,status,message,evidence,fields){
   return {key:key,label:label,critical:!!critical,status:status,
-    icon:status==="pass"?"✓":status==="weak"?"◐":"⚠",
+    icon:status==="pass"?"✓":status==="na"?"⊘":status==="optional"?"○":status==="weak"?"◐":"⚠",
     message:message,evidence:evidence||"",
     fields:(fields||PROFILE_AUDIT_FIELDS).slice()};}
 function auditCharacterProfile(ch,catalogue,formId){
@@ -1433,6 +1438,49 @@ function auditCharacterProfile(ch,catalogue,formId){
     var row=rowFor(key);
     return [form.name+" form · "+(row?row.trait:key)+" trait row",
       "legacy appearance","legacy signature","legacy palette"];}
+  /* Species/form context (re-review Dec 28, 2026): Yondu's cranial fin
+     IS his hair answer; Krypto is a dog. A row explicitly marked
+     none/N/A/bald/no-hair counts satisfied, and anchors described in
+     other rows (fur, scales, muzzle, fin, mask, synthetic skin)
+     satisfy the row they belong to. Signature/Palette are optional:
+     genuinely none/common never blocks ready. */
+  var allTraitText=(form.traits||[]).map(function(r){
+    return r.trait+" "+r.short+" "+r.long;}).join(" \n ");
+  var contextText=(name+" "+form.name+" "+allTraitText+" "+legacyText+
+    " "+promptStr(form.appearanceProse)).toLowerCase();
+  var animalContext=/\b(dog|canine|cat|feline|dragon|chimp(?:anzee)?|ape|lemur|fox|wolf|bunny|rabbit|cheetah|sloth|red panda|raccoon|deer|otter|skunk|honey badger|ocelot|four-legged|muzzle|anthropomorphic)\b/.test(contextText);
+  var syntheticContext=/\b(robot|android|synthezoid|synthetic|cybernetic|metallic body|living wood|bark|tree-like|rock-like|stone body)\b/.test(contextText);
+  function explicitNA(key){
+    var text=rowText(key).toLowerCase().trim();
+    if(!text)return "";
+    if(/^(?:n\/?a|none|not applicable)\b/.test(text))return text;
+    if(key==="hair"&&/\b(no hair|hairless|bald|shaved head|no scalp hair)\b/.test(text))return text;
+    if(key==="signature"&&/\b(no signature|none specific|no distinctive)\b/.test(text))return text;
+    if(key==="palette"&&/\b(no palette|none specific)\b/.test(text))return text;
+    if(/\bnot applicable\b/.test(text))return text;
+    return "";}
+  function crossAnchor(key){
+    /* Anchor described outside its own row still anchors identity. */
+    var pats={
+      hair:[/\bcranial fin\b/,/\bfin extending\b/,/\bmohawk\b/,/\bbald\b/,
+        /\bhairless\b/,/\bshaved head\b/,/\bbranching (?:wooden )?growths\b/,
+        /\bcrown of branch/,/\bfur\b/,/\bscales\b/,/\bfeathers\b/,
+        /\bhorns?\b/,/\bhelmet\b/,/\bheadscarf\b/,/\bhijab\b/,/\bturban\b/],
+      skin:[/\bfur\b/,/\bscales\b/,/\bfeathers\b/,/\bbark\b/,
+        /\bliving wood\b/,/\bsynthetic skin\b/,/\bmetallic\b/,
+        /\brock(?:y|-like)? (?:skin|body|hide|plates)\b/,/\bstone (?:skin|body|plates)\b/,/\bbody is composed of\b/,
+        /\bhide\b/,/\bcarapace\b/,/\bexoskeleton\b/],
+      face:[/\bmuzzle\b/,/\bsnout\b/,/\bbeak\b/,/\bmask\b/,/\bhelmet\b/,
+        /\bskull\b/,/\bfacial features\b/,/\brecognizable features\b/,
+        /\bhead features\b/,/\banthropomorphic\b/],
+      eyes:[/\bvisor\b/,/\beye coverage\b/,/\bglasses\b/,/\bsunglasses\b/,
+        /\bmask\b/,/\bhelmet\b/,/\bglowing\b/,/\bblank white\b/],
+      build:[/\bfour-legged\b/,/\bquadruped\b/,/\bhumanoid\b/,
+        /\bproportions\b/,/\bphysique\b/,/\bframe\b/]};
+    var list=pats[key]||[];
+    for(var i=0;i<list.length;i++){
+      var m=contextText.match(list[i]);if(m)return m[0];}
+    return "";}
   /* Age: explicit adult anchor required. Trait row first; legacy prose
      is fallback evidence only. "woman/man" alone is weak — ensembles
      of "young women" still rendered as kids. */
@@ -1444,14 +1492,19 @@ function auditCharacterProfile(ch,catalogue,formId){
     /\badult\b/,/\bmature\b/,/\bgrown(?:-up)?\b/,
     /\b(?:early|mid|late)[- ](?:20s|30s|40s|50s|60s|70s|twenties|thirties|forties|fifties|sixties|seventies)\b/,
     /\bin (?:her|his|their) (?:early |mid |late )?(?:20s|30s|40s|50s|60s|70s|twenties|thirties|forties|fifties|sixties|seventies)\b/,
-    /\b(?:1[89]|[2-9][0-9])[- ]years?[- ]old\b/,
+    /\b(?:1[89]|[2-9][0-9])[- ]years?[- ]old\b/,/\b(?:1[89]|[2-9][0-9])\+/,
+    /\bapproximately (?:twenty|thirty|forty|fifty)\b/,
+    /\bappears (?:approximately )?(?:twenty|thirty|forty|fifty|\d{2})\b/,
     /\bage[d]?\s*(?:1[89]|[2-9][0-9])\b/,
     /\b(?:twenty|thirty|forty|fifty|sixty)[- ](?:one|two|three|four|five|six|seven|eight|nine)[- ]years?[- ]old\b/,
     /\bmiddle[- ]aged\b/,/\belderly\b/,/\bsenior\b/]);
-  var youthful=profileAuditMatch(youthfulText,[
+  var youthful=profileAuditMatch(
+    youthfulText.replace(/\byoung adult\b/g,"adult"),[
     /\byoung\b/,/\byouthful\b/,/\bteen(?:age|ager)?\b/,/\badolescent\b/,
-    /\bboy\b/,/\bgirl\b/,/\bkid\b/,/\bchild(?:like)?\b/,
+    /\bkid\b/,/\bchild(?:like)?\b/,
     /\bbaby[- ]faced\b/,/\bschoolgirl\b/,/\bschoolboy\b/]);
+  if(!adult&&!youthful)
+    youthful=profileAuditMatch(youthfulText,[/\bboy\b/,/\bgirl\b/]);
   var gendered=profileAuditMatch(ageText,[/\bwoman\b/,/\bman\b/,/\blady\b/,/\bgentleman\b/]);
   var ageSource=ageRowText?rowEvidence("age"):
     "Age trait row empty; legacy appearance fallback searched.";
@@ -1481,6 +1534,10 @@ function auditCharacterProfile(ch,catalogue,formId){
       auditFields("age")));
   function anchorCheck(key,label,critical,patterns,missingMsg,weakPatterns,weakMsg){
     var row=rowFor(key),text=rowText(key);
+    var na=explicitNA(key);
+    if(na)return profileAuditCheck(key,label,critical,"na",
+      "⊘ "+label+" explicitly marked none / not applicable for this species or form — counts satisfied.",
+      rowEvidence(key),auditFields(key));
     if(text){
       var hints=vagueTraitHints(row);
       if(hints.length)
@@ -1495,6 +1552,18 @@ function auditCharacterProfile(ch,catalogue,formId){
       "✓ "+label+" anchor found in legacy fallback.",
       (row?row.trait:label)+" trait row empty; found \u201c"+found+
         "\u201d in legacy appearance / signature / palette.",auditFields(key));
+    var cross=crossAnchor(key);
+    if(!cross&&animalContext&&
+      (key==="hair"||key==="face"||key==="skin"||key==="build"))
+      cross="animal species/form";
+    if(cross)return profileAuditCheck(key,label,critical,"na",
+      "⊘ "+label+" row empty, but identity is anchored elsewhere ("+cross+
+        ") — species/form answer, counts satisfied.",
+      (row?row.trait:label)+" trait row empty; found \u201c"+cross+
+        "\u201d in trait boxes / legacy text."+
+        (animalContext?" Animal context.":"")+
+        (syntheticContext?" Synthetic/nonhuman context.":""),
+      auditFields(key));
     var weak=weakPatterns?profileAuditMatch(legacyLower,weakPatterns):"";
     if(weak)return profileAuditCheck(key,label,critical,"weak",
       weakMsg||("◐ "+label+" anchor is weak."),
@@ -1536,7 +1605,11 @@ function auditCharacterProfile(ch,catalogue,formId){
     /\bheavyset\b/,/\bslight\b/,/\blanky\b/,/\bpowerful frame\b/,
     /\bshoulders\b/,/\bheight\b/,/\b\d\s*(?:ft|feet|')\s*\d/],
     "⚠ Build/body anchor missing — add height, frame, or build."));
-  if(rowText("signature"))
+  if(explicitNA("signature"))
+    checks.push(profileAuditCheck("signature","Signature item / mark",false,"na",
+      "⊘ Signature explicitly marked none — counts satisfied.",
+      rowEvidence("signature"),auditFields("signature")));
+  else if(rowText("signature"))
     checks.push(profileAuditCheck("signature","Signature item / mark",false,"pass",
       "✓ Signature trait row filled.",rowEvidence("signature"),
       auditFields("signature")));
@@ -1555,13 +1628,17 @@ function auditCharacterProfile(ch,catalogue,formId){
         "◐ Signature trait row empty; a possible signature mark appears in legacy appearance.",
         "Found \u201c"+sigWeak+"\u201d in legacy appearance; Signature trait row is empty.",
         auditFields("signature"))
-      :profileAuditCheck("signature","Signature item / mark",false,"missing",
-        "⚠ Signature item/mark missing — add the item or mark that makes them recognizable at a glance.",
-        "Signature trait row empty; no signature mark found in legacy appearance / palette.",
+      :profileAuditCheck("signature","Signature item / mark",false,"optional",
+        "○ Signature optional — none recorded; fine if genuinely none/common, add one only if a glance-recognizable mark exists.",
+        "Signature trait row empty; no signature mark found in legacy appearance / palette. Optional, does not block ready.",
         auditFields("signature")));}
   var colorWords=/\b(?:black|white|red|blue|green|yellow|orange|purple|violet|pink|gold|golden|silver|brown|grey|gray|teal|cyan|magenta|crimson|scarlet|emerald|sapphire|ivory|cream|tan|olive|maroon|navy|turquoise|lavender|peach|coral)\b/;
   var paletteRowText=rowText("palette");
-  if(paletteRowText&&colorWords.test(paletteRowText.toLowerCase()))
+  if(explicitNA("palette"))
+    checks.push(profileAuditCheck("palette","Palette",false,"na",
+      "⊘ Palette explicitly marked none — counts satisfied.",
+      rowEvidence("palette"),auditFields("palette")));
+  else if(paletteRowText&&colorWords.test(paletteRowText.toLowerCase()))
     checks.push(profileAuditCheck("palette","Palette",false,"pass",
       "✓ Palette trait row names colors.",rowEvidence("palette"),
       auditFields("palette")));
@@ -1580,20 +1657,26 @@ function auditCharacterProfile(ch,catalogue,formId){
       "Palette trait row empty; color words found in legacy appearance / signature.",
       auditFields("palette")));
   else
-    checks.push(profileAuditCheck("palette","Palette",false,"missing",
-      "⚠ Palette missing — add signature colors.",
-      "Palette trait row empty; no color words in legacy appearance / signature.",
+    checks.push(profileAuditCheck("palette","Palette",false,"optional",
+      "○ Palette optional — none recorded; add signature colors only if they help identity.",
+      "Palette trait row empty; no color words in legacy appearance / signature. Optional, does not block ready.",
       auditFields("palette")));
-  var gaps=checks.filter(function(c){return c.status!=="pass";})
+  /* Ready = no critical anchor missing. Weak wording and optional
+     Signature/Palette are notes, not failures; N/A counts satisfied
+     and stays in the denominator, optional-missing leaves it. */
+  var gaps=checks.filter(function(c){
+    return c.critical&&c.status==="missing";}).map(function(c){return c.key;});
+  var notes=checks.filter(function(c){
+    return c.status==="weak"||c.status==="optional";})
     .map(function(c){return c.key;});
-  var criticalGaps=checks.filter(function(c){
-    return c.critical&&c.status!=="pass";});
-  var status=criticalGaps.length||gaps.length?"needs":"ready";
+  var applicable=checks.filter(function(c){return c.status!=="optional";});
+  var status=gaps.length?"needs":"ready";
   return {characterId:ch?ch.id:"",name:name,status:status,
     label:status==="ready"?"✓ Ready":"⚠ Needs anchors",
-    score:checks.filter(function(c){return c.status==="pass";}).length,
-    total:checks.length,checks:checks,gaps:gaps,
-    ageRisk:checks[0].status!=="pass",provisional:true,
+    score:applicable.filter(function(c){
+      return c.status==="pass"||c.status==="na";}).length,
+    total:applicable.length,checks:checks,gaps:gaps,notes:notes,
+    ageRisk:checks[0].status==="missing",provisional:true,
     formId:form.id,formName:form.name};}
 function profileReadinessAudit(catalogue){
   var c=catalogue||(typeof state!=="undefined"?state.cat:null);
@@ -1627,7 +1710,8 @@ function profileReadinessBadgeHtml(ch,formId){
   var r=auditCharacterProfile(ch,typeof state!=="undefined"?state.cat:null,formId);
   if(r.status==="ready")
     return '<span class="badge">✓ Profile ready '+r.score+"/"+r.total+"</span>";
-  var gapLabels=r.checks.filter(function(c){return c.status!=="pass";})
+  var gapLabels=r.checks.filter(function(c){
+      return c.critical&&c.status==="missing";})
     .map(function(c){return c.label.toLowerCase();});
   return '<span class="badge issue" title="Provisional profile readiness flags — human decides">'+
     esc(r.label)+" "+r.score+"/"+r.total+
@@ -1643,7 +1727,8 @@ function profileReadinessWarningHtml(ch,formId){
     '<p class="small-text" style="margin:4px 0">Provisional flags from '+
     'trait boxes first, then legacy appearance / signature / palette. The audit never edits the profile; '+
     'you decide what is deliberate.</p><ul class="builder-field-list small-text">'+
-    r.checks.filter(function(c){return c.status!=="pass";}).map(function(c){
+    r.checks.filter(function(c){
+      return c.critical&&c.status==="missing";}).map(function(c){
       return "<li>"+esc(c.message)+
         (c.evidence?' <span class="faint">Evidence: '+esc(c.evidence)+"</span>":"")+"</li>";}).join("")+
     '</ul><div class="btn-row"><button type="button" class="secondary small" '+
@@ -4422,7 +4507,11 @@ function traitRowHtml(ch,form,row,index,count){
       'data-id="'+esc(ch.id)+'" data-form-id="'+esc(form.id)+
       '" data-trait-id="'+esc(row.id)+'" data-dir="1"'+
       (index>=count-1?" disabled":"")+' aria-label="Move '+esc(row.trait)+' trait down">↓</button>'+
-      (def?'<span class="badge">Standard</span>':
+      (def?'<span class="badge">Standard</span>'+
+        '<button type="button" class="ghost small" data-action="trait-mark-na" '+
+        'data-id="'+esc(ch.id)+'" data-form-id="'+esc(form.id)+
+        '" data-trait-id="'+esc(row.id)+'" aria-label="Mark '+
+        esc(row.trait)+' not applicable">⊘ Mark N/A / none</button>':
         '<button type="button" class="danger small" data-action="trait-delete" '+
         'data-id="'+esc(ch.id)+'" data-form-id="'+esc(form.id)+
         '" data-trait-id="'+esc(row.id)+'">🗑 Remove</button>')+
@@ -14470,6 +14559,17 @@ var actions={
       state.profileFormByCharacter[ch.id]=values.forms[0].id;
       saveTraitChange(ch.id,values,
         "✓ Form deleted — prompt profile saved.");});},
+  "trait-mark-na":function(el){
+    var ch=characterById(el.getAttribute("data-id"));if(!ch)return;
+    var values=ensureProfileValuesForms(collectPromptProfileValues(),ch,
+      el.getAttribute("data-form-id"));
+    var form=profileValuesForm(values,el.getAttribute("data-form-id"));
+    form.traits=normalizeTraitRows(form.traits);
+    var traitId=el.getAttribute("data-trait-id");
+    form.traits.forEach(function(r){
+      if(r.id===traitId){r.short="n/a";r.long="not applicable";}});
+    saveTraitChange(ch.id,values,
+      "✓ Trait marked N/A / none — counts satisfied in readiness audit.");},
   "trait-add":function(el){
     var ch=characterById(el.getAttribute("data-id"));if(!ch)return;
     var values=ensureProfileValuesForms(collectPromptProfileValues(),ch,
