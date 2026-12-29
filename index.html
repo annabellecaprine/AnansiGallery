@@ -3245,12 +3245,16 @@ function pruneBackups(){
   return Promise.all([listBackupNames(),listBackupDirNames()]).then(function(pair){
     var doomed=selectBackupsToPrune(pair[0],BACKUP_KEEP),all={};
     pair[1].forEach(function(n){all[n]=true;});
-    var chain=Promise.resolve();
+    var chain=Promise.resolve(),queued={};
     doomed.forEach(function(name){
       [name].concat(backupCompanionNames(name)).forEach(function(target){
-        if(!all[target])return;
+        if(!all[target]||queued[target])return;
+        queued[target]=true;
         chain=chain.then(function(){
-          return deleteAt(state.root,[META_DIR,"backups",target]);});});});
+          return deleteAt(state.root,[META_DIR,"backups",target])
+            .catch(function(err){
+              if(err&&err.name==="NotFoundError")return;
+              throw err;});});});});
     return chain;
   });}
 function writeBackupGeneration(text,revision){
