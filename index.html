@@ -5202,6 +5202,7 @@ function builderPresetFieldHtml(kind){
     '<div class="btn-row"><button type="button" class="secondary" '+
     'data-action="builder-save-preset" data-kind="'+kind+'">💾 Save '+
     f.label.toLowerCase()+' preset</button>'+
+    '<button type="button" class="ghost" data-action="builder-clear-field" data-kind="'+kind+'">✕ Clear '+f.label.toLowerCase()+'</button>'+
     '<button type="button" class="ghost" data-action="builder-delete-preset" '+
     'data-kind="'+kind+'"'+(b[f.idKey]?"":" disabled")+'>🗑 Delete selected</button>'+
     (LLM_POLISH_FIELDS[kind]
@@ -6406,7 +6407,7 @@ function loadGenerationLedger(){
         return getDir(state.root,["_Generation","Staging"],true).then(function(){
           return getDir(state.root,["_Generation","Trash"],true);}).then(function(){
           return refreshGenerationThumbs();}).then(function(){
-          return state.generation.ledger;});});});}
+          resumeGenerationPolling();return state.generation.ledger;});});});}
 function saveGenerationLedger(){
   return generationLedgerQueue.enqueue(function(){
     if(!state.root)return Promise.reject(new Error("No library folder connected."));
@@ -6617,6 +6618,19 @@ function pollGenerationJob(job,attempt){
         code:"engine-error",message:"Generation failed.",retryable:true,
         engineStateKnown:true}}).then(function(){
       throw new Error((result.error&&result.error.message)||"Generation failed.");});});}
+function resumeGenerationPolling(){
+  var ledger=state.generation.ledger;if(!ledger)return [];
+  var active=ledger.generationJobs.filter(function(j){
+    return ["queued","submitting","running"].indexOf(j.state)>=0&&
+      !state.generation.busy[j.id];});
+  if(active.length){
+    state.generation.feedback="● Resuming polling for "+active.length+
+      " generation job(s) from before reload — courier submit is idempotent by job ID.";
+    active.forEach(function(job){
+      startGenerationJob(job.id).completion.then(function(){
+        state.generation.feedback="✓ Resumed generation job staged for review.";
+        renderAll();},function(){});});}
+  return active;}
 function startGenerationJob(jobId){
   var job=generationJobById(jobId);
   if(!job)return {job:null,alreadyRunning:false,
@@ -15316,6 +15330,7 @@ var actions={
       "⚠ No cast member has outfit/category “"+(b.ensembleBulkOutfit||"")+"”.";
     renderAll();},
   "builder-save-preset":function(el){saveBuilderPreset(el.getAttribute("data-kind"));},
+  "builder-clear-field":function(el){syncBuilderFromDom();var kind=el.getAttribute("data-kind"),f=BUILDER_PRESET_FIELDS[kind],b=builderState();if(f){b[builderPresetTextKey(kind)]="";b[f.idKey]="";b[f.nameKey]="";b.feedback="✕ "+f.label+" cleared — sticky fields stay until you clear them.";}renderAll();},
   "builder-delete-preset":function(el){deleteBuilderPreset(el.getAttribute("data-kind"));},
   "builder-save-pose-preset":function(){saveBuilderPreset("poses");},
   "builder-save-setting-preset":function(){saveBuilderPreset("settings");},
