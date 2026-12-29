@@ -278,7 +278,9 @@ matches. Type `STEAL` to import every non-duplicate cover into
 from Inbox triage. Provenance (`forgeCoverProvenance`: cover id, owner,
 SHA-256, suggested match) and notes ride on each asset. Run it in the
 browser/profile that holds the real Forge data; cross-machine moves use
-the manual Forge export package fallback.
+the manual Forge export package fallback. **⬇ Download references.json**
+emits `anansi-cover-references` v1 for Forge import; run Preview first
+so already-in-Gallery covers (no provenance) are mapped by cover id + hash.
 
 ## Local generation bridge
 

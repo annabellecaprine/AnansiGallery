@@ -12361,6 +12361,68 @@ function applyForgeCoverSteal(){
       results.staged.slice(0,20).map(function(r){return "📥 "+r.path;})),
       results.failed);
     ui.preview=null;ui.confirmText="";renderAll();return results;});}
+
+function buildCoverReferences(catalogue,previewEntries,generatedAt){
+  var assigned={};
+  [["character",catalogue.characters||[]],["project",catalogue.projects||[]],
+   ["ensemble",catalogue.ensembles||[]]].forEach(function(pair){
+    pair[1].forEach(function(x){if(x.coverAssetId)
+      assigned[x.coverAssetId]={kind:pair[0],id:String(x.id),name:String(x.name||"")};});});
+  var byHash={},refs=[],seen={},duplicates=[],skippedDeleted=0;
+  var trashedIds={},trashedHashes={};
+  (catalogue.trashedAssets||[]).forEach(function(e){
+    if(e.assetId)trashedIds[e.assetId]=1;if(e.id)trashedIds[e.id]=1;
+    if(e.contentHash)trashedHashes[e.contentHash]=1;});
+  (catalogue.deletedRecords||[]).forEach(function(e){
+    if(e.assetId)trashedIds[e.assetId]=1;if(e.id)trashedIds[e.id]=1;
+    if(e.contentHash)trashedHashes[e.contentHash]=1;});
+  function assetDeleted(a){return !a||a.fileTrashed||trashedIds[a.id]||
+    (a.contentHash&&trashedHashes[a.contentHash]);}
+  (catalogue.assets||[]).forEach(function(a){
+    if(a.contentHash&&!assetDeleted(a))byHash[a.contentHash]=a;});
+  function add(ref){
+    if(!ref.coverId)return;
+    if(seen[ref.coverId]){duplicates.push(ref.coverId);return;}
+    seen[ref.coverId]=1;refs.push(ref);}
+  (catalogue.assets||[]).forEach(function(a){
+    var prov=normalizeForgeCoverProvenance(a.forgeCoverProvenance);
+    if(!prov)return;
+    if(assetDeleted(a)){skippedDeleted++;return;}
+    add({coverId:prov.coverId,galleryAssetId:String(a.id),path:String(a.path||""),
+      sha256:prov.sha256||String(a.contentHash||""),suggestedMatch:prov.suggestedMatch,
+      ownerKind:prov.ownerKind,ownerName:prov.ownerName,
+      assigned:assigned[a.id]||null,stolenAt:prov.stolenAt,source:"provenance"});});
+  var alreadyIncluded=0;
+  (previewEntries||[]).forEach(function(e){
+    if(e.status!=="already")return;
+    var a=byHash[e.hash];if(!a)return;
+    var before=refs.length;
+    add({coverId:String(e.coverId||""),galleryAssetId:String(a.id),
+      path:String(a.path||""),sha256:String(e.hash||""),
+      suggestedMatch:String(e.suggested||""),ownerKind:String(e.ownerKind||"orphan"),
+      ownerName:String(e.ownerName||""),assigned:assigned[a.id]||null,
+      stolenAt:"",source:"already-in-gallery-preview"});
+    if(refs.length>before)alreadyIncluded++;});
+  return {schema:"anansi-cover-references",version:1,
+    generatedAt:generatedAt||nowIso(),source:"AnansiGallery",
+    references:refs,
+    notes:{alreadyInGalleryIncluded:alreadyIncluded,
+      duplicateCoverIds:duplicates,skippedDeletedOrTrashed:skippedDeleted,
+      limitation:"Already-in-Gallery covers without provenance are included only "+
+        "when a fresh Forge preview maps coverId+hash to the existing asset; "+
+        "run Preview Forge covers before downloading to include them."}};}
+function downloadCoverReferences(){
+  var ui=forgeStealState();
+  var data=buildCoverReferences(cat(),ui.preview?ui.preview.entries:[],nowIso());
+  var blob=new Blob([JSON.stringify(data,null,2)+"\n"],{type:"application/json"});
+  var a=document.createElement("a");a.href=URL.createObjectURL(blob);
+  a.download="anansi-cover-references.json";
+  document.body.appendChild(a);a.click();a.remove();
+  setTimeout(function(){URL.revokeObjectURL(a.href);},4000);
+  ui.status="✓ References downloaded: "+data.references.length+
+    " cover reference(s) for Forge import. Run Preview first to include "+
+    "already-in-Gallery mappings.";
+  setMaintReport("⬆ Cover references",[ui.status],[]);renderAll();return data;}
 function forgeCoverStealHtml(){
   var ui=forgeStealState(),h='<section class="panel"><h2>⬆ Steal covers from Forge (IndexedDB)</h2>'+
     '<p class="muted small-text" style="margin-top:0">Reads Forge covers read-only from this '+
@@ -12369,7 +12431,8 @@ function forgeCoverStealHtml(){
     'assign or delete — nothing is auto-assigned as a cover. Suggested matches ride in notes/provenance. '+
     'Manual fallback: Forge full export → cover package import (cross-machine).</p>'+
     '<div class="btn-row"><button type="button" class="secondary small" '+
-    'data-action="maint-forge-steal-preview"'+maintBusyAttr()+'>Preview Forge covers</button></div>';
+    'data-action="maint-forge-steal-preview"'+maintBusyAttr()+'>Preview Forge covers</button>'+
+    '<button type="button" class="secondary small" data-action="maint-cover-references-download">⬇ Download references.json</button></div>';
   if(ui.status)h+='<p role="status" aria-live="polite" style="margin-top:12px">'+esc(ui.status)+'</p>';
   if(ui.preview){
     var c=ui.preview.counts;
@@ -15824,6 +15887,7 @@ var actions={
     $("file-relink").click();},
   "maint-forge-steal-preview":function(){previewForgeCoverSteal();},
   "maint-forge-steal-apply":function(){applyForgeCoverSteal();},
+  "maint-cover-references-download":function(){downloadCoverReferences();},
   "maint-scan-orphans":function(){maintRun("Orphan scan",function(){
     setBulkProgress("Walking library root…");
     return scanOrphans().then(function(list){
@@ -16587,7 +16651,8 @@ window.AnansiGallery={state:state,renderAll:renderAll,newCatalogue:newCatalogue,
   readForgeCoverStores:readForgeCoverStores,
   previewForgeCoverSteal:previewForgeCoverSteal,
   applyForgeCoverSteal:applyForgeCoverSteal,
-  forgeCoverStealHtml:forgeCoverStealHtml,
+  forgeCoverStealHtml:forgeCoverStealHtml,buildCoverReferences:buildCoverReferences,
+  downloadCoverReferences:downloadCoverReferences,
   mergeUniverseDialog:mergeUniverseDialog,emptyTrashDialog:emptyTrashDialog,
   characterDeletePreview:characterDeletePreview,deleteCharacter:deleteCharacter,
   universeDeletePreview:universeDeletePreview,deleteUniverse:deleteUniverse,

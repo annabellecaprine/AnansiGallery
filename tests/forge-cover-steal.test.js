@@ -69,4 +69,32 @@ test("steal UI present, typed STEAL, inbox ruling, no auto-assign wording",()=>{
  assert(html.includes("forge-steal-confirm"));
  assert(html.includes('collectionType:"inbox"'));
 });
+
+test("references builder provenance assigned unassigned already duplicate",()=>{
+ const catalogue={assets:[
+  {id:"a9",path:"_Inbox/cover.png",contentHash:"h9",forgeCoverProvenance:{source:"forge-cover",coverId:"p9",ownerKind:"project",ownerName:"Gala",sha256:"h9",suggestedMatch:"Project: Gala",stolenAt:"t"}},
+  {id:"a10",path:"x.png",contentHash:"h10"},
+  {id:"a11",path:"y.png",contentHash:"h11"}],
+  characters:[{id:"c9",name:"Damian",coverAssetId:"a9"}],projects:[],ensembles:[]};
+ const data=AG.buildCoverReferences(catalogue,[
+  {status:"already",coverId:"p10",hash:"h10",ownerKind:"project",ownerName:"Old",suggested:"Project: Old"},
+  {status:"already",coverId:"p9",hash:"h9",ownerKind:"project",ownerName:"Gala",suggested:"Project: Gala"}], "2026-12-28T00:00:00Z");
+ assert.strictEqual(data.schema,"anansi-cover-references");assert.strictEqual(data.version,1);
+ assert.strictEqual(data.references.length,2);
+ assert.strictEqual(data.references[0].assigned.name,"Damian");
+ assert.strictEqual(data.references[1].assigned,null);
+ assert.strictEqual(data.references[1].source,"already-in-gallery-preview");
+ assert.deepStrictEqual(JSON.parse(JSON.stringify(data.notes.duplicateCoverIds)),["p9"]);
+ assert(AG.forgeCoverStealHtml().includes("Download references.json"));
+});
+
+test("references skip deleted trashed stolen covers no dangling",()=>{
+ const prov={source:"forge-cover",coverId:"trash1",ownerKind:"orphan",ownerName:"x",sha256:"ht",suggestedMatch:"",stolenAt:"t"};
+ const data=AG.buildCoverReferences({assets:[
+  {id:"at",path:"_Trash/x.png",contentHash:"ht",fileTrashed:true,forgeCoverProvenance:prov},
+  {id:"ad",path:"y.png",contentHash:"hd",forgeCoverProvenance:Object.assign({},prov,{coverId:"trash2",sha256:"hd"})}],
+  characters:[],projects:[],ensembles:[],trashedAssets:[{assetId:"ad",contentHash:"hd"}]},[],"t");
+ assert.strictEqual(data.references.length,0);
+ assert.strictEqual(data.notes.skippedDeletedOrTrashed,2);
+});
 console.log(passed+" passed");
