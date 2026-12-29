@@ -466,6 +466,8 @@ table.coverage{border-collapse:separate;border-spacing:0;min-width:780px;width:1
 .review-lightbox img{max-width:96vw;max-height:82vh;object-fit:contain;cursor:zoom-in}
 .review-lightbox.zoomed{overflow:auto;justify-content:flex-start}
 .review-lightbox.zoomed img{max-width:none;max-height:none;cursor:zoom-out}
+.mc-topbar{display:flex;gap:6px;flex-wrap:wrap;margin:0 0 12px;position:sticky;top:var(--toolbar-h,64px);z-index:4;background:var(--bg,#17141f);padding:8px 0}
+.mc-topbar button[aria-pressed="true"]{font-weight:700;text-decoration:underline}
 </style>
 </head>
 <body>
@@ -3678,6 +3680,20 @@ function connectHtml(){
   h+='</div></div>';
   return h;
 }
+function missionControlHtml(){
+  var tabs=[["nav-characters","♟ Characters",state.view==="roster"||state.view==="character"],
+    ["nav-ensembles","👥 Ensembles",state.view==="ensembles"||state.view==="ensemble"],
+    ["nav-projects","🗂 Projects",state.view==="projects"||state.view==="project"],
+    ["nav-wardrobe","👔 Wardrobe",state.view==="wardrobe"],
+    ["nav-builder","🧩 Prompt Builder",state.view==="builder"],
+    ["nav-queue","📋 Build Queue",state.view==="queue"],
+    ["nav-coverage","▦ Coverage",state.view==="coverage"],
+    ["nav-profile-audit","🩺 Profile Audit",state.view==="profile-audit"],
+    ["nav-migration","🔀 Migration",state.view==="migration"],
+    ["open-inbox","📥 Inbox",state.view==="inbox"]];
+  return '<nav class="mc-topbar" aria-label="Mission Control navigation">'+
+    tabs.map(function(t){return '<button type="button" class="ghost small" data-action="'+t[0]+
+      '" aria-pressed="'+(t[2]?"true":"false")+'">'+t[1]+'</button>';}).join("")+'</nav>';}
 function sidebarHtml(){
   var chars=cat().characters;
   function countFor(filter){return chars.filter(function(c){
