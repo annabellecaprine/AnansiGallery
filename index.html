@@ -7033,13 +7033,12 @@ function refreshGenerationThumbs(){
   if(!state.root||typeof URL==="undefined"||!URL.createObjectURL)
     return Promise.resolve();
   var takes=(state.generation.ledger||emptyGenerationLedger()).generationTakes
-    .filter(function(t){return t.stagedRelativePath&&
-      (t.state==="pending-review"||t.state==="stale");});
+    .filter(function(t){return generationTakeThumbPath(t);});
   var chain=Promise.resolve();
   takes.forEach(function(t){
     if(state.generation.thumbUrls[t.id])return;
     chain=chain.then(function(){
-      return readFileAt(state.root,pathParts(t.stagedRelativePath))
+      return readFileAt(state.root,pathParts(generationTakeThumbPath(t)))
         .then(function(blob){
           state.generation.thumbUrls[t.id]=URL.createObjectURL(blob);})
         .catch(function(){});});});
@@ -7131,6 +7130,29 @@ function generationBridgePanelHtml(){
     '🗑 Purge expired generation trash</button></div>'+
     '<p class="muted small-text" role="status">'+
     esc(state.generation.health||state.generation.feedback||"")+'</p></section>';}
+function generationTakeThumbPath(take){
+  if(!take)return "";
+  if(take.stagedRelativePath)return take.stagedRelativePath;
+  if(take.trashRelativePath)return take.trashRelativePath;
+  if(take.state==="accepted"&&take.acceptedAssetId){
+    var asset=assetById(take.acceptedAssetId);
+    if(asset)return asset.localRelativePath||asset.trashRelativePath||"";}
+  return "";}
+function generationReviewListHtml(){
+  var takes=((state.generation.ledger||{}).generationTakes||[])
+    .filter(generationTakeMatchesReviewTab);
+  if(!takes.length)return '<p class="muted small-text">○ No takes in this review tab.</p>';
+  return '<div class="grid" aria-label="Generation review takes">'+takes.map(function(take){
+    var item=queueItemById(take.queueItemId);
+    var title=item?(item.characterName||item.title||item.id):"⚠ Queue item deleted / orphan take";
+    var url=state.generation.thumbUrls[take.id];
+    return '<article class="card"><strong>'+esc(title)+'</strong> '+
+      '<span class="badge">'+esc(generationTakeStateLabel(take))+'</span>'+
+      (item?' <span class="badge">queue: '+esc(item.status)+'</span>':"")+
+      (url?'<button type="button" class="ghost" data-action="generation-enlarge" data-id="'+esc(take.id)+'" title="Click to enlarge" style="padding:0;border:0;background:none;cursor:zoom-in;display:block"><img alt="Generation take thumbnail — click to enlarge" src="'+esc(url)+'" style="max-width:100%;max-height:320px;object-fit:contain;display:block;margin:8px 0"></button>'
+        :'<p class="muted small-text">○ Thumbnail loading or file missing: '+esc(generationTakeThumbPath(take)||"no path recorded")+'</p>')+
+      (take.state==="pending-review"?'<div class="btn-row"><label class="small-text"><input type="checkbox" data-generation-review-select="'+esc(take.id)+'"'+((state.generation.reviewSelected||{})[take.id]?" checked":"")+'> Select</label><button type="button" class="secondary small" data-action="generation-accept" data-id="'+esc(take.id)+'">✓ Accept</button><button type="button" class="ghost small" data-action="generation-reject" data-id="'+esc(take.id)+'">🗑 Reject</button></div>':"")+
+      '</article>';}).join("")+'</div>';}
 function generationReviewCounts(){var c={pending:0,accepted:0,rejected:0,all:0};((state.generation.ledger||{}).generationTakes||[]).forEach(function(t){c.all++;if(t.state==="pending-review")c.pending++;else if(t.state==="accepted")c.accepted++;else if(t.state==="rejected")c.rejected++;});return c;}
 function generationTakeMatchesReviewTab(take){var tab=state.generation.reviewTab||"pending";return tab==="all"||(tab==="pending"&&take.state==="pending-review")||take.state===tab;}
 function generationReviewTabsHtml(){var c=generationReviewCounts();var sel=Object.keys(state.generation.reviewSelected||{}).filter(function(id){return state.generation.reviewSelected[id];}).length;return '<div class="btn-row" role="tablist" aria-label="Generation review filter"><strong>🖼 Review:</strong>'+[["pending","● Pending"],["accepted","✓ Accepted"],["rejected","🗑 Rejected"],["all","All"]].map(function(f){return '<button type="button" class="'+((state.generation.reviewTab||"pending")===f[0]?"secondary":"ghost")+' small" data-action="generation-review-tab" data-tab="'+f[0]+'" aria-pressed="'+((state.generation.reviewTab||"pending")===f[0])+'">'+f[1]+' ('+c[f[0]]+')</button>';}).join("")+'<button type="button" class="secondary small" data-action="generation-review-batch-accept"'+(sel?"":" disabled")+'>✓ Accept selected ('+sel+')</button><button type="button" class="ghost small" data-action="generation-review-batch-reject"'+(sel?"":" disabled")+'>🗑 Reject selected ('+sel+')</button><span class="muted small-text">Accepted/rejected hidden unless their tab is chosen.</span></div>';}
@@ -7262,7 +7284,7 @@ function queueHtml(){
     '<span class="muted small-text">Selected = checked items. All visible = current status filter + build list. '+
     'Done/skipped/already-running items are skipped with reasons in the batch summary.</span></div>'+
     (state.generation.batchSummary?'<p class="small-text" role="status">'+
-      esc(state.generation.batchSummary)+'</p>':"")+generationReviewTabsHtml();
+      esc(state.generation.batchSummary)+'</p>':"")+generationReviewTabsHtml()+generationReviewListHtml();
   if(sel.length){
     h+='<div class="btn-row"><strong>'+sel.length+' selected:</strong>'+
       '<button type="button" class="secondary small" data-action="queue-bulk-status" data-status="planned">● Planned</button>'+
@@ -15328,7 +15350,7 @@ var actions={
   "generation-reject":function(el){rejectGenerationTake(el.getAttribute("data-id"));},
   "generation-restore":function(el){restoreGenerationTake(el.getAttribute("data-id"));},
   "generation-purge-expired":function(){purgeGenerationTrash({expiredOnly:true});},
-  "generation-review-tab":function(el){state.generation.reviewTab=el.getAttribute("data-tab");renderAll();},
+  "generation-review-tab":function(el){state.generation.reviewTab=el.getAttribute("data-tab");renderAll();refreshGenerationThumbs().then(renderAll);},
   "generation-review-batch-accept":function(){var ids=Object.keys(state.generation.reviewSelected).filter(function(id){return state.generation.reviewSelected[id];});confirmDialog("Accept selected takes?","<p>Accept "+ids.length+" selected pending take(s) into Gallery sequentially?</p>","✓ Accept selected",false).then(function(ok){if(!ok)return;ids.reduce(function(chain,id){return chain.then(function(){return acceptGenerationTake(id);});},Promise.resolve()).then(function(){state.generation.reviewSelected={};state.generation.feedback="✓ Batch review accept finished for "+ids.length+" take(s).";renderAll();});});},
   "generation-review-batch-reject":function(){var ids=Object.keys(state.generation.reviewSelected).filter(function(id){return state.generation.reviewSelected[id];});confirmDialog("Reject selected takes?","<p>Reject "+ids.length+" selected pending take(s) to 30-day generation trash?</p>","🗑 Reject selected",false).then(function(ok){if(!ok)return;ids.reduce(function(chain,id){return chain.then(function(){return rejectGenerationTake(id);});},Promise.resolve()).then(function(){state.generation.reviewSelected={};state.generation.feedback="🗑 Batch review reject finished for "+ids.length+" take(s).";renderAll();});});},
   "builder-mode":function(el){
