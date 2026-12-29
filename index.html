@@ -462,6 +462,10 @@ table.coverage{border-collapse:separate;border-spacing:0;min-width:780px;width:1
 .universe-actions{display:flex;flex-wrap:wrap;gap:9px;align-items:center;background:var(--panel);width:100%;
   border:1px solid var(--line);border-radius:12px;padding:10px 12px;margin:0}
 .universe-actions .grow{flex:1 1 200px;min-width:0}
+.review-lightbox{position:fixed;inset:0;background:rgba(0,0,0,.92);z-index:9999;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px;padding:16px}
+.review-lightbox img{max-width:96vw;max-height:82vh;object-fit:contain;cursor:zoom-in}
+.review-lightbox.zoomed{overflow:auto;justify-content:flex-start}
+.review-lightbox.zoomed img{max-width:none;max-height:none;cursor:zoom-out}
 </style>
 </head>
 <body>
@@ -7167,10 +7171,10 @@ function generationForQueueItemHtml(item){
       '<strong class="grow">'+esc(generationTakeStateLabel(shown))+'</strong>'+
       '<span class="badge">'+esc(generationProvenanceSummary(take.provenance,shown))+'</span></div>';
     if(state.generation.thumbUrls[take.id]){
-      h+='<img alt="Staged generation take preview" src="'+
+      h+='<button type="button" class="ghost" data-action="generation-enlarge" data-id="'+esc(take.id)+'" title="Click to enlarge for review" style="padding:0;border:0;background:none;cursor:zoom-in"><img alt="Staged generation take preview — click to enlarge" src="'+
         esc(state.generation.thumbUrls[take.id])+
         '" style="width:auto;height:auto;max-width:min(320px,100%);max-height:420px;'+
-        'object-fit:contain;display:block;margin:8px 0">';}
+        'object-fit:contain;display:block;margin:8px 0"></button><p class="muted small-text">🔍 Click image to enlarge — check hands, faces, text before accepting.</p>';}
     if(stale)h+='<p class="small-text">⚠ <strong>Stale source:</strong> queue item changed after submission. Review before accepting.</p>';
     h+='<details><summary>Inspect provenance</summary><pre class="small-text">'+
       esc(JSON.stringify(take.provenance||{},null,2))+'</pre></details>';
@@ -15296,6 +15300,23 @@ var actions={
   "generation-batch-visible":function(){generateVisiblePlannedQueueItemsLocally();},
   "generation-batch-cancel":function(){cancelGenerationBatch();},
   "generation-cancel":function(el){cancelGenerationJob(el.getAttribute("data-id"));},
+  "generation-enlarge":function(el){
+    var takeId=el.getAttribute("data-id"),url=state.generation.thumbUrls[takeId];
+    if(!url)return;
+    var old=document.querySelector(".review-lightbox");if(old)old.remove();
+    var box=document.createElement("div");box.className="review-lightbox";
+    box.setAttribute("role","dialog");box.setAttribute("aria-label","Enlarged generation take review");
+    box.innerHTML='<div class="btn-row"><strong style="color:#fff">🔍 Enlarged review — click image to zoom 100%, Esc to close</strong>'+
+      '<button type="button" class="secondary small" data-action="generation-accept" data-id="'+esc(takeId)+'">✓ Accept into Gallery</button>'+
+      '<button type="button" class="ghost small" data-action="generation-reject" data-id="'+esc(takeId)+'">🗑 Reject</button>'+
+      '<button type="button" class="ghost small" data-lightbox-close="1">✕ Close</button></div>'+
+      '<img alt="Enlarged staged generation take" src="'+esc(url)+'">';
+    document.body.appendChild(box);
+    box.addEventListener("click",function(ev){
+      if(ev.target===box||ev.target.getAttribute("data-lightbox-close"))box.remove();
+      else if(ev.target.tagName==="IMG")box.classList.toggle("zoomed");});
+    box._esc=function(ev){if(ev.key==="Escape"){box.remove();document.removeEventListener("keydown",box._esc);}};
+    document.addEventListener("keydown",box._esc);},
   "generation-accept":function(el){
     var take=generationTakeById(el.getAttribute("data-id"));
     var stale=take&&generationTakeIsStale(take);
