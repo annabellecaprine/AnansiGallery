@@ -16098,8 +16098,8 @@ var actions={
         var m=byName[String(c.name||"").toLowerCase()]||[];
         if(m.length===1){c.forgeIdentity={uuid:m[0].uuid,slug:m[0].slug};linked++;}
         else if(m.length>1)amb++;else none++;});
-      markDirty();renderAll();
-      alert("🪪 Identities: "+ids.length+" in Forge · ✓ linked "+linked+" · ⚠ ambiguous skipped "+amb+" · ○ no match "+none+"\nSave catalogue to persist links.");
+      await saveCatalogue();renderAll();
+      alert("🪪 Identities: "+ids.length+" in Forge · ✓ linked "+linked+" · ⚠ ambiguous skipped "+amb+" · ○ no match "+none+"\nCatalogue saved.");
     }catch(e){alert("⛔ Identity link failed: "+e.message);}
   },
   "maint-forge-steal-apply":function(){applyForgeCoverSteal();},
