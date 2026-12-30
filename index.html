@@ -12643,6 +12643,11 @@ function maintenanceHtml(){
       reportHtml(m.lastReport.title,m.lastReport.lines,m.lastReport.failures)+'</section>';
   }
 
+  h+='<section class="panel"><h2>🪪 Link Forge identities</h2>'
+    +'<p class="muted small-text" style="margin-top:0">Forge owns the registry; Gallery borrows it. '
+    +'Reads Forge <code>identities</code> read-only, links Gallery characters by unique exact name '
+    +'(slug+UUID stored on character). Ambiguous names skipped, never auto-merged.</p>'
+    +'<div class="btn-row"><button type="button" class="secondary small" data-action="maint-link-identities">🪪 Link identities from Forge</button></div></section>';
   h+=forgeCoverStealHtml();
 
   /* Trash */
@@ -16079,6 +16084,24 @@ var actions={
     state.relinkReturn="maintenance";
     $("file-relink").click();},
   "maint-forge-steal-preview":function(){previewForgeCoverSteal();},
+  "maint-link-identities":async function(){
+    try{
+      var dbs=await indexedDB.databases();
+      if(!dbs.some(function(d){return d.name==="anansi-forge";})){alert("Forge DB not found in this browser.");return;}
+      var db=await new Promise(function(res,rej){var r=indexedDB.open("anansi-forge");r.onsuccess=function(){res(r.result);};r.onerror=function(){rej(r.error);};});
+      if(!db.objectStoreNames.contains("identities")){alert("No identities store yet — open Forge registry first.");db.close();return;}
+      var ids=await new Promise(function(res,rej){var q=db.transaction("identities","readonly").objectStore("identities").getAll();q.onsuccess=function(){res(q.result||[]);};q.onerror=function(){rej(q.error);};});
+      db.close();
+      var byName={};ids.forEach(function(i){(byName[i.name.toLowerCase()]=byName[i.name.toLowerCase()]||[]).push(i);});
+      var linked=0,amb=0,none=0;
+      cat().characters.forEach(function(c){
+        var m=byName[String(c.name||"").toLowerCase()]||[];
+        if(m.length===1){c.forgeIdentity={uuid:m[0].uuid,slug:m[0].slug};linked++;}
+        else if(m.length>1)amb++;else none++;});
+      markDirty();renderAll();
+      alert("🪪 Identities: "+ids.length+" in Forge · ✓ linked "+linked+" · ⚠ ambiguous skipped "+amb+" · ○ no match "+none+"\nSave catalogue to persist links.");
+    }catch(e){alert("⛔ Identity link failed: "+e.message);}
+  },
   "maint-forge-steal-apply":function(){applyForgeCoverSteal();},
   "maint-cover-references-download":function(){downloadCoverReferences();},
   "maint-scan-orphans":function(){maintRun("Orphan scan",function(){
