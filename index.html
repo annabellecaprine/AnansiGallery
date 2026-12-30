@@ -1980,7 +1980,7 @@ function profileProposalPreview(candidateData,catalogue,includeSetAside){
   var c=catalogue||(typeof state!=="undefined"?state.cat:null);
   var byId={},byName={};((c&&c.characters)||[]).forEach(function(ch){byId[ch.id]=ch;var k=ch.name.trim().toLowerCase();byName[k]=byName[k]?null:ch;});
   var rows=checked.characters.map(function(entry){
-    var ch=byId[entry.id]||byName[String(entry.name||"").trim().toLowerCase()]||null,setAside=profileProposalSetAside(entry);
+    var ch=((c&&c.characters)||[]).find(function(x){return entry.forgeIdentity&&x.forgeIdentity&&x.forgeIdentity.uuid===entry.forgeIdentity.uuid;})||byId[entry.id]||byName[String(entry.name||"").trim().toLowerCase()]||null,setAside=profileProposalSetAside(entry);
     if(ch)entry.id=ch.id;
     var merged=ch?mergePromptProfileProposal(ch.promptProfile,entry,
       c&&c.categoryDefs):null;
@@ -2026,7 +2026,7 @@ function applyProfileProposalImport(candidateData,selectedIds,catalogue){
   var applied=0,unmatched=0;
   checked.characters.forEach(function(entry){
     if(!selected[entry.id])return;
-    var ch=byId[entry.id]||byName[String(entry.name||"").trim().toLowerCase()];
+    var ch=((c.characters)||[]).find(function(x){return entry.forgeIdentity&&x.forgeIdentity&&x.forgeIdentity.uuid===entry.forgeIdentity.uuid;})||byId[entry.id]||byName[String(entry.name||"").trim().toLowerCase()];
     if(!ch){unmatched++;return;}
     var merged=mergePromptProfileProposal(ch.promptProfile,entry,c.categoryDefs);
     ch.promptProfile=merged.profile;applied++;
