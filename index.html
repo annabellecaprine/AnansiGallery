@@ -3325,6 +3325,18 @@ function writeBackupGeneration(text,revision){
 
 /* Metrics summary receipt (Phase 7): boilerplate envelope, receipts only.
    Dashboard Metrics reads this; no art bodies leave Gallery. */
+function applyIdentityLinkInbox(){
+  try{
+    var inbox=JSON.parse(localStorage.getItem("anansi-identity-link-inbox")||"[]");
+    if(!Array.isArray(inbox)||!inbox.length||!state.cat)return;
+    var applied=0;
+    inbox.forEach(function(item){
+      var ch=(state.cat.characters||[]).find(function(c){return c.name===item.galleryName&&(!item.universe||(c.universe||"")===item.universe);});
+      if(ch&&item.forgeUuid){ch.forgeIdentity={uuid:item.forgeUuid};applied++;}
+    });
+    if(applied){localStorage.removeItem("anansi-identity-link-inbox");}
+  }catch(e){}
+}
 function publishMetricsSummary(){
   try{
     if(!state.cat)return;
@@ -3388,7 +3400,7 @@ function doSaveCatalogue(){
       function(err){state.backupWarning="Backup pruning failed ("+errText(friendlyError(err))+
         ") — old generations in .anansigallery/backups/ may exceed "+BACKUP_KEEP+".";});
   }).then(function(){
-    publishMetricsSummary();setSaveStatus();renderBanners();
+    applyIdentityLinkInbox();publishMetricsSummary();setSaveStatus();renderBanners();
   }).catch(function(err){
     notePossiblePermissionError(err);
     state.saveError=errText(friendlyError(err));setSaveStatus();throw friendlyError(err);
