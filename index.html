@@ -3355,7 +3355,7 @@ function publishMetricsSummary(){
       attachments:[{kind:"project",count:(c.projects||[]).length},{kind:"ensemble",count:(c.ensembles||[]).length}],
       health:{orphanAssetLinks:orphans,revision:c.revision||0}};
     localStorage.setItem("anansi-metrics-summary-gallery",JSON.stringify(summary));
-    var links=chars.map(function(ch){return {name:ch.name,universe:(function(){var u=(c.universes||[]).find(function(x){return x.id===ch.universeId;});return u?u.name:"";})(),alias:ch.alias||"",forgeUuid:(ch.forgeIdentity&&ch.forgeIdentity.uuid)||null,cover:!!coverAsset(ch)};});
+    var links=chars.map(function(ch){return {name:ch.name,universe:(function(){var u=(c.universes||[]).find(function(x){return x.id===ch.universeId;});return u?u.name:"";})(),alias:ch.alias||"",forgeUuid:(ch.forgeIdentity&&ch.forgeIdentity.uuid)||null,cover:!!coverAsset(ch),coverUrl:(function(){var a=coverAsset(ch);return a?(a.hostedUrl||""):"";})()};});
     localStorage.setItem("anansi-gallery-identity-links",JSON.stringify({generatedAt:nowIso(),revision:c.revision||0,links:links}));
   }catch(e){}
 }
