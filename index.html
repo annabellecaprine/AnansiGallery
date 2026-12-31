@@ -3322,6 +3322,29 @@ function writeBackupGeneration(text,revision){
    (caller reports and rolls back). The previous on-disk catalogue is kept
    as catalogue.bak1.json (compat) AND as a timestamped generation in
    .anansigallery/backups/ (newest 10 kept, pruned after a good save). */
+
+/* Metrics summary receipt (Phase 7): boilerplate envelope, receipts only.
+   Dashboard Metrics reads this; no art bodies leave Gallery. */
+function publishMetricsSummary(){
+  try{
+    if(!state.cat)return;
+    var c=state.cat,chars=c.characters||[],assets=c.assets||[];
+    var linked=chars.filter(function(ch){return ch.forgeIdentity&&ch.forgeIdentity.uuid;}).length;
+    var noCover=chars.filter(function(ch){return !coverAsset(ch);});
+    var gaps=noCover.slice(0,100).map(function(ch){return {kind:"missing-cover",name:ch.name};});
+    var assetIds={};assets.forEach(function(a){assetIds[a.id]=1;});
+    var orphans=(c.assetCharacters||[]).filter(function(r){return !assetIds[r.assetId];}).length;
+    var summary={tool:"gallery",generatedAt:nowIso(),sourceVersion:"catalogue-r"+(c.revision||0),
+      counts:{characters:chars.length,assets:assets.length,ensembles:(c.ensembles||[]).length,
+        projects:(c.projects||[]).length,identityLinked:linked,
+        identityUnlinked:chars.length-linked,missingCover:noCover.length,
+        trashed:(c.trashedAssets||[]).length,plannedGenerations:(c.plannedGenerations||[]).length},
+      gaps:gaps,
+      attachments:[{kind:"project",count:(c.projects||[]).length},{kind:"ensemble",count:(c.ensembles||[]).length}],
+      health:{orphanAssetLinks:orphans,revision:c.revision||0}};
+    localStorage.setItem("anansi-metrics-summary-gallery",JSON.stringify(summary));
+  }catch(e){}
+}
 function saveCatalogue(){return saveQueue.enqueue(doSaveCatalogue);}
 function doSaveCatalogue(){
   if(!state.root||!state.cat)return Promise.reject(new Error("No library folder connected."));
@@ -3363,7 +3386,7 @@ function doSaveCatalogue(){
       function(err){state.backupWarning="Backup pruning failed ("+errText(friendlyError(err))+
         ") — old generations in .anansigallery/backups/ may exceed "+BACKUP_KEEP+".";});
   }).then(function(){
-    setSaveStatus();renderBanners();
+    publishMetricsSummary();setSaveStatus();renderBanners();
   }).catch(function(err){
     notePossiblePermissionError(err);
     state.saveError=errText(friendlyError(err));setSaveStatus();throw friendlyError(err);
