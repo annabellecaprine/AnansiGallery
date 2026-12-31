@@ -3355,7 +3355,7 @@ function publishMetricsSummary(){
       attachments:[{kind:"project",count:(c.projects||[]).length},{kind:"ensemble",count:(c.ensembles||[]).length}],
       health:{orphanAssetLinks:orphans,revision:c.revision||0}};
     localStorage.setItem("anansi-metrics-summary-gallery",JSON.stringify(summary));
-    var links=chars.map(function(ch){return {name:ch.name,universe:ch.universe||"",forgeUuid:(ch.forgeIdentity&&ch.forgeIdentity.uuid)||null,cover:!!coverAsset(ch)};});
+    var links=chars.map(function(ch){return {name:ch.name,universe:(function(){var u=(c.universes||[]).find(function(x){return x.id===ch.universeId;});return u?u.name:"";})(),alias:ch.alias||"",forgeUuid:(ch.forgeIdentity&&ch.forgeIdentity.uuid)||null,cover:!!coverAsset(ch)};});
     localStorage.setItem("anansi-gallery-identity-links",JSON.stringify({generatedAt:nowIso(),revision:c.revision||0,links:links}));
   }catch(e){}
 }
@@ -4071,6 +4071,7 @@ function duplicatesHtml(){
       '<span class="muted small-text grow">Merge hint: keep the record with more art/cast, '+
       'bulk-reassign the twin’s artwork into it, then delete the emptied twin '+
       '(projects: multi-select delete on the Projects list).</span>'+
+      (g.tier==="exact"&&g.members.every(function(m){return m.kind==="character";})?'<button type="button" class="secondary small" data-action="dup-merge-group" data-id="'+gi+'">Merge into one record</button>':"")+
       '<button type="button" class="ghost small" data-action="dup-not-duplicates" data-id="'+gi+
       '">✓ Not duplicates — stop flagging this group</button></div></section>';});
   return h;}
@@ -14486,6 +14487,27 @@ var actions={
     var rec=kind==="project"?projectById(id):characterById(id);
     if(!rec)return;
     mutate(function(){delete rec.promptStatusOverride;});},
+  "dup-merge-group":function(el){
+    var g=duplicateNameGroups()[parseInt(el.getAttribute("data-id"),10)];
+    if(!g)return;
+    var members=g.members.map(function(m){return characterById(m.id);}).filter(Boolean);
+    if(members.length<2)return;
+    var keep=members.slice().sort(function(a,b){return characterAssetCount(b.id)-characterAssetCount(a.id);})[0];
+    if(!confirm("Merge "+members.length+" records into "+keep.name+"? Assets, categories and descriptions move to the kept record; twins are deleted. Backup first."))return;
+    mutate(function(){
+      members.forEach(function(m){
+        if(m.id===keep.id)return;
+        (cat().assetCharacters||[]).forEach(function(x){if(x.characterId===m.id)x.characterId=keep.id;});
+        (cat().placements||[]).forEach(function(x){if(x.characterId===m.id)x.characterId=keep.id;});
+        (cat().characterCategories||[]).forEach(function(x){if(x.characterId===m.id)x.characterId=keep.id;});
+        if(m.baseDescription&&keep.baseDescription&&m.baseDescription!==keep.baseDescription)keep.baseDescription+="\n\n"+m.baseDescription;
+        else if(m.baseDescription&&!keep.baseDescription)keep.baseDescription=m.baseDescription;
+        if(!keep.forgeIdentity&&m.forgeIdentity)keep.forgeIdentity=m.forgeIdentity;
+        if(!keep.coverAssetId&&m.coverAssetId)keep.coverAssetId=m.coverAssetId;
+      });
+      var drop={};members.forEach(function(m){if(m.id!==keep.id)drop[m.id]=1;});
+      cat().characters=cat().characters.filter(function(c){return !drop[c.id];});
+    },function(){dupNameCache.key="";renderAll();});},
   "dup-not-duplicates":function(el){
     var g=duplicateNameGroups()[parseInt(el.getAttribute("data-id"),10)];
     if(!g)return;
