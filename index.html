@@ -3355,7 +3355,7 @@ function publishMetricsSummary(){
       attachments:[{kind:"project",count:(c.projects||[]).length},{kind:"ensemble",count:(c.ensembles||[]).length}],
       health:{orphanAssetLinks:orphans,revision:c.revision||0}};
     localStorage.setItem("anansi-metrics-summary-gallery",JSON.stringify(summary));
-    var links=chars.map(function(ch){return {name:ch.name,universe:(function(){var u=(c.universes||[]).find(function(x){return x.id===ch.universeId;});return u?u.name:"";})(),alias:ch.alias||"",forgeUuid:(ch.forgeIdentity&&ch.forgeIdentity.uuid)||null,cover:!!coverAsset(ch),coverUrl:(function(){var a=coverAsset(ch);return a?(a.hostedUrl||""):"";})()};});
+    var links=chars.map(function(ch){return {name:ch.name,universe:(function(){var u=(c.universes||[]).find(function(x){return x.id===ch.universeId;});return u?u.name:"";})(),alias:ch.alias||"",forgeUuid:(ch.forgeIdentity&&ch.forgeIdentity.uuid)||null,cover:!!coverAsset(ch),coverUrl:(function(){var a=coverAsset(ch);return a?(a.hostedUrl||""):"";})(),coverPath:(function(){var a=coverAsset(ch);return a?(a.localRelativePath||""):"";})()};});
     localStorage.setItem("anansi-gallery-identity-links",JSON.stringify({generatedAt:nowIso(),revision:c.revision||0,links:links}));
   }catch(e){}
 }
@@ -3621,6 +3621,9 @@ function reconnect(){
 function tryAutoReconnect(){
   if(!("indexedDB" in window))return;
   idbGet().then(function(handle){
+    if(handle)return handle;
+    return new Promise(function(res){var r=indexedDB.open("anansi-studio",1);r.onupgradeneeded=function(){r.result.createObjectStore("handles");};r.onsuccess=function(){var tx=r.result.transaction("handles","readonly");var q=tx.objectStore("handles").get("documentRoot");q.onsuccess=function(){var root=q.result;if(!root){res(null);return;}root.getDirectoryHandle("AnansiGallery",{create:true}).then(res).catch(function(){res(null);});};q.onerror=function(){res(null);};};r.onerror=function(){res(null);};});
+  }).then(function(handle){
     if(!handle){renderAll();return;}
     state.root=handle;
     if(typeof handle.queryPermission!=="function"){renderAll();return;}
