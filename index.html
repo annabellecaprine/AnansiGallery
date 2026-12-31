@@ -3385,6 +3385,7 @@ function doSaveCatalogue(){
         .then(function(){return writeBackupGeneration(text,onDisk.revision);});
     }
     return backupStep.then(function(){
+      applyIdentityLinkInbox();
       state.cat.revision=Math.max(state.cat.revision,state.loadedRevision||0)+1;
       state.cat.updatedAt=nowIso();
       return writeFileAt(state.root,[META_DIR,MANIFEST],JSON.stringify(state.cat,null,2)+"\n");
@@ -3400,7 +3401,7 @@ function doSaveCatalogue(){
       function(err){state.backupWarning="Backup pruning failed ("+errText(friendlyError(err))+
         ") — old generations in .anansigallery/backups/ may exceed "+BACKUP_KEEP+".";});
   }).then(function(){
-    applyIdentityLinkInbox();publishMetricsSummary();setSaveStatus();renderBanners();
+    publishMetricsSummary();setSaveStatus();renderBanners();
   }).catch(function(err){
     notePossiblePermissionError(err);
     state.saveError=errText(friendlyError(err));setSaveStatus();throw friendlyError(err);
