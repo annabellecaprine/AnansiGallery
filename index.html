@@ -3331,7 +3331,7 @@ function applyIdentityLinkInbox(){
     if(!Array.isArray(inbox)||!inbox.length||!state.cat)return;
     var applied=0;
     inbox.forEach(function(item){
-      var ch=(state.cat.characters||[]).find(function(c){return c.name===item.galleryName&&(!item.universe||(c.universe||"")===item.universe);});
+      var ch=(state.cat.characters||[]).find(function(c){if(c.name!==item.galleryName)return false;if(!item.universe)return true;var u=(state.cat.universes||[]).find(function(x){return x.id===c.universeId;});return (u?u.name:"")===item.universe;});
       if(ch&&item.forgeUuid){ch.forgeIdentity={uuid:item.forgeUuid};applied++;}
     });
     if(applied){localStorage.removeItem("anansi-identity-link-inbox");}
