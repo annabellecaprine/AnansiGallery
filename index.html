@@ -486,9 +486,9 @@ table.coverage{border-collapse:separate;border-spacing:0;min-width:780px;width:1
 <input type="file" id="file-import" accept="image/*" multiple hidden>
 <input type="file" id="file-inbox" accept="image/*" multiple hidden>
 <input type="file" id="file-relink" accept="image/*" hidden>
-<input type="file" id="file-restore" accept=".json,application/json" hidden>
+<input type="file" id="file-restore" accept=".json,.json.gz,.gz,application/json,application/gzip" hidden>
 <input type="file" id="file-forge" accept=".json,application/json" hidden>
-<input type="file" id="file-verify" accept=".json,application/json" hidden>
+<input type="file" id="file-verify" accept=".json,.json.gz,.gz,application/json,application/gzip" hidden>
 
 <div class="modal-back" id="modal-back">
   <div class="modal" id="modal-box" role="dialog" aria-modal="true" aria-labelledby="modal-title"></div>
@@ -608,9 +608,10 @@ function normalizeLastUndoShape(u){
       if(!u.items[i]||typeof u.items[i]!=="object"||
          typeof u.items[i].assetId!=="string")return null;
   }
-  return {kind:u.kind,label:String(u.label||""),
+  return preserveUnknownFields({kind:u.kind,label:String(u.label||""),
     items:u.items||undefined,entryId:u.entryId||undefined,
-    savedAt:u.savedAt||null};}
+    savedAt:u.savedAt||null},u,
+    ["kind","label","items","entryId","savedAt"]);}
 function validateCatalogue(c){
   if(!c||typeof c!=="object"||Array.isArray(c))return "Not a JSON object.";
   if(c.schemaVersion!==1)return "Unsupported schemaVersion: "+String(c.schemaVersion)+" (expected 1).";
@@ -632,6 +633,63 @@ function validateCatalogue(c){
       if(!arr[m]||typeof arr[m]!=="object"||typeof arr[m].id!=="string"||!arr[m].id)
         return "Record without a string id in "+idKeys[k]+" (index "+m+").";}
   return null;}
+/* Catalogue safety (Dec 31, 2026 truncation lesson): normalization must
+   never whitelist-drop fields it does not understand. A newer build's
+   fields survive load -> save in an older build exactly; only known
+   keys are reshaped, unknown keys are carried verbatim. */
+function preserveUnknownFields(normalized,original,knownKeys){
+  if(!normalized||typeof normalized!=="object"||Array.isArray(normalized))return normalized;
+  if(!original||typeof original!=="object"||Array.isArray(original))return normalized;
+  var known={};(knownKeys||[]).forEach(function(k){known[k]=true;});
+  Object.keys(original).forEach(function(k){
+    if(!known[k]&&!(k in normalized))normalized[k]=original[k];});
+  return normalized;}
+function hasUnknownFields(original,knownKeys){
+  if(!original||typeof original!=="object"||Array.isArray(original))return false;
+  var known={};(knownKeys||[]).forEach(function(k){known[k]=true;});
+  return Object.keys(original).some(function(k){return !known[k];});}
+function isGzipMagic(bytes){
+  return !!bytes&&bytes.length>=2&&bytes[0]===0x1f&&bytes[1]===0x8b;}
+/* Backup envelope unwrap: plain catalogue, or {catalogue:{...}} /
+   {data:{catalogue:{...}}} / {backup:{catalogue:{...}}}. A backup
+   manifest (schema anansi-gallery-backup, files list, no catalogue
+   body) is named plainly instead of failing as schemaVersion
+   undefined. */
+function unwrapCatalogueEnvelope(parsed){
+  if(!parsed||typeof parsed!=="object"||Array.isArray(parsed))
+    return {catalogue:parsed,envelope:null};
+  if(parsed.schema==="anansi-gallery-backup"&&!parsed.catalogue)
+    throw new Error("That file is a backup manifest (schema "+
+      "anansi-gallery-backup), not a catalogue — pick the "+
+      "catalogue-*.json or catalogue-*.json.gz file beside it.");
+  var candidates=[["catalogue",parsed.catalogue],
+    ["data.catalogue",parsed.data&&parsed.data.catalogue],
+    ["backup.catalogue",parsed.backup&&parsed.backup.catalogue]];
+  for(var i=0;i<candidates.length;i++){
+    var inner=candidates[i][1];
+    if(inner&&typeof inner==="object"&&!Array.isArray(inner))
+      return {catalogue:inner,envelope:candidates[i][0]};}
+  return {catalogue:parsed,envelope:null};}
+function parseCatalogueBackupText(text,sourceName){
+  var parsed;
+  try{parsed=JSON.parse(text);}catch(e){
+    throw new Error("That file is not valid JSON ("+errText(e)+").");}
+  if(parsed&&parsed.spike===true)
+    throw new Error("That is a storage-spike manifest, not a library catalogue.");
+  var unwrapped=unwrapCatalogueEnvelope(parsed);
+  var problem=validateCatalogue(unwrapped.catalogue);
+  if(problem)throw new Error("Restore refused: "+problem+
+    (unwrapped.envelope?" (inside envelope "+unwrapped.envelope+")":""));
+  return {catalogue:unwrapped.catalogue,envelope:unwrapped.envelope,
+    sourceName:sourceName||null};}
+function restoreSuccessMessage(summary,fileName,snapshotName){
+  var s=summary||{};
+  return "✓ Catalogue restored from "+(fileName||"backup")+
+    " at revision "+s.revision+" — "+s.characters+" characters, "+
+    s.assets+" assets, "+(s.ensembles||0)+" ensembles, "+
+    (s.projects||0)+" projects."+
+    (snapshotName?" Pre-restore snapshot kept at .anansigallery/"+
+      snapshotName+".":"");}
 function placementTargetExistsIn(c,p){
   function has(arr,id){return (arr||[]).some(function(r){return r.id===id;});}
   if(p.collectionType==="inbox")return true;
@@ -880,11 +938,21 @@ function gzipTextBlob(text){
     return new Response(stream).blob().catch(function(){return null;});
   }catch(e){return Promise.resolve(null);}}
 function readBackupFileText(file,name){
-  if(!/\.gz$/i.test(String(name||"")))return file.text();
-  if(typeof DecompressionStream!=="function")
-    return Promise.reject(new Error("gzip backup requires DecompressionStream support"));
-  var stream=file.stream().pipeThrough(new DecompressionStream("gzip"));
-  return new Response(stream).text();}
+  var label=name||(file&&file.name)||"backup";
+  return file.arrayBuffer().then(function(buf){
+    var bytes=new Uint8Array(buf);
+    var gz=isGzipMagic(bytes)||/\.gz$/i.test(String(label));
+    if(!gz)return new TextDecoder().decode(bytes);
+    if(typeof DecompressionStream!=="function")
+      throw new Error("Restore refused: "+label+" is gzip-compressed "+
+        "and this browser lacks DecompressionStream support. "+
+        "Nothing was changed.");
+    var stream=new Blob([buf]).stream()
+      .pipeThrough(new DecompressionStream("gzip"));
+    return new Response(stream).text().catch(function(err){
+      throw new Error("Restore refused: "+label+" could not be "+
+        "gunzipped ("+errText(err)+"). Nothing was changed.");});
+  });}
 
 /* ================= catalogue model ================= */
 function defaultCategoryDefs(){return [
@@ -938,11 +1006,13 @@ function normalizeOutfitShape(o){
   if(typeof o.id!=="string"||!o.id.trim())return null;
   var name=promptStr(o.name),description=promptStr(o.description);
   if(!name.trim()&&!description.trim())return null;
-  return {id:o.id,name:name,description:description,
+  return preserveUnknownFields({id:o.id,name:name,description:description,
     categoryId:(typeof o.categoryId==="string"&&o.categoryId.trim())
       ?o.categoryId.trim():null,
     grooming:promptStr(o.grooming),tags:normalizeOutfitTags(o.tags),
-    source:["manual","migrated","llm","seeded"].indexOf(o.source)>=0?o.source:"manual"};}
+    source:["manual","migrated","llm","seeded"].indexOf(o.source)>=0?o.source:"manual"},
+    o,["id","name","description","categoryId","grooming","tags","source",
+       "default","scope","ensembleIds","universeIds"]);}
 function normalizePromptOutfits(v){
   if(!Array.isArray(v))return [];
   var seen={},seenDefault=false,out=[];
@@ -1154,7 +1224,7 @@ function normalizeTraitRows(v){
     while(seenIds[id])id=baseId+"-"+(suffix++);
     seenIds[id]=true;
     if(key)seenStandard[key]=true;
-    rows.push({id:id,trait:trait,short:short,long:long});});
+    rows.push(preserveUnknownFields({id:id,trait:trait,short:short,long:long},r,["id","trait","short","long"]));});
   var missing=STANDARD_TRAITS.filter(function(d){
     return !seenStandard[d.key];}).map(function(d){
       return {id:d.id,trait:d.trait,short:"",long:""};});
@@ -1193,11 +1263,12 @@ function normalizePromptForms(v,legacy){
     var baseId=id,suffix=2;
     while(seen[id])id=baseId+"-"+(suffix++);
     seen[id]=true;
-    return {id:id,
+    return preserveUnknownFields({id:id,
       name:promptStr(f.name).trim()||(index===0?"Base":"New form"),
       traits:normalizeTraitRows(f.traits),
       appearanceProse:promptStr(f.appearanceProse),
-      appearanceModifiedFromTraits:false};});
+      appearanceModifiedFromTraits:false},f,
+      ["id","name","traits","appearanceProse","appearanceModifiedFromTraits"]);});
   var base=forms[0];
   ["signature","palette"].forEach(function(key){
     var row=traitRowForKey(base,key);
@@ -1352,7 +1423,12 @@ function normalizePromptProfile(p,categoryDefs){
     return form.name.trim().toLowerCase()!=="base";});
   var empty=!out.appearance.trim()&&!out.signature.trim()&&!out.palette.trim()&&
     !out.outfits.length&&!hasTraitText&&!hasNamedForm;
-  return empty?null:out;}
+  if(empty&&!hasUnknownFields(p,
+    ["appearance","signature","palette","forms","outfits","source",
+     "confidence","attireByCategory","groomingByCategory"]))return null;
+  return preserveUnknownFields(out,p,
+    ["appearance","signature","palette","forms","outfits","source",
+     "confidence","attireByCategory","groomingByCategory"]);}
 var PROMPT_ASSEMBLY_FIELDS=["opening","appearance","signature","palette",
   "attire","grooming","pose","setting","text","interaction","composition","avoid"];
 function normalizePromptTemplate(t){
@@ -1365,7 +1441,10 @@ function normalizePromptTemplate(t){
     if(order.length)out.assemblyOrder=order;}
   var empty=!out.opening.trim()&&!out.composition.trim()&&!out.avoid.trim()&&
     !out.assemblyOrder;
-  return empty?null:out;}
+  if(empty&&!hasUnknownFields(t,
+    ["opening","composition","avoid","assemblyOrder"]))return null;
+  return preserveUnknownFields(out,t,
+    ["opening","composition","avoid","assemblyOrder"]);}
 function normalizePromptParts(pp){
   if(!pp||typeof pp!=="object"||Array.isArray(pp))return null;
   var out={pose:promptStr(pp.pose),setting:promptStr(pp.setting),
@@ -1379,7 +1458,8 @@ function normalizePromptParts(pp){
       if(typeof m.placement==="string"&&m.placement)c.placement=m.placement;
       if(typeof m.role==="string"&&m.role)c.role=m.role;
       if(m.foreground===true)c.foreground=true;
-      return c;});
+      return preserveUnknownFields(c,m,
+        ["characterId","placement","role","foreground"]);});
     if(!out.cast.length)delete out.cast;}
   if(pp.assembledFrom&&typeof pp.assembledFrom==="object"&&
      !Array.isArray(pp.assembledFrom)){
@@ -1387,10 +1467,17 @@ function normalizePromptParts(pp){
     ["characterId","categoryId","recipeId"].forEach(function(k){
       if(typeof pp.assembledFrom[k]==="string"&&pp.assembledFrom[k])
         af[k]=pp.assembledFrom[k];});
-    if(Object.keys(af).length)out.assembledFrom=af;}
+    if(Object.keys(af).length)out.assembledFrom=
+      preserveUnknownFields(af,pp.assembledFrom,
+        ["characterId","categoryId","recipeId"]);}
   var empty=!out.pose.trim()&&!out.setting.trim()&&!out.text.trim()&&
     !out.interaction.trim()&&!out.composition.trim()&&!out.cast&&!out.assembledFrom;
-  return empty?null:out;}
+  if(empty&&!hasUnknownFields(pp,
+    ["pose","setting","text","interaction","composition","cast",
+     "assembledFrom"]))return null;
+  return preserveUnknownFields(out,pp,
+    ["pose","setting","text","interaction","composition","cast",
+     "assembledFrom"]);}
 function normalizePromptPresetList(v){
   if(!Array.isArray(v))return [];
   return v.filter(function(x){
@@ -1402,14 +1489,17 @@ function normalizePromptPresetList(v){
       var u=x.universeIds.filter(function(id,i){
         return typeof id==="string"&&id&&x.universeIds.indexOf(id)===i;});
       if(u.length)out.universeIds=u;}
-    return out;});}
+    return preserveUnknownFields(out,x,
+      ["id","name","text","universeIds"]);});}
 function normalizePromptPresets(p){
   if(!p||typeof p!=="object"||Array.isArray(p))
     return {poses:[],settings:[],interactions:[],compositions:[]};
-  return {poses:normalizePromptPresetList(p.poses),
+  return preserveUnknownFields(
+    {poses:normalizePromptPresetList(p.poses),
     settings:normalizePromptPresetList(p.settings),
     interactions:normalizePromptPresetList(p.interactions),
-    compositions:normalizePromptPresetList(p.compositions)};}
+    compositions:normalizePromptPresetList(p.compositions)},p,
+    ["poses","settings","interactions","compositions"]);}
 
 /* ===== Profile readiness audit (Bradley Dec 28, 2026) =====
    Deterministic, manual-first, no LLM. Flags are provisional evidence
@@ -2392,9 +2482,19 @@ function normalizePlannedGenerations(v){
         if(c.order===undefined)delete c.order;
         if(!c.position)delete c.position;
         if(!c.depth)delete c.depth;
-        return c;});
+        return preserveUnknownFields(c,m,
+          ["characterId","pose","placement","position","depth","order",
+           "outfitId","outfitScope","outfitKey","posePresetId","formId",
+           "formName","customOutfit","foreground"]);});
       if(cast.length)rec.cast=cast;}
-    out.push(rec);});
+    out.push(preserveUnknownFields(rec,r,
+      ["id","prompt","status","sortOrder","mode","pose","setting",
+       "interaction","composition","text","subject","details","notes",
+       "createdAt","characterId","categoryId","recipeId","outfitId",
+       "outfitScope","outfitKey","posePresetId","settingPresetId",
+       "interactionPresetId","compositionPresetId","ensembleId",
+       "projectId","buildListId","matchedAssetId","aspectRatio","formId",
+       "formName","customOutfit","cast"]));});
   return out;}
 
 /* Named build lists (slice 5, Bradley Dec 27, 2026): a saved, named
@@ -2409,7 +2509,9 @@ function normalizeBuildLists(v){
     if(typeof r.id!=="string"||!r.id||seen[r.id])return;
     if(typeof r.name!=="string"||!r.name.trim())return;
     seen[r.id]=true;
-    out.push({id:r.id,name:r.name.trim(),createdAt:promptStr(r.createdAt)});});
+    out.push(preserveUnknownFields(
+      {id:r.id,name:r.name.trim(),createdAt:promptStr(r.createdAt)},r,
+      ["id","name","createdAt"]));});
   return out;}
 function buildListById(id){
   return normalizeBuildLists(cat().buildLists).filter(function(l){
@@ -2429,8 +2531,10 @@ function normalizePromptMigration(v){
     var e=r[id];
     if(!e||typeof e!=="object"||Array.isArray(e))return;
     if(["accepted","skipped"].indexOf(e.status)<0)return;
-    out.reviewed[id]={status:e.status,at:typeof e.at==="string"?e.at:null};});
-  return out;}
+    out.reviewed[id]=preserveUnknownFields(
+      {status:e.status,at:typeof e.at==="string"?e.at:null},e,
+      ["status","at"]);});
+  return preserveUnknownFields(out,v,["reviewed"]);}
 function migrationSentences(text){
   var t=String(text||"").replace(/\s+/g," ").trim();
   if(!t)return [];
@@ -3479,12 +3583,8 @@ function findLatestValidBackup(){
       return readFileAt(state.root,cand.parts).then(function(f){return readBackupFileText(f,cand.name);})
         .then(function(text){
           var parsed;
-          try{parsed=JSON.parse(text);}catch(e){
-            tried.push(cand.name+": not valid JSON");return attempt(i+1);}
-          if(parsed&&parsed.spike===true){
-            tried.push(cand.name+": storage-spike manifest");return attempt(i+1);}
-          var problem=validateCatalogue(parsed);
-          if(problem){tried.push(cand.name+": "+problem);return attempt(i+1);}
+          try{parsed=parseCatalogueBackupText(text,cand.name).catalogue;}
+          catch(e){tried.push(cand.name+": "+errText(e));return attempt(i+1);}
           cand.parsed=normalizeCatalogue(parsed);
           cand.integrity=integrityIssuesFor(cand.parsed);
           cand.tried=tried;
@@ -3524,9 +3624,10 @@ function recoverLatestBackup(){
         /* Re-read and re-validate inside the gate. */
         return readFileAt(state.root,cand.parts).then(function(f){return readBackupFileText(f,cand.name);})
           .then(function(text){
-            var parsed=JSON.parse(text);
-            var problem=validateCatalogue(parsed);
-            if(problem)throw new Error("Backup no longer validates: "+problem);
+            var parsed;
+            try{parsed=parseCatalogueBackupText(text,cand.name).catalogue;}
+            catch(e){throw new Error("Backup no longer validates: "+
+              errText(e));}
             return readFileAt(state.root,[META_DIR,MANIFEST])
               .then(function(f){return f.text();})
               .catch(function(err){
@@ -3553,10 +3654,9 @@ function recoverLatestBackup(){
               });});
       }).then(function(result){
         afterConnect();
-        showBanner("ok","<p><strong>✓ Catalogue restored</strong> from <code>"+
-          esc(cand.name)+"</code> at revision "+result.revision+"."+
-          (result.snapName?" Corrupt file kept as <code>.anansigallery/"+
-            esc(result.snapName)+"</code>.":"")+"</p>");
+        showBanner("ok","<p><strong>"+
+          esc(restoreSuccessMessage(catalogueSummary(cat()),cand.name,
+            result.snapName))+"</strong></p>");
         renderAll();
       }).catch(function(err){
         showBanner("bad","<p><strong>✕ Recovery failed — nothing was overwritten:</strong> "+
@@ -4904,12 +5004,37 @@ function savePromptProfile(charId,values){
   return mutate(function(){
     var ch=characterById(charId);
     if(!ch)throw new Error("Character no longer exists.");
+    var priorProfile=ch.promptProfile;
     var prof=normalizePromptProfile({
       appearance:values.appearance,signature:values.signature,
       palette:values.palette,forms:values.forms,outfits:values.outfits,
       attireByCategory:values.attireByCategory,
       groomingByCategory:values.groomingByCategory,source:"manual"},
       cat().categoryDefs);
+    if(prof&&priorProfile&&typeof priorProfile==="object"){
+      /* DOM collect rebuilds known fields only; unknown future fields
+         on the stored profile/outfits/forms/traits survive the save. */
+      preserveUnknownFields(prof,priorProfile,
+        ["appearance","signature","palette","forms","outfits","source",
+         "confidence","attireByCategory","groomingByCategory"]);
+      var priorOutfits={};(priorProfile.outfits||[]).forEach(function(o){
+        if(o&&o.id)priorOutfits[o.id]=o;});
+      (prof.outfits||[]).forEach(function(o){
+        if(priorOutfits[o.id])preserveUnknownFields(o,priorOutfits[o.id],
+          ["id","name","description","categoryId","grooming","tags",
+           "source","default","scope","ensembleIds","universeIds"]);});
+      var priorForms={};(priorProfile.forms||[]).forEach(function(f){
+        if(f&&f.id)priorForms[f.id]=f;});
+      (prof.forms||[]).forEach(function(f){
+        var pf=priorForms[f.id];if(!pf)return;
+        preserveUnknownFields(f,pf,
+          ["id","name","traits","appearanceProse",
+           "appearanceModifiedFromTraits"]);
+        var priorTraits={};(pf.traits||[]).forEach(function(r){
+          if(r&&r.id)priorTraits[r.id]=r;});
+        (f.traits||[]).forEach(function(r){
+          if(priorTraits[r.id])preserveUnknownFields(r,priorTraits[r.id],
+            ["id","trait","short","long"]);});});}
     if(prof)ch.promptProfile=prof;else delete ch.promptProfile;
   });}
 /* After a gated outfit save + rerender: feedback, scroll, restore focus. */
@@ -6425,10 +6550,27 @@ function normalizeGenerationProvenance(v){
   if(v.modelStack&&typeof v.modelStack==="object"&&!Array.isArray(v.modelStack)){
     out.modelStack={};
     ["unet","clip","vae"].forEach(function(k){
-      if(typeof v.modelStack[k]==="string")out.modelStack[k]=v.modelStack[k];});}
+      if(typeof v.modelStack[k]==="string")out.modelStack[k]=v.modelStack[k];});
+    out.modelStack=preserveUnknownFields(out.modelStack,v.modelStack,
+      ["unet","clip","vae"]);}
   if(Array.isArray(v.warnings))out.warnings=v.warnings.filter(function(x){
     return typeof x==="string";});
-  return Object.keys(out).length?out:null;}
+  if(!Object.keys(out).length&&!hasUnknownFields(v,
+    ["registryEntryId","provider","engine","model","modelVersion",
+     "workflowId","workflowVersion","adapterId","adapterVersion",
+     "contractVersion","sourceQueueItemId","sourceHash","jobId","takeId",
+     "acceptedAt","seed","durationMs","aspectRatio","megapixels","width",
+     "height","requestedWidth","requestedHeight","promptEnhance",
+     "loraEnabled","mock","intentPrompt","enhancedPrompt","executedPrompt",
+     "comfyPromptId","modelStack","warnings"]))return null;
+  return preserveUnknownFields(out,v,
+    ["registryEntryId","provider","engine","model","modelVersion",
+     "workflowId","workflowVersion","adapterId","adapterVersion",
+     "contractVersion","sourceQueueItemId","sourceHash","jobId","takeId",
+     "acceptedAt","seed","durationMs","aspectRatio","megapixels","width",
+     "height","requestedWidth","requestedHeight","promptEnhance",
+     "loraEnabled","mock","intentPrompt","enhancedPrompt","executedPrompt",
+     "comfyPromptId","modelStack","warnings"]);}
 function generationProvenanceSummary(prov,take){
   var p=normalizeGenerationProvenance(prov)||{};
   var parts=["🎨 "+(p.model==="krea-2-turbo"?"Krea 2 Turbo":(p.model||"Unknown model")),
@@ -6462,11 +6604,13 @@ function normalizeGenerationLedger(v){
         if(typeof r[required[i]]!=="string"||!r[required[i]])return;}
       seen[r.id]=true;out.push(deepClone(r));});
     return out;}
-  return {schemaVersion:1,
+  return preserveUnknownFields({schemaVersion:1,
     revision:(typeof src.revision==="number"&&isFinite(src.revision))?src.revision:0,
     generationJobs:cleanList(src.generationJobs,["queueItemId","state"]),
     generationTakes:cleanList(src.generationTakes,["jobId","queueItemId","state"]),
-    generationBatches:cleanList(src.generationBatches,["state"])};}
+    generationBatches:cleanList(src.generationBatches,["state"])},src,
+    ["schemaVersion","revision","generationJobs","generationTakes",
+     "generationBatches"]);}
 function emptyGenerationLedger(){return normalizeGenerationLedger(null);}
 var generationLedgerQueue=makeSerialQueue();
 function loadGenerationLedger(){
@@ -7642,7 +7786,13 @@ function collectWardrobeValues(root){
     outfits.push(outfit);});
   return outfits;}
 function saveWardrobe(values){
-  return mutate(function(){cat().wardrobe=normalizeWardrobeOutfits(values);});}
+  return mutate(function(){
+    var prior={};(cat().wardrobe||[]).forEach(function(o){
+      if(o&&o.id)prior[o.id]=o;});
+    cat().wardrobe=normalizeWardrobeOutfits(values).map(function(o){
+      return prior[o.id]?preserveUnknownFields(o,prior[o.id],
+        ["id","name","description","categoryId","grooming","tags",
+         "source","default","scope","ensembleIds","universeIds"]):o;});});}
 function showWardrobeSaved(message,outfitId){
   ["wardrobe-feedback","wardrobe-save-feedback"].forEach(function(id){
     var f=document.getElementById(id);if(f)f.textContent=message;});
@@ -12386,14 +12536,8 @@ function catalogueSummary(c){
     deletedProjects:(c.deletedProjects||[]).length};
 }
 function verifyBackupFile(file){
-  return file.text().then(function(text){
-    var parsed;
-    try{parsed=JSON.parse(text);}catch(e){
-      throw new Error("That file is not valid JSON ("+errText(e)+").");}
-    if(parsed&&parsed.spike===true)
-      throw new Error("That is a storage-spike manifest, not a library catalogue.");
-    var problem=validateCatalogue(parsed);
-    if(problem)throw new Error("Backup failed validation: "+problem);
+  return readBackupFileText(file,file.name).then(function(text){
+    var parsed=parseCatalogueBackupText(text,file.name).catalogue;
     var normalized=normalizeCatalogue(parsed);
     var summary={fileName:file.name,backup:catalogueSummary(normalized),
       current:catalogueSummary(cat()),
@@ -12423,10 +12567,13 @@ function refreshTrashInfoInternal(){
 function normalizeForgeCoverProvenance(v){
   if(!v||typeof v!=="object")return null;
   if(v.source!=="forge-cover")return null;
-  return {source:"forge-cover",coverId:String(v.coverId||""),
+  return preserveUnknownFields({source:"forge-cover",
+    coverId:String(v.coverId||""),
     ownerKind:String(v.ownerKind||"orphan"),ownerName:String(v.ownerName||""),
     sha256:String(v.sha256||""),suggestedMatch:String(v.suggestedMatch||""),
-    stolenAt:String(v.stolenAt||"")};}
+    stolenAt:String(v.stolenAt||"")},v,
+    ["source","coverId","ownerKind","ownerName","sha256",
+     "suggestedMatch","stolenAt"]);}
 function decodeForgeCoverDataUrl(dataUrl){
   var m=/^data:(image\/(?:png|jpeg|webp|gif|avif));base64,([A-Za-z0-9+/=\s]+)$/
     .exec(String(dataUrl||""));
@@ -13266,11 +13413,8 @@ function exportCatalogueNow(){
   showBanner("ok","<p><strong>✓ Backup exported</strong> (revision "+cat().revision+"). Metadata only — image files stay in your library folder and are backed up with it.</p>");
 }
 function restoreCatalogue(file){
-  file.text().then(function(text){
-    var parsed;try{parsed=JSON.parse(text);}catch(e){throw new Error("That file is not valid JSON.");}
-    if(parsed&&parsed.spike===true)throw new Error("That is a storage-spike manifest, not a library catalogue.");
-    var problem=validateCatalogue(parsed);
-    if(problem)throw new Error("Restore refused: "+problem);
+  readBackupFileText(file,file.name).then(function(text){
+    var parsed=parseCatalogueBackupText(text,file.name).catalogue;
     var normalized=normalizeCatalogue(parsed);
     var integrity=integrityIssuesFor(normalized);
     var snapshotName=snapshotFileName("catalogue.pre-restore",new Date(),randomSuffix());
@@ -13316,8 +13460,9 @@ function restoreCatalogue(file){
             hydrateLastUndo();
             return saveCatalogue();
           }).then(function(){
-            showBanner("ok","<p><strong>✓ Catalogue restored</strong> at revision "+cat().revision+
-              ". Pre-restore snapshot kept at <code>.anansigallery/"+snapshotName+"</code>.</p>");
+            showBanner("ok","<p><strong>"+
+              esc(restoreSuccessMessage(catalogueSummary(cat()),file.name,
+                snapshotName))+"</strong></p>");
             renderAll();
           }).catch(function(err){
             /* Failed restore never leaves the restored catalogue live in
@@ -16770,6 +16915,9 @@ window.AnansiGallery={state:state,renderAll:renderAll,newCatalogue:newCatalogue,
   inboxAssets:inboxAssets,sortedInboxAssets:sortedInboxAssets,
   createUniverse:createUniverse,universeNameError:universeNameError,
   normalizeCatalogue:normalizeCatalogue,validateCatalogue:validateCatalogue,
+  preserveUnknownFields:preserveUnknownFields,parseCatalogueBackupText:parseCatalogueBackupText,
+  unwrapCatalogueEnvelope:unwrapCatalogueEnvelope,restoreSuccessMessage:restoreSuccessMessage,
+  restoreCatalogue:restoreCatalogue,verifyBackupFile:verifyBackupFile,
   createCollection:createCollection,deleteCollection:deleteCollection,
   toggleProjectSelection:toggleProjectSelection,
   selectedProjectIds:selectedProjectIds,
