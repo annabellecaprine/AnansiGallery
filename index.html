@@ -419,6 +419,11 @@ table.coverage{border-collapse:separate;border-spacing:0;min-width:780px;width:1
 .cell-btn{width:100%;min-width:0;min-height:40px;padding:6px 10px;font-size:.9rem}
 .coverage-intro{margin:0 0 10px}
 .coverage-intro summary{cursor:pointer;color:var(--muted);font-size:.9rem}
+.roster-mode{display:inline-flex;flex-wrap:wrap;gap:6px;align-items:center}
+table.roster-coverage{min-width:980px}
+table.roster-coverage tbody tr{cursor:pointer}
+table.roster-coverage tbody tr:hover td{background:var(--panel3)}
+table.roster-coverage select{width:auto;margin-top:4px}
 #category-section{scroll-margin-top:calc(var(--toolbar-h,64px) + 12px)}
 .cell-ok{background:var(--panel3);border:1.5px solid var(--line2);color:var(--ink)}
 .cell-missing{background:transparent;border:1.5px dashed var(--warn);color:var(--warn)}
@@ -887,6 +892,9 @@ var state={
   search:"", sort:"name", importResults:null, banner:null,
   gridSorts:loadGridSorts(), placementSearch:"",
   roster:{priority:"all",issuesOnly:false,missingCategoryId:"",dupOnly:false,promptOnly:false},
+  rosterCoverage:{mode:{characters:"cards",ensembles:"cards",institutions:"cards"},
+    frozen:{},sort:{ensembles:"name",institutions:"name"},
+    filter:{ensembles:"all",institutions:"all"},institutionSearch:""},
   collDupOnly:false,collSort:"name",collPromptOnly:false,
   retrieval:{query:"",universe:"all",placementType:"all",categoryId:"",
     reviewState:"all",favoriteOnly:false,hosted:"all",recipeId:"",
@@ -4021,6 +4029,10 @@ function libraryRailHtml(){
       (c.knownGenerationIssues?'<span class="badge issue">⚠ issue</span>':"")+'</button>';}).join("");
   return h;}
 function shellNavigate(view,entityTab){
+  /* G3 frozen roster: leaving the list or switching entity tab is a
+     re-enter, so the next coverage render recomputes order/membership. */
+  try{if(view!=="entities"||(entityTab&&entityTab!==state.shell.entityTab))
+    clearRosterFrozen();}catch(e){}
   /* G0.3: retain unsaved profile draft across navigation. */
   try{var cur=state.characterId&&characterById(state.characterId);
     if(cur)captureProfileDraft(cur);}catch(e){}
@@ -4391,6 +4403,256 @@ function duplicatesHtml(){
       '">✓ Not duplicates — stop flagging this group</button></div></section>';});
   return h;}
 
+/* ===== G3 roster coverage views (Bradley chose Roster Coverage
+   Jan 1, 2027) =====
+   Cards remain the default; Coverage is a table mode per Entities tab.
+   Frozen editing rule (AGENTS.md): once a coverage table renders, its
+   row order AND membership freeze. Inline edits (priority, prompt
+   status) update the row in place — a row never moves or vanishes
+   mid-edit. Order/membership recompute only on a user-initiated
+   search/filter/sort change (the snapshot key changes), the explicit
+   Refresh button, or leaving and re-entering the list. Cell values
+   always read live from the catalogue: real counts only. */
+function rosterCoverageState(){
+  if(!state.rosterCoverage)state.rosterCoverage={};
+  var rc=state.rosterCoverage;
+  if(!rc.mode)rc.mode={characters:"cards",ensembles:"cards",institutions:"cards"};
+  if(!rc.frozen)rc.frozen={};
+  if(!rc.sort)rc.sort={ensembles:"name",institutions:"name"};
+  if(!rc.filter)rc.filter={ensembles:"all",institutions:"all"};
+  if(rc.institutionSearch==null)rc.institutionSearch="";
+  return rc;}
+function rosterCoverageMode(kind){
+  return rosterCoverageState().mode[kind]==="coverage"?"coverage":"cards";}
+function rosterCoverageKey(kind){
+  var rc=rosterCoverageState();
+  if(kind==="characters")return JSON.stringify([state.universeFilter,
+    state.search,state.sort,state.roster]);
+  if(kind==="ensembles")return JSON.stringify([state.universeFilter,
+    state.collSearch,rc.sort.ensembles,rc.filter.ensembles]);
+  return JSON.stringify([rc.institutionSearch,rc.sort.institutions,
+    rc.filter.institutions]);}
+function rosterRecordById(kind,id){
+  if(kind==="characters")return characterById(id);
+  if(kind==="ensembles")return ensembleById(id);
+  return institutionById(id);}
+function frozenRosterList(kind,computed){
+  var rc=rosterCoverageState(),key=rosterCoverageKey(kind),snap=rc.frozen[kind];
+  if(snap&&snap.key===key)
+    return snap.ids.map(function(id){return rosterRecordById(kind,id);})
+      .filter(Boolean);
+  rc.frozen[kind]={key:key,ids:computed.map(function(r){return r.id;})};
+  return computed;}
+function clearRosterFrozen(kind){
+  var rc=rosterCoverageState();
+  if(kind)delete rc.frozen[kind];else rc.frozen={};}
+function rosterModeToggleHtml(kind){
+  var mode=rosterCoverageMode(kind);
+  return '<span class="roster-mode" role="group" aria-label="List layout">'+
+    [["cards","▦ Cards"],["coverage","▤ Coverage"]].map(function(m){
+      var active=mode===m[0];
+      return '<button type="button" class="ghost small'+(active?" toggle-on":"")+
+        '" data-action="roster-mode" data-kind="'+kind+'" data-id="'+m[0]+
+        '" aria-pressed="'+active+'">'+(active?"✓ ":"")+m[1]+'</button>';}).join("")+
+    (mode==="coverage"
+      ?'<button type="button" class="secondary small" data-action="roster-refresh" '+
+       'data-kind="'+kind+'" title="Recompute row order and membership now">↻ Refresh order</button>'
+      :"")+'</span>';}
+function rosterFrozenNoteHtml(){
+  return '<p class="muted small-text" role="status">❄ Order frozen while '+
+    'editing — edits update the row in place and never move or hide it. '+
+    '↻ Refresh order, search, filter, or sort re-orders; leaving and '+
+    'returning also refreshes.</p>';}
+function characterCoverageRows(list){
+  var catKey={};cat().categoryDefs.forEach(function(d){catKey[d.id]=d.key;});
+  var counts={},totals={};
+  cat().placements.forEach(function(pl){
+    if(pl.collectionType!=="character")return;
+    var k=pl.collectionId+"|"+(catKey[pl.categoryId]||"");
+    counts[k]=(counts[k]||0)+1;
+    if(!totals[pl.collectionId])totals[pl.collectionId]={};
+    totals[pl.collectionId][pl.assetId]=true;});
+  var profiles={};
+  profileReadinessAudit().rows.forEach(function(r){profiles[r.characterId]=r;});
+  return list.map(function(ch){
+    var u=ch.universeId?universeById(ch.universeId):null;
+    var prof=profiles[ch.id]||auditCharacterProfile(ch,cat());
+    return {id:ch.id,character:ch,name:ch.name,
+      universe:u?u.name:"Unassigned",
+      costume:counts[ch.id+"|costume"]||0,
+      civilian:counts[ch.id+"|casual"]||0,
+      total:Object.keys(totals[ch.id]||{}).length,
+      profileStatus:prof.status,profileLabel:prof.label,
+      profileScore:prof.score,profileTotal:prof.total,
+      promptStatus:promptStatusFor("character",ch.id).status,
+      issues:!!ch.knownGenerationIssues,
+      priority:ch.priority||"Normal"};});}
+function countCellHtml(n,label){
+  return n>0?'<strong>✓ '+n+'</strong> '+esc(label)
+    :'<span class="muted">○ 0 '+esc(label)+'</span>';}
+function characterCoverageTableHtml(list){
+  var rows=characterCoverageRows(list);
+  var h=rosterFrozenNoteHtml()+
+    '<div class="coverage-wrap"><table class="coverage roster-coverage">'+
+    '<thead><tr><th scope="col">Character</th><th scope="col">Universe</th>'+
+    '<th scope="col">Costume</th><th scope="col">Civilian</th>'+
+    '<th scope="col">Total art</th><th scope="col">Profile readiness</th>'+
+    '<th scope="col">Prompt status</th><th scope="col">Issues</th>'+
+    '<th scope="col">Open</th></tr></thead><tbody>';
+  h+=rows.map(function(r){
+    var ch=r.character;
+    return '<tr data-roster-row="'+esc(r.id)+'" data-action="open-character" '+
+      'data-id="'+esc(r.id)+'" title="Open '+esc(r.name)+' workspace">'+
+      '<td><button type="button" class="char-name" data-action="open-character" '+
+      'data-id="'+esc(r.id)+'">'+esc(r.name)+'</button>'+
+      (ch.alias?'<div class="char-meta">'+esc(ch.alias)+'</div>':"")+
+      '<label class="char-meta">Priority <select data-action="roster-row-control" '+
+      'data-roster-priority="'+esc(r.id)+'" aria-label="Priority for '+esc(r.name)+'">'+
+      ["High","Normal","Low"].map(function(p){
+        return '<option value="'+p+'"'+(r.priority===p?" selected":"")+'>'+
+          (p==="High"?"▲":p==="Low"?"▼":"●")+" "+p+'</option>';}).join("")+
+      '</select></label></td>'+
+      '<td>'+esc(r.universe)+'</td>'+
+      '<td>'+countCellHtml(r.costume,"Costume")+'</td>'+
+      '<td>'+countCellHtml(r.civilian,"Civilian")+'</td>'+
+      '<td>'+countCellHtml(r.total,"art")+'</td>'+
+      '<td>'+esc(r.profileLabel)+' '+r.profileScore+"/"+r.profileTotal+'</td>'+
+      '<td>'+promptDetailHtml("character",ch)+'</td>'+
+      '<td>'+(r.issues?'<strong>⚠ Known issues</strong>'
+        :'<span class="muted">✓ None flagged</span>')+'</td>'+
+      '<td><button type="button" class="secondary small" '+
+      'data-action="open-character" data-id="'+esc(r.id)+'">Open →</button></td></tr>';}).join("");
+  return h+'</tbody></table></div>';}
+function ensembleCoverageRows(list){
+  return list.map(function(rec){
+    var u=rec.universeId?universeById(rec.universeId):null;
+    var art=collectionAssets("ensemble",rec.id);
+    var depicted={};
+    art.forEach(function(a){castOf(a.id).forEach(function(c){depicted[c.id]=true;});});
+    return {id:rec.id,ensemble:rec,name:rec.name,
+      universe:u?u.name:"Unassigned",
+      members:membersOf(rec.id).length,
+      art:art.length,depicted:Object.keys(depicted).length,
+      forgeLinked:!!(rec.forgeEnsembleId||rec.forgeIdentityId)};});}
+function visibleEnsembleCoverage(){
+  var rc=rosterCoverageState();
+  var rows=ensembleCoverageRows(visibleCollections("ensemble"));
+  if(rc.filter.ensembles==="with-art")rows=rows.filter(function(r){return r.art>0;});
+  else if(rc.filter.ensembles==="no-art")rows=rows.filter(function(r){return r.art===0;});
+  else if(rc.filter.ensembles==="no-members")rows=rows.filter(function(r){return r.members===0;});
+  var s=rc.sort.ensembles;
+  rows.sort(function(a,b){
+    if(s==="members"&&b.members!==a.members)return b.members-a.members;
+    if(s==="art"&&b.art!==a.art)return b.art-a.art;
+    if(s==="missing-art"&&a.art!==b.art)return a.art-b.art;
+    return a.name.localeCompare(b.name);});
+  return rows.map(function(r){return r.ensemble;});}
+function ensembleCoverageTableHtml(list){
+  var rc=rosterCoverageState(),rows=ensembleCoverageRows(list);
+  var h='<div class="roster-filters" aria-label="Ensemble coverage controls">'+
+    '<select id="ensemble-coverage-filter" aria-label="Filter ensembles by coverage">'+
+    [["all","Coverage: all"],["with-art","🖼 With group art"],
+     ["no-art","○ No group art yet"],["no-members","○ No members yet"]]
+      .map(function(f){return '<option value="'+f[0]+'"'+
+        (rc.filter.ensembles===f[0]?" selected":"")+'>'+f[1]+'</option>';}).join("")+
+    '</select><select id="ensemble-coverage-sort" aria-label="Sort ensembles">'+
+    [["name","Sort: Name"],["members","Sort: Most members"],
+     ["art","Sort: Most group art"],["missing-art","Sort: Least group art first"]]
+      .map(function(f){return '<option value="'+f[0]+'"'+
+        (rc.sort.ensembles===f[0]?" selected":"")+'>'+f[1]+'</option>';}).join("")+
+    '</select><span class="muted small-text" role="status">Showing '+rows.length+
+    ' of '+(cat().ensembles||[]).length+' ensembles</span></div>'+
+    rosterFrozenNoteHtml()+
+    '<div class="coverage-wrap"><table class="coverage roster-coverage">'+
+    '<thead><tr><th scope="col">Ensemble</th><th scope="col">Universe</th>'+
+    '<th scope="col">Members</th><th scope="col">Group art</th>'+
+    '<th scope="col">Depicted cast</th><th scope="col">Forge link</th>'+
+    '<th scope="col">Open</th></tr></thead><tbody>';
+  h+=rows.map(function(r){
+    return '<tr data-roster-row="'+esc(r.id)+'" data-action="open-ensemble" '+
+      'data-id="'+esc(r.id)+'" title="Open '+esc(r.name)+' workspace">'+
+      '<td><button type="button" class="char-name" data-action="open-ensemble" '+
+      'data-id="'+esc(r.id)+'">👥 '+esc(r.name)+'</button></td>'+
+      '<td>'+esc(r.universe)+'</td>'+
+      '<td>'+countCellHtml(r.members,"member(s)")+'</td>'+
+      '<td>'+countCellHtml(r.art,"group art")+'</td>'+
+      '<td>'+countCellHtml(r.depicted,"depicted")+'</td>'+
+      '<td>'+(r.forgeLinked?"✓ Forge linked"
+        :'<span class="muted">○ No Forge link (optional)</span>')+'</td>'+
+      '<td><button type="button" class="secondary small" '+
+      'data-action="open-ensemble" data-id="'+esc(r.id)+'">Open →</button></td></tr>';}).join("");
+  return h+'</tbody></table></div>';}
+function institutionCoverageRows(list){
+  return list.map(function(rec){
+    var u=rec.universeId?universeById(rec.universeId):null;
+    var idn=rec.identity||{};
+    var fields=[idn.architecture||rec.architecture,idn.materials||rec.materials,
+      idn.palette||rec.identityPalette,idn.atmosphere||rec.atmosphere,
+      idn.prose||rec.identityProse];
+    return {id:rec.id,institution:rec,name:rec.name||rec.id,
+      universe:u?u.name:"Unassigned",
+      tagged:locatedAssets(rec.id).length,
+      props:(rec.props||[]).length,
+      identityFilled:fields.filter(function(v){return String(v||"").trim();}).length,
+      identityTotal:fields.length,
+      forgeLinked:!!(rec.forgeInstitutionId||rec.forgeIdentityId)};});}
+function visibleInstitutionCoverage(){
+  var rc=rosterCoverageState(),q=rc.institutionSearch.trim().toLowerCase();
+  var rows=institutionCoverageRows(cat().institutions||[]);
+  if(q)rows=rows.filter(function(r){
+    return (r.name+" "+(r.institution.description||"")).toLowerCase().indexOf(q)>=0;});
+  if(rc.filter.institutions==="tagged")rows=rows.filter(function(r){return r.tagged>0;});
+  else if(rc.filter.institutions==="untagged")rows=rows.filter(function(r){return r.tagged===0;});
+  else if(rc.filter.institutions==="no-props")rows=rows.filter(function(r){return r.props===0;});
+  var s=rc.sort.institutions;
+  rows.sort(function(a,b){
+    if(s==="tagged"&&b.tagged!==a.tagged)return b.tagged-a.tagged;
+    if(s==="props"&&b.props!==a.props)return b.props-a.props;
+    if(s==="identity"&&b.identityFilled!==a.identityFilled)
+      return b.identityFilled-a.identityFilled;
+    return a.name.localeCompare(b.name);});
+  return rows.map(function(r){return r.institution;});}
+function institutionCoverageTableHtml(list){
+  var rc=rosterCoverageState(),rows=institutionCoverageRows(list);
+  var h='<div class="roster-filters" aria-label="Institution coverage controls">'+
+    '<input type="search" id="institution-coverage-search" '+
+    'placeholder="Search institutions…" value="'+esc(rc.institutionSearch)+
+    '" aria-label="Search institutions">'+
+    '<select id="institution-coverage-filter" aria-label="Filter institutions by coverage">'+
+    [["all","Coverage: all"],["tagged","🏛 With tagged art"],
+     ["untagged","○ No tagged art yet"],["no-props","○ No props yet"]]
+      .map(function(f){return '<option value="'+f[0]+'"'+
+        (rc.filter.institutions===f[0]?" selected":"")+'>'+f[1]+'</option>';}).join("")+
+    '</select><select id="institution-coverage-sort" aria-label="Sort institutions">'+
+    [["name","Sort: Name"],["tagged","Sort: Most tagged art"],
+     ["props","Sort: Most props"],["identity","Sort: Identity completeness"]]
+      .map(function(f){return '<option value="'+f[0]+'"'+
+        (rc.sort.institutions===f[0]?" selected":"")+'>'+f[1]+'</option>';}).join("")+
+    '</select><span class="muted small-text" role="status">Showing '+rows.length+
+    ' of '+(cat().institutions||[]).length+' institutions</span></div>'+
+    rosterFrozenNoteHtml()+
+    '<div class="coverage-wrap"><table class="coverage roster-coverage">'+
+    '<thead><tr><th scope="col">Institution</th><th scope="col">Universe</th>'+
+    '<th scope="col">Tagged art</th><th scope="col">Props</th>'+
+    '<th scope="col">Place identity</th><th scope="col">Forge link</th>'+
+    '<th scope="col">Open</th></tr></thead><tbody>';
+  h+=rows.map(function(r){
+    return '<tr data-roster-row="'+esc(r.id)+'" data-action="open-institution" '+
+      'data-id="'+esc(r.id)+'" title="Open '+esc(r.name)+' workspace">'+
+      '<td><button type="button" class="char-name" data-action="open-institution" '+
+      'data-id="'+esc(r.id)+'">🏛 '+esc(r.name)+'</button></td>'+
+      '<td>'+esc(r.universe)+'</td>'+
+      '<td>'+countCellHtml(r.tagged,"tagged")+'</td>'+
+      '<td>'+countCellHtml(r.props,"prop(s)")+'</td>'+
+      '<td>'+(r.identityFilled===r.identityTotal
+        ?"✓ Identity "+r.identityFilled+"/"+r.identityTotal
+        :"○ Identity "+r.identityFilled+"/"+r.identityTotal)+'</td>'+
+      '<td>'+(r.forgeLinked?"✓ Forge linked"
+        :'<span class="muted">○ No Forge link</span>')+'</td>'+
+      '<td><button type="button" class="secondary small" '+
+      'data-action="open-institution" data-id="'+esc(r.id)+'">Open →</button></td></tr>';}).join("");
+  return h+'</tbody></table></div>';}
+
 function rosterFiltersActive(){
   var r=state.roster;
   return r.priority!=="all"||r.issuesOnly||!!r.missingCategoryId||r.dupOnly||r.promptOnly;}
@@ -4461,6 +4723,8 @@ function rosterTitle(){
 }
 function rosterHtml(){
   var list=visibleCharacters();
+  if(rosterCoverageMode("characters")==="coverage")
+    list=frozenRosterList("characters",list);
   var r=state.roster;
   var h=universeTabsHtml("characters")+
     '<div class="roster-head"><h1>'+esc(rosterTitle())+'</h1><div class="roster-tools">'+
@@ -4472,6 +4736,7 @@ function rosterHtml(){
       '<option value="duplicates"'+(state.sort==="duplicates"?" selected":"")+'>Sort: ⧉ Duplicates first</option>'+
       '<option value="prompt"'+(state.sort==="prompt"?" selected":"")+'>Sort: ● Prompt needed first</option>'+
       '<option value="assets"'+(state.sort==="assets"?" selected":"")+'>Sort: Total assets</option></select>'+
+    rosterModeToggleHtml("characters")+
     '<button type="button" data-action="add-character">+ Add Character</button></div>';
   if(state.universeFilter!=="all"&&state.universeFilter!=="unassigned"){
     var uRec=universeById(state.universeFilter);
@@ -4537,6 +4802,8 @@ function rosterHtml(){
         ?'<button type="button" class="secondary" data-action="clear-universe-filter">Show all characters</button>'+
          '<button type="button" data-action="add-character">+ Add character</button>':"")+
       '</div></div>';return h;}
+  if(rosterCoverageMode("characters")==="coverage")
+    return h+characterCoverageTableHtml(list);
   h+='<div class="cards">'+list.map(characterCardHtml).join("")+'</div>';
   return h;
 }
@@ -8566,6 +8833,8 @@ function collectionListTitle(kind){
   return universeFilterName()+" — "+base;}
 function collectionListHtml(kind){
   var list=visibleCollections(kind);
+  var ensembleCoverage=kind==="ensemble"&&rosterCoverageMode("ensembles")==="coverage";
+  if(ensembleCoverage)list=frozenRosterList("ensembles",visibleEnsembleCoverage());
   var h=universeTabsHtml(kind==="ensemble"?"ensembles":"projects")+
     '<div class="roster-head"><h1>'+kindIcon(kind)+' '+esc(collectionListTitle(kind))+'</h1>'+
     '<div class="roster-tools">'+
@@ -8590,6 +8859,7 @@ function collectionListHtml(kind){
        ' done · '+promptProgress("project").remaining+' remaining'+
       (promptProgress("project").noArt?' · ○ '+promptProgress("project").noArt+' no art yet (not counted)':"")+
       (promptProgress("project").refOnly?' · ○ '+promptProgress("project").refOnly+' reference art only (not counted)':"")+'</span>':"")+
+    (kind==="ensemble"?rosterModeToggleHtml("ensembles"):"")+
     '<button type="button" data-action="add-collection" data-kind="'+kind+'">+ New '+kindNoun(kind)+'</button>'+
     '</div></div>';
   h+='<p class="muted small-text" style="margin-top:0">'+
@@ -8607,7 +8877,7 @@ function collectionListHtml(kind){
       kindNoun(kind).toLowerCase()+'</button></div>';
     return h;}
   if(kind==="project")ensureProjectSelection(list);
-  if(!list.length){
+  if(!list.length&&!ensembleCoverage){
     h+='<div class="empty-state"><p>No '+kind+'s match this view/search.</p>'+
       '<div class="btn-row" style="justify-content:center">'+
       '<button type="button" data-action="add-collection" data-kind="'+kind+'">+ New '+kindNoun(kind)+
@@ -8617,6 +8887,7 @@ function collectionListHtml(kind){
         ?'<button type="button" class="secondary" data-action="clear-universe-filter">Show all '+kind+'s</button>':"")+
       '</div></div>';return h;}
   if(kind==="project")h+=projectSelectionBarHtml(list);
+  if(ensembleCoverage)return h+ensembleCoverageTableHtml(list);
   h+='<div class="cards">'+list.map(function(r){return collectionCardHtml(kind,r);}).join("")+'</div>';
   return h;}
 function collectionCardHtml(kind,rec){
@@ -8836,10 +9107,16 @@ function ensembleHtml(rec){
 
 function institutionsHtml(){
   var inst=cat().institutions||[];
+  var coverage=rosterCoverageMode("institutions")==="coverage";
+  var list=coverage?frozenRosterList("institutions",visibleInstitutionCoverage()):inst;
   var h='<div class="panel"><h2>🏛 Institutions ('+inst.length+')</h2>'+
     '<p class="muted small-text">Place + props. Tag WHERE on any asset in its inspector; '+
-    'tagged art appears in the institution workspace by reference.</p>';
-  if(inst.length)
+    'tagged art appears in the institution workspace by reference.</p>'+
+    '<div class="btn-row">'+rosterModeToggleHtml("institutions")+'</div>';
+  if(coverage){
+    h+=institutionCoverageTableHtml(list)+
+      (list.length?"":'<p class="muted">○ No institutions match this search/filter.</p>');
+  }else if(inst.length)
     h+=inst.map(function(x){
       return '<div class="btn-row"><button type="button" class="chip-open" '+
         'data-action="open-institution" data-id="'+esc(x.id)+'">🏛 '+esc(x.name||x.id)+'</button>'+
@@ -15447,6 +15724,13 @@ var actions={
   "shell-art":function(){shellNavigate("art-department");},
   "shell-audit":function(){shellNavigate("audit-settings");},
   "entity-tab":function(el){shellNavigate("entities",el.getAttribute("data-id"));},
+  "roster-mode":function(el){
+    var rc=rosterCoverageState(),kind=el.getAttribute("data-kind");
+    rc.mode[kind]=el.getAttribute("data-id");
+    clearRosterFrozen(kind);renderAll();},
+  "roster-refresh":function(el){
+    clearRosterFrozen(el.getAttribute("data-kind"));renderAll();},
+  "roster-row-control":function(){/* inline control: never opens the row */},
   "ensemble-tab":function(el){
     var rec=ensembleById(state.ensembleId);if(!rec)return;
     ensembleUiFor(rec).tab=el.getAttribute("data-tab");renderAll();},
@@ -15474,6 +15758,7 @@ var actions={
       var f=$("member-roles-feedback");
       if(f)f.textContent="✓ Roles saved (revision "+cat().revision+").";});},
   "open-institution":function(el){
+    clearRosterFrozen();
     state.institutionId=el.getAttribute("data-id");state.view="institution";
     state.institutionUi=null;state.importResults=null;closeModal();
     renderAll();window.scrollTo(0,0);},
@@ -15648,7 +15933,8 @@ var actions={
     else window.scrollTo(0,0);},
   "nav-ensembles":function(){setUniverseTab("ensembles");state.view="ensembles";state.collSearch="";state.importResults=null;renderAll();window.scrollTo(0,0);},
   "nav-projects":function(){setUniverseTab("projects");state.view="projects";state.collSearch="";state.importResults=null;renderAll();window.scrollTo(0,0);},
-  "open-ensemble":function(el){state.ensembleId=el.getAttribute("data-id");state.view="ensemble";
+  "open-ensemble":function(el){clearRosterFrozen();
+    state.ensembleId=el.getAttribute("data-id");state.view="ensemble";
     setUniverseTab("ensembles");
     state.importResults=null;state.memberSearch="";closeModal();renderAll();window.scrollTo(0,0);},
   "open-project":function(el,ev){
@@ -15885,7 +16171,7 @@ var actions={
       showUniError("✕ Rename rolled back: "+errText(err));});},
   "add-character":function(){addCharacterDialog();},
   "save-character-new":function(el){createCharacterFromDialog(el.getAttribute("data-again")==="1");},
-  "open-character":function(el){state.characterId=el.getAttribute("data-id");state.categoryId=null;
+  "open-character":function(el){clearRosterFrozen();state.characterId=el.getAttribute("data-id");state.categoryId=null;
     state.characterUi=null; /* G2: opening lands on Artwork */
     setUniverseTab("characters");
     state.view="character";state.importResults=null;renderAll();window.scrollTo(0,0);},
@@ -17557,6 +17843,18 @@ document.addEventListener("input",function(ev){
   if(ev.target.id==="wardrobe-search"){
     state.wardrobeUi.query=ev.target.value;
     applyWardrobeFilter();}
+  if(ev.target.id==="institution-coverage-search"){
+    rosterCoverageState().institutionSearch=ev.target.value;
+    clearTimeout(collTimer);
+    collTimer=setTimeout(function(){
+      var cur=$("institution-coverage-search");
+      var pos3=cur?cur.selectionStart:null;
+      var hadFocus3=document.activeElement===cur;
+      renderAll();
+      var s3=$("institution-coverage-search");
+      if(s3&&hadFocus3){s3.focus();try{s3.setSelectionRange(pos3,pos3);}catch(e){}}
+    },150);
+  }
   if(ev.target.id==="coll-search"){
     state.collSearch=ev.target.value;
     clearTimeout(collTimer);
@@ -17680,6 +17978,20 @@ document.addEventListener("change",function(ev){
   var gsKey=ev.target.getAttribute?ev.target.getAttribute("data-grid-sort"):null;
   if(gsKey){state.gridSorts[gsKey]=ev.target.value;saveGridSorts();renderAll();return;}
   if(ev.target.id==="roster-sort"){state.sort=ev.target.value;renderAll();}
+  var rosterPriId=ev.target.getAttribute?ev.target.getAttribute("data-roster-priority"):null;
+  if(rosterPriId){
+    var priRec=characterById(rosterPriId),priVal=ev.target.value;
+    if(priRec&&["High","Normal","Low"].indexOf(priVal)>=0)
+      mutate(function(){priRec.priority=priVal;});
+    return;}
+  if(ev.target.id==="ensemble-coverage-sort"){
+    rosterCoverageState().sort.ensembles=ev.target.value;renderAll();return;}
+  if(ev.target.id==="ensemble-coverage-filter"){
+    rosterCoverageState().filter.ensembles=ev.target.value;renderAll();return;}
+  if(ev.target.id==="institution-coverage-sort"){
+    rosterCoverageState().sort.institutions=ev.target.value;renderAll();return;}
+  if(ev.target.id==="institution-coverage-filter"){
+    rosterCoverageState().filter.institutions=ev.target.value;renderAll();return;}
   if(ev.target.id==="coll-sort"){state.collSort=ev.target.value;renderAll();}
   if(ev.target.id==="builder-character"){
     syncBuilderFromDom();state.builder.characterId=ev.target.value;
@@ -18010,6 +18322,12 @@ window.AnansiGallery={state:state,renderAll:renderAll,newCatalogue:newCatalogue,
   universeTabCounts:universeTabCounts,collectionListHtml:collectionListHtml,
   collectionListTitle:collectionListTitle,rosterTitle:rosterTitle,
   visibleCharacters:visibleCharacters,flaggedCharacters:flaggedCharacters,
+  rosterCoverageState:rosterCoverageState,rosterCoverageMode:rosterCoverageMode,
+  frozenRosterList:frozenRosterList,clearRosterFrozen:clearRosterFrozen,
+  characterCoverageRows:characterCoverageRows,characterCoverageTableHtml:characterCoverageTableHtml,
+  ensembleCoverageRows:ensembleCoverageRows,ensembleCoverageTableHtml:ensembleCoverageTableHtml,
+  institutionCoverageRows:institutionCoverageRows,institutionCoverageTableHtml:institutionCoverageTableHtml,
+  visibleEnsembleCoverage:visibleEnsembleCoverage,visibleInstitutionCoverage:visibleInstitutionCoverage,
   characterAssetCount:characterAssetCount,searchHtml:searchHtml,
   coverageHtml:coverageHtml,issuesHtml:issuesHtml,
   copyText:copyText,actions:actions,
