@@ -889,6 +889,7 @@ var state={
   ensembleUi:{ensembleId:null,tab:"artwork",importOpen:false},
   institutionUi:{institutionId:null,tab:"artwork"},
   coversUi:{filter:"all"},
+  artDept:{tab:"intake",feedback:"",openTitle:"",openPrompt:"",openNotes:"",openStubId:"",compare:{}},
   search:"", sort:"name", importResults:null, banner:null,
   gridSorts:loadGridSorts(), placementSearch:"",
   roster:{priority:"all",issuesOnly:false,missingCategoryId:"",dupOnly:false,promptOnly:false},
@@ -2513,13 +2514,13 @@ function normalizePlannedGenerations(v){
       status:r.status==="done"||r.status==="generated"||r.status==="imported"?"done"
         :r.status==="skipped"||r.status==="dropped"?"skipped":"planned",
       sortOrder:typeof r.sortOrder==="number"&&isFinite(r.sortOrder)?r.sortOrder:out.length,
-      mode:["single","ensemble","prop"].indexOf(r.mode)>=0?r.mode:"single",
+      mode:["single","ensemble","prop","open"].indexOf(r.mode)>=0?r.mode:"single",
       pose:promptStr(r.pose),setting:promptStr(r.setting),
       interaction:promptStr(r.interaction),composition:promptStr(r.composition),
       text:promptStr(r.text),
       subject:promptStr(r.subject),details:promptStr(r.details),
       notes:promptStr(r.notes),createdAt:promptStr(r.createdAt)};
-    ["characterId","categoryId","recipeId","outfitId","outfitScope","outfitKey",
+    ["characterId","categoryId","recipeId","outfitId","outfitScope","outfitKey","stubId","title",
      "posePresetId","settingPresetId","interactionPresetId","compositionPresetId",
      "ensembleId","projectId","buildListId","matchedAssetId","aspectRatio",
      "formId","formName"]
@@ -2560,8 +2561,31 @@ function normalizePlannedGenerations(v){
        "outfitScope","outfitKey","posePresetId","settingPresetId",
        "interactionPresetId","compositionPresetId","ensembleId",
        "projectId","buildListId","matchedAssetId","aspectRatio","formId",
-       "formName","customOutfit","cast"]));});
+       "formName","customOutfit","cast","stubId","title"]));});
   return out;}
+
+/* G4 Intake stub repository: additive; absent in old catalogues
+   becomes [] (tracked now, real zero). Records keep unknown fields;
+   status open|built|closed, Built carries link-back ids. */
+function normalizeArtStubs(v){
+  if(!Array.isArray(v))return [];
+  var seen={},out=[];
+  v.forEach(function(r){
+    if(!r||typeof r!=="object"||Array.isArray(r))return;
+    if(typeof r.id!=="string"||!r.id||seen[r.id])return;
+    seen[r.id]=true;
+    var rec={id:r.id,title:promptStr(r.title)||"Untitled art order",
+      notes:promptStr(r.notes),
+      status:["open","built","closed"].indexOf(r.status)>=0?r.status:"open",
+      createdAt:promptStr(r.createdAt),closedAt:promptStr(r.closedAt)};
+    ["builtAssetId","builtQueueItemId","queuedQueueItemId","source"].forEach(function(k){
+      if(typeof r[k]==="string"&&r[k])rec[k]=r[k];});
+    out.push(preserveUnknownFields(rec,r,
+      ["id","title","notes","status","createdAt","closedAt",
+       "builtAssetId","builtQueueItemId","queuedQueueItemId","source"]));});
+  return out;}
+function artStubs(){return normalizeArtStubs(cat()&&cat().artStubs);}
+function artStubById(id){return artStubs().filter(function(x){return x.id===id;})[0]||null;}
 
 /* Named build lists (slice 5, Bradley Dec 27, 2026): a saved, named
    subset of the planned-generation queue ("Carebear Build List").
@@ -3037,6 +3061,7 @@ function normalizeCatalogue(c){
   c.promptMigration=normalizePromptMigration(c.promptMigration);
   c.plannedGenerations=normalizePlannedGenerations(c.plannedGenerations);
   c.buildLists=normalizeBuildLists(c.buildLists);
+  c.artStubs=normalizeArtStubs(c.artStubs);
   c.characters.forEach(function(ch){
     var prof=normalizePromptProfile(ch.promptProfile,c.categoryDefs||[]);
     if(prof)ch.promptProfile=prof;else delete ch.promptProfile;});
@@ -3837,12 +3862,12 @@ function renderAll(){renderToolbar();renderBanners();setSaveStatus();syncToolbar
   var app=$("app");
   if(!state.cat){app.innerHTML=connectHtml();return;}
   app.innerHTML=shellTopbarHtml()+'<div class="layout"><aside class="sidebar">'+libraryRailHtml()+'</aside><main'+
-    (state.view==="inbox"?' class="main-inbox"':"")+'>'+
+    ((state.view==="inbox"||(state.view==="art-department"&&artDeptTab()==="intake"))?' class="main-inbox"':"")+'>'+
     (state.view==="overview"?overviewHtml():
      state.view==="entities"?entitiesHtml():
      state.view==="art-department"?artDepartmentHtml():
      state.view==="audit-settings"?auditSettingsHtml():
-     state.view==="inbox"?inboxHtml():
+     state.view==="inbox"?artDepartmentHtml("intake"):
      state.view==="search"?searchHtml():
      state.view==="coverage"?coverageHtml():
      state.view==="issues"?issuesHtml():
@@ -3850,9 +3875,9 @@ function renderAll(){renderToolbar();renderBanners();setSaveStatus();syncToolbar
      state.view==="maintenance"?maintenanceHtml():
      state.view==="wardrobe"?wardrobeHtml():
      state.view==="migration"?migrationHtml():
-     state.view==="builder"?promptBuilderHtml():
+     state.view==="builder"?artDepartmentHtml("builder"):
      state.view==="profile-audit"?profileAuditHtml():
-     state.view==="queue"?queueHtml():
+     state.view==="queue"?artDepartmentHtml("queue"):
      state.view==="character"&&characterById(state.characterId)?characterHtml():
      state.view==="ensembles"?collectionListHtml("ensemble"):
      state.view==="ensemble"&&ensembleById(state.ensembleId)?collectionDetailHtml("ensemble",ensembleById(state.ensembleId)):
@@ -3940,7 +3965,7 @@ function overviewCounts(c){
   var profile=null;
   try{var pc=profileReadinessAudit(c).counts;profile=pc.needs+pc.missing;}catch(e){profile=null;}
   return {
-    openStubs:Array.isArray(c.artStubs)?c.artStubs.filter(function(x){return x.status==="open"||!x.status;}).length:null,
+    openStubs:normalizeArtStubs(c.artStubs).filter(function(x){return x.status==="open";}).length,
     inbox:placements.filter(function(pl){return pl.collectionType==="inbox";}).length,
     characters:chars.length,
     withCostume:charsWith("costume"),
@@ -3952,8 +3977,8 @@ function overviewCounts(c){
     institutions:(c.institutions||[]).length,
     covers:coverShelfItems(c).length,
     queued:(c.plannedGenerations||[]).filter(function(x){return x.status==="planned";}).length,
-    review:(typeof state!=="undefined"&&state.generation&&state.generation.ledger&&Array.isArray(state.generation.ledger.takes))
-      ?state.generation.ledger.takes.filter(function(t){return t.status==="pending"||!t.status;}).length:null,
+    review:(typeof state!=="undefined"&&state.generation&&state.generation.ledger)
+      ?(state.generation.ledger.generationTakes||[]).filter(function(t){return t.state==="pending-review";}).length:null,
     knownIssues:chars.filter(function(ch){return ch.knownGenerationIssues;}).length,
     missingPrompts:promptNeedsRecordCount(c),
     profileReview:profile};}
@@ -4003,13 +4028,214 @@ function entitiesHtml(){
   if(tab==="ensembles")return h+collectionListHtml("ensemble");
   if(tab==="institutions")return h+institutionsHtml();
   return h+coversHtml();}
-function artDepartmentHtml(){
-  return '<h1>🎨 Art Department</h1><div class="entity-tabs">'+
-    '<button type="button" class="ghost small" data-action="open-inbox">📥 Intake (Inbox)</button>'+
-    '<button type="button" class="ghost small" data-action="nav-builder">🧩 Prompt Builder / Open Builder</button>'+
-    '<button type="button" class="ghost small" data-action="nav-queue">📋 Build Queue</button>'+
-    '<button type="button" class="ghost small" data-action="nav-queue">✓ Generation Review</button></div>'+
-    '<p class="muted">Intake stubs: <b>'+countText(overviewCounts().openStubs)+'</b> open. Stub repository wiring arrives with federation slice; Inbox triage and bulk mover live in Intake.</p>';}
+/* ===== G4 Art Department (Bradley approved Jan 1, 2027) =====
+   Tabs: Intake (stubs + Inbox; bulk mover HERE only) · Prompt
+   Builder / Open Builder (open canvas to queue) · Build Queue ·
+   Generation Review. Existing builder/queue/inbox/engine-bridge
+   behavior preserved underneath; tab navigation is read-only. */
+function artDeptState(){
+  if(!state.artDept)state.artDept={tab:"intake",feedback:"",openTitle:"",
+    openPrompt:"",openNotes:"",openStubId:"",compare:{}};
+  if(!state.artDept.compare)state.artDept.compare={};
+  return state.artDept;}
+function artDeptTab(){
+  var t=artDeptState().tab;
+  return ["intake","builder","queue","review"].indexOf(t)>=0?t:"intake";}
+function artDeptCounts(){
+  var jobs=(state.generation.ledger&&state.generation.ledger.generationJobs)||[];
+  var takes=(state.generation.ledger&&state.generation.ledger.generationTakes)||[];
+  function jobCount(states){return jobs.filter(function(j){
+    return states.indexOf(j.state)>=0;}).length;}
+  return {openStubs:artStubs().filter(function(x){return x.status==="open";}).length,
+    inbox:inboxCount(),
+    planned:queueItems().filter(function(r){return r.status==="planned";}).length,
+    queuedJobs:jobCount(["queued","submitting"]),
+    runningJobs:jobCount(["running"]),
+    failedJobs:jobCount(["failed","timed-out"]),
+    doneJobs:jobCount(["succeeded"]),
+    pendingTakes:state.generation.ledger
+      ?takes.filter(function(t){return t.state==="pending-review";}).length:null};}
+function artDeptTabsHtml(tab){
+  var n=artDeptCounts();
+  var tabs=[["intake","📥 Intake","● "+n.openStubs+" open stub(s) · 📥 "+n.inbox+" inbox"],
+    ["builder","🧩 Prompt Builder / Open Builder",""],
+    ["queue","📋 Build Queue","● "+n.planned+" planned"],
+    ["review","✓ Generation Review",n.pendingTakes===null
+      ?"— unavailable (ledger not loaded)":"● "+n.pendingTakes+" pending"]];
+  return '<h1>🎨 Art Department</h1>'+
+    '<div class="entity-tabs" role="tablist" aria-label="Art Department sections">'+
+    tabs.map(function(t){
+      return '<button type="button" class="ghost small" data-action="art-tab" data-id="'+t[0]+
+        '" aria-pressed="'+(tab===t[0]?"true":"false")+'">'+t[1]+
+        (t[2]?' <span class="muted">('+esc(t[2])+')</span>':"")+'</button>';}).join("")+
+    '</div>'+
+    '<p class="muted small-text" role="status">'+esc(artDeptState().feedback||"")+'</p>';}
+function intakeStubsHtml(){
+  var stubs=artStubs();
+  var assets=(cat().assets||[]).slice(-40).reverse();
+  var queue=queueItems().slice(-40).reverse();
+  var h='<section class="panel"><h2>🎟 Intake stubs ('+
+    stubs.filter(function(x){return x.status==="open";}).length+' open / '+
+    stubs.length+' total)</h2>'+
+    '<p class="muted small-text" style="margin-top:0">Art orders waiting to be built. '+
+    'Send one to the Open Builder, or close it Built with a link back to the '+
+    'asset or queue item that fulfilled it. Import → Inbox below stages files '+
+    'for triage; the bulk mover lives in Intake only.</p>'+
+    '<div class="grid2"><div class="field"><label for="stub-new-title">New stub title</label>'+
+    '<input id="stub-new-title" placeholder="e.g. Rooftop Cafe establishing shot"></div>'+
+    '<div class="field"><label for="stub-new-notes">Notes</label>'+
+    '<input id="stub-new-notes" placeholder="Subject, mood, where it will be used…"></div></div>'+
+    '<div class="btn-row"><button type="button" class="secondary small" data-action="stub-create">🎟 Add stub</button>'+
+    '<button type="button" class="ghost small" data-action="stage-pick"'+
+    (state.inbox.busy?" disabled":"")+'>⬇ Import → Inbox…</button></div>';
+  if(!stubs.length)
+    h+='<p class="muted small-text">○ No stubs yet — add one above, or import art into the Inbox.</p>';
+  stubs.forEach(function(st){
+    var builtAsset=st.builtAssetId?assetById(st.builtAssetId):null;
+    var builtItem=st.builtQueueItemId?queueItemById(st.builtQueueItemId):null;
+    var queuedItem=st.queuedQueueItemId?queueItemById(st.queuedQueueItemId):null;
+    h+='<div class="outfit-card"><div class="btn-row" style="align-items:center">'+
+      '<strong class="grow">🎟 '+esc(st.title)+'</strong>'+
+      '<span class="badge">'+(st.status==="open"?"● Open":
+        st.status==="built"?"✓ Built":"⏭ Closed")+'</span>'+
+      '<span class="muted small-text">'+esc(st.id)+'</span></div>'+
+      (st.notes?'<p class="small-text">📝 '+esc(st.notes)+'</p>':"")+
+      (builtAsset?'<p class="small-text">🔗 Built asset: <button type="button" class="ghost small" data-action="open-asset" data-id="'+
+        esc(builtAsset.id)+'">'+esc(builtAsset.title)+'</button></p>':"")+
+      (builtItem?'<p class="small-text">🔗 Built queue item: '+esc(queueLabel(builtItem))+
+        ' ('+esc(builtItem.status)+')</p>':"")+
+      (queuedItem&&st.status==="open"?'<p class="small-text">📋 Queued: '+esc(queueLabel(queuedItem))+
+        ' ('+esc(queuedItem.status)+')</p>':"");
+    if(st.status==="open"){
+      h+='<div class="btn-row">'+
+        '<button type="button" class="secondary small" data-action="stub-open-builder" data-id="'+esc(st.id)+'">🖌 Open Builder</button>'+
+        '<label class="small-text">Built asset <select id="stub-built-asset-'+esc(st.id)+'">'+
+        '<option value="">○ none</option>'+
+        assets.map(function(a){return '<option value="'+esc(a.id)+'">'+esc(a.title)+'</option>';}).join("")+
+        '</select></label>'+
+        '<label class="small-text">or queue item <select id="stub-built-queue-'+esc(st.id)+'">'+
+        '<option value="">○ none</option>'+
+        queue.map(function(r){return '<option value="'+esc(r.id)+'">'+esc(queueLabel(r))+'</option>';}).join("")+
+        '</select></label>'+
+        '<button type="button" class="secondary small" data-action="stub-close-built" data-id="'+esc(st.id)+'">✓ Close Built</button>'+
+        '<button type="button" class="ghost small" data-action="stub-close" data-id="'+esc(st.id)+'">⏭ Close</button></div>';
+    }else{
+      h+='<div class="btn-row"><button type="button" class="ghost small" data-action="stub-reopen" data-id="'+
+        esc(st.id)+'">↩ Reopen</button></div>';
+    }
+    h+='</div>';});
+  return h+'</section>';}
+function createArtStub(title,notes){
+  title=String(title||"").trim();
+  if(!title){artDeptState().feedback="○ Give the stub a title first.";renderAll();
+    return Promise.resolve(null);}
+  var rec={id:mintAgId(),title:title,notes:String(notes||"").trim(),
+    status:"open",createdAt:nowIso(),closedAt:""};
+  return mutate(function(){
+    cat().artStubs=normalizeArtStubs((cat().artStubs||[]).concat([rec]));
+  }).then(function(){
+    artDeptState().feedback="✓ Stub added: "+title+" ("+rec.id+").";renderAll();
+    return rec;});}
+function patchArtStub(id,patch,feedback){
+  return mutate(function(){
+    cat().artStubs=normalizeArtStubs(artStubs().map(function(x){
+      return x.id===id?Object.assign({},x,patch):x;}));
+  }).then(function(){artDeptState().feedback=feedback;renderAll();});}
+function openBuilderHtml(){
+  var ui=artDeptState();
+  var stub=ui.openStubId?artStubById(ui.openStubId):null;
+  return '<section class="panel"><h2>🖌 Open Builder — open canvas</h2>'+
+    '<p class="muted small-text" style="margin-top:0">Freeform art request, no structured '+
+    'subject required. Sending it puts an open-canvas item on the Build Queue, '+
+    'where the same courier/manual paths apply.</p>'+
+    (stub?'<p class="small-text">🎟 From stub: <strong>'+esc(stub.title)+'</strong> ('+
+      esc(stub.id)+') <button type="button" class="ghost small" data-action="open-builder-unlink">✕ Unlink stub</button></p>':"")+
+    '<div class="field"><label for="open-builder-title">Title</label>'+
+    '<input id="open-builder-title" value="'+esc(ui.openTitle||"")+'" placeholder="What is this art?"></div>'+
+    '<div class="field"><label for="open-builder-prompt">Canvas prompt</label>'+
+    '<textarea id="open-builder-prompt" rows="5" placeholder="Describe the image freely…">'+
+    esc(ui.openPrompt||"")+'</textarea></div>'+
+    '<div class="field"><label for="open-builder-notes">Notes</label>'+
+    '<input id="open-builder-notes" value="'+esc(ui.openNotes||"")+'" placeholder="Where it will be used, references…"></div>'+
+    '<div class="btn-row"><button type="button" class="secondary" data-action="open-builder-queue">📋 Send to Build Queue</button>'+
+    '<button type="button" class="ghost" data-action="open-builder-clear">✕ Clear canvas</button></div></section>';}
+function syncOpenBuilderFromDom(){
+  var ui=artDeptState();
+  function val(id){var el=document.getElementById(id);return el?el.value:null;}
+  var v;
+  if((v=val("open-builder-title"))!=null)ui.openTitle=v;
+  if((v=val("open-builder-prompt"))!=null)ui.openPrompt=v;
+  if((v=val("open-builder-notes"))!=null)ui.openNotes=v;
+  return ui;}
+function saveOpenBuilder(){
+  var ui=syncOpenBuilderFromDom();
+  var prompt=String(ui.openPrompt||"").trim();
+  if(!prompt){ui.feedback="○ Write the canvas prompt first — an empty canvas cannot queue.";
+    renderAll();return Promise.resolve(null);}
+  var rec={id:mintAgId(),mode:"open",title:String(ui.openTitle||"").trim(),
+    prompt:prompt,notes:String(ui.openNotes||"").trim(),status:"planned",
+    createdAt:nowIso(),sortOrder:queueItems().length};
+  if(ui.openStubId&&artStubById(ui.openStubId))rec.stubId=ui.openStubId;
+  return mutate(function(){
+    cat().plannedGenerations=normalizePlannedGenerations(
+      (cat().plannedGenerations||[]).concat([rec]));
+    if(rec.stubId)cat().artStubs=normalizeArtStubs(artStubs().map(function(x){
+      return x.id===rec.stubId?Object.assign({},x,{queuedQueueItemId:rec.id}):x;}));
+  }).then(function(){
+    ui.feedback="✓ Open canvas queued ("+rec.id+")"+
+      (rec.stubId?" and linked to its stub":"")+". Manage it in 📋 Build Queue.";
+    ui.openTitle="";ui.openPrompt="";ui.openNotes="";ui.openStubId="";
+    renderAll();return rec;});}
+function queueStateSummaryHtml(){
+  var n=artDeptCounts();
+  var ledgerLoaded=!!state.generation.ledger;
+  return '<section class="panel"><h2>📋 Queue state</h2><div class="btn-row">'+
+    '<span class="badge prompt-needs">● '+n.planned+' planned</span>'+
+    '<span class="badge">● Queued jobs: '+(ledgerLoaded?n.queuedJobs:"— unavailable")+'</span>'+
+    '<span class="badge">▶ Running: '+(ledgerLoaded?n.runningJobs:"— unavailable")+'</span>'+
+    '<span class="badge">✕ Failed: '+(ledgerLoaded?n.failedJobs:"— unavailable")+'</span>'+
+    '<span class="badge">✓ Done jobs: '+(ledgerLoaded?n.doneJobs:"— unavailable")+'</span>'+
+    '<span class="badge">✓ Pending takes: '+(n.pendingTakes===null?"— unavailable":n.pendingTakes)+'</span>'+
+    '</div><p class="muted small-text">Failed or cancelled jobs can be retried from their '+
+    'queue item; running/queued jobs can be cancelled there. Manual copy/import stays available.</p></section>';}
+function generationCompareHtml(){
+  var sel=Object.keys(artDeptState().compare).filter(function(id){
+    return artDeptState().compare[id]&&generationTakeById(id);});
+  if(sel.length<2)return "";
+  return '<section class="panel"><h2>⚖ Compare takes ('+sel.length+')</h2>'+
+    '<div class="grid" aria-label="Compare generation takes">'+sel.map(function(id){
+      var take=generationTakeById(id);
+      var item=queueItemById(take.queueItemId);
+      var url=state.generation.thumbUrls[id];
+      return '<article class="card"><strong>'+esc(item?queueLabel(item):"⚠ Queue item deleted")+
+        '</strong> <span class="badge">'+esc(generationTakeStateLabel(take))+'</span>'+
+        (url?'<img alt="Compare take preview" src="'+esc(url)+
+          '" style="max-width:100%;max-height:420px;object-fit:contain;display:block;margin:8px 0">'
+          :'<p class="muted small-text">○ Thumbnail loading or file missing.</p>')+
+        '<p class="muted small-text">'+esc(generationProvenanceSummary(take.provenance,take))+'</p>'+
+        (take.state==="pending-review"
+          ?'<div class="btn-row"><button type="button" class="secondary small" data-action="generation-accept" data-id="'+esc(id)+'">✓ Accept</button>'+
+           '<button type="button" class="ghost small" data-action="generation-reject" data-id="'+esc(id)+'">🗑 Reject</button></div>':"")+
+        '</article>';}).join("")+'</div></section>';}
+function generationReviewHtml(){
+  var h='<h2>✓ Generation Review</h2>'+
+    '<p class="muted" style="margin-top:0">Takes from the Build Queue. Accept routes the '+
+    'take into the Gallery through the safe import path; Reject sends it to 30-day '+
+    'generation trash; Reroll queues another generation for the same item; '+
+    'tick Compare on two or more takes to see them side by side.</p>';
+  if(!state.generation.ledger)
+    return h+'<div class="empty-state"><p>○ Generation ledger not loaded yet — '+
+      'open the Build Queue once (or connect the library) and takes will appear here. '+
+      'Nothing is estimated in the meantime.</p></div>';
+  return h+generationCompareHtml()+generationReviewTabsHtml()+generationReviewListHtml();}
+function artDepartmentHtml(tab){
+  tab=["intake","builder","queue","review"].indexOf(tab)>=0?tab:artDeptTab();
+  artDeptState().tab=tab;
+  var h=artDeptTabsHtml(tab);
+  if(tab==="intake")return h+intakeStubsHtml()+inboxHtml();
+  if(tab==="builder")return h+openBuilderHtml()+promptBuilderHtml();
+  if(tab==="queue")return h+queueStateSummaryHtml()+queueHtml({hideReview:true});
+  return h+generationReviewHtml();}
 function auditSettingsHtml(){
   return '<h1>🩺 Audit / Settings</h1><div class="entity-tabs">'+
     '<button type="button" class="ghost small" data-action="nav-coverage">▦ Coverage</button>'+
@@ -6906,6 +7132,7 @@ function queueLabel(r){
       var c=characterById(m.characterId);return c?c.name:"?";}).join(", ");
     return "👥 "+(e?e.name:"Ensemble")+(names?" — "+names:"");}
   if(r.mode==="prop")return "🧱 "+(r.subject||"Prop / scenery");
+  if(r.mode==="open")return "🖌 Open canvas"+(r.title?" — "+r.title:"");
   var ch=r.characterId?characterById(r.characterId):null;
   var cd=r.categoryId?categoryById(r.categoryId):null;
   return "👤 "+(ch?ch.name:"Unknown character")+(cd?" / "+cd.label:"");}
@@ -8041,14 +8268,18 @@ function generationReviewListHtml(){
   if(!takes.length)return '<p class="muted small-text">○ No takes in this review tab.</p>';
   return '<div class="grid" aria-label="Generation review takes">'+takes.map(function(take){
     var item=queueItemById(take.queueItemId);
-    var title=item?(item.characterName||item.title||item.id):"⚠ Queue item deleted / orphan take";
+    var title=item?queueLabel(item):"⚠ Queue item deleted / orphan take";
     var url=state.generation.thumbUrls[take.id];
     return '<article class="card"><strong>'+esc(title)+'</strong> '+
       '<span class="badge">'+esc(generationTakeStateLabel(take))+'</span>'+
       (item?' <span class="badge">queue: '+esc(item.status)+'</span>':"")+
       (url?'<button type="button" class="ghost" data-action="generation-enlarge" data-id="'+esc(take.id)+'" title="Click to enlarge" style="padding:0;border:0;background:none;cursor:zoom-in;display:block"><img alt="Generation take thumbnail — click to enlarge" src="'+esc(url)+'" style="max-width:100%;max-height:320px;object-fit:contain;display:block;margin:8px 0"></button>'
         :'<p class="muted small-text">○ Thumbnail loading or file missing: '+esc(generationTakeThumbPath(take)||"no path recorded")+'</p>')+
-      (take.state==="pending-review"?'<div class="btn-row"><label class="small-text"><input type="checkbox" data-generation-review-select="'+esc(take.id)+'"'+((state.generation.reviewSelected||{})[take.id]?" checked":"")+'> Select</label><button type="button" class="secondary small" data-action="generation-accept" data-id="'+esc(take.id)+'">✓ Accept</button><button type="button" class="ghost small" data-action="generation-reject" data-id="'+esc(take.id)+'">🗑 Reject</button></div>':"")+
+      (take.state==="pending-review"?'<div class="btn-row"><label class="small-text"><input type="checkbox" data-generation-review-select="'+esc(take.id)+'"'+((state.generation.reviewSelected||{})[take.id]?" checked":"")+'> Select</label><label class="small-text"><input type="checkbox" data-generation-compare-select="'+esc(take.id)+'"'+((artDeptState().compare||{})[take.id]?" checked":"")+'> ⚖ Compare</label><button type="button" class="secondary small" data-action="generation-accept" data-id="'+esc(take.id)+'">✓ Accept</button><button type="button" class="ghost small" data-action="generation-reject" data-id="'+esc(take.id)+'">🗑 Reject</button>'+(item&&item.status==="planned"?'<button type="button" class="ghost small" data-action="generation-generate" data-id="'+esc(item.id)+'">🎲 Reroll</button>':'<span class="muted small-text">○ Reroll unavailable (queue item '+(item?esc(item.status):"deleted")+')</span>')+'</div>':"")+
+      (take.state==="accepted"&&take.acceptedAssetId&&assetById(take.acceptedAssetId)
+        ?'<p class="small-text">🔗 Accepted into: '+esc((function(){var pl=primaryPlacement(take.acceptedAssetId);return pl?placementLabel(pl):"Gallery (no primary placement)";})())+
+         ' <button type="button" class="ghost small" data-action="open-asset" data-id="'+esc(take.acceptedAssetId)+'">Open asset</button></p>':"")+
+      (take.state!=="pending-review"?'<div class="btn-row"><label class="small-text"><input type="checkbox" data-generation-compare-select="'+esc(take.id)+'"'+((artDeptState().compare||{})[take.id]?" checked":"")+'> ⚖ Compare</label></div>':"")+
       '</article>';}).join("")+'</div>';}
 function generationReviewCounts(){var c={pending:0,accepted:0,rejected:0,all:0};((state.generation.ledger||{}).generationTakes||[]).forEach(function(t){c.all++;if(t.state==="pending-review")c.pending++;else if(t.state==="accepted")c.accepted++;else if(t.state==="rejected")c.rejected++;});return c;}
 function generationTakeMatchesReviewTab(take){var tab=state.generation.reviewTab||"pending";return tab==="all"||(tab==="pending"&&take.state==="pending-review")||take.state===tab;}
@@ -8082,7 +8313,10 @@ function generationForQueueItemHtml(item){
       (job.error?' · ⚠ '+esc(job.error.code)+': '+esc(job.error.message):"")+
       ((job.state==="running"||job.state==="queued"||job.state==="submitting")
         ?' <button type="button" class="ghost small" data-action="generation-cancel" data-id="'+
-          esc(job.id)+'">⏭ Cancel</button>':"")+'</p>';});
+          esc(job.id)+'">⏭ Cancel</button>':"")+
+      ((job.state==="failed"||job.state==="cancelled"||job.state==="timed-out")&&item.status==="planned"
+        ?' <button type="button" class="secondary small" data-action="generation-generate" data-id="'+
+          esc(item.id)+'">↻ Retry generation</button>':"")+'</p>';});
   takes.filter(generationTakeMatchesReviewTab).forEach(function(take){
     var stale=(take.state==="pending-review"&&generationTakeIsStale(take));
     var shown=Object.assign({},take,{state:stale?"stale":take.state});
@@ -8117,7 +8351,8 @@ function queueMatchCandidates(){
     var ae=a.prompt&&a.prompt.trim()?1:0,be=b.prompt&&b.prompt.trim()?1:0;
     return ae-be||String(b.importedAt).localeCompare(String(a.importedAt));
   }).slice(0,60);}
-function queueHtml(){
+function queueHtml(opts){
+  opts=opts||{};
   var q=state.queue,items=queueItems(),lists=normalizeBuildLists(cat().buildLists);
   var counts={planned:0,done:0,skipped:0};
   items.forEach(function(r){counts[r.status]++;});
@@ -8181,7 +8416,7 @@ function queueHtml(){
     '<span class="muted small-text">Selected = checked items. All visible = current status filter + build list. '+
     'Done/skipped/already-running items are skipped with reasons in the batch summary.</span></div>'+
     (state.generation.batchSummary?'<p class="small-text" role="status">'+
-      esc(state.generation.batchSummary)+'</p>':"")+generationReviewTabsHtml()+generationReviewListHtml();
+      esc(state.generation.batchSummary)+'</p>':"")+(opts.hideReview?"":generationReviewTabsHtml()+generationReviewListHtml());
   if(sel.length){
     h+='<div class="btn-row"><strong>'+sel.length+' selected:</strong>'+
       '<button type="button" class="secondary small" data-action="queue-bulk-status" data-status="planned">● Planned</button>'+
@@ -15745,6 +15980,46 @@ var actions={
   "shell-art":function(){shellNavigate("art-department");},
   "shell-audit":function(){shellNavigate("audit-settings");},
   "entity-tab":function(el){shellNavigate("entities",el.getAttribute("data-id"));},
+  "art-tab":function(el){
+    syncOpenBuilderFromDom();
+    var tab=el.getAttribute("data-id");
+    artDeptState().tab=tab;state.view="art-department";state.importResults=null;
+    if(tab==="intake")ensureAssignDefaults();
+    renderAll();window.scrollTo(0,0);
+    if((tab==="queue"||tab==="review")&&state.root&&!state.generation.ledger)
+      loadGenerationLedger().then(renderAll);},
+  "stub-create":function(){
+    var t=$("stub-new-title"),n=$("stub-new-notes");
+    createArtStub(t?t.value:"",n?n.value:"");},
+  "stub-open-builder":function(el){
+    var st=artStubById(el.getAttribute("data-id"));if(!st)return;
+    var ui=artDeptState();
+    ui.openStubId=st.id;ui.openTitle=st.title;
+    ui.openPrompt=st.notes||"";ui.openNotes="From stub "+st.id;
+    ui.tab="builder";state.view="art-department";renderAll();window.scrollTo(0,0);},
+  "stub-close-built":function(el){
+    var id=el.getAttribute("data-id");
+    var a=$("stub-built-asset-"+id),q=$("stub-built-queue-"+id);
+    var assetId=a&&a.value?a.value:"",queueId=q&&q.value?q.value:"";
+    if(!assetId&&!queueId){
+      artDeptState().feedback="○ Pick the built asset or queue item first — Built needs its link back.";
+      renderAll();return;}
+    var patch={status:"built",closedAt:nowIso()};
+    if(assetId)patch.builtAssetId=assetId;
+    if(queueId)patch.builtQueueItemId=queueId;
+    patchArtStub(id,patch,"✓ Stub closed Built with link back.");},
+  "stub-close":function(el){
+    patchArtStub(el.getAttribute("data-id"),
+      {status:"closed",closedAt:nowIso()},"⏭ Stub closed.");},
+  "stub-reopen":function(el){
+    patchArtStub(el.getAttribute("data-id"),
+      {status:"open",closedAt:""},"↩ Stub reopened.");},
+  "open-builder-queue":function(){saveOpenBuilder();},
+  "open-builder-clear":function(){
+    var ui=artDeptState();ui.openTitle="";ui.openPrompt="";ui.openNotes="";
+    ui.openStubId="";ui.feedback="○ Canvas cleared.";renderAll();},
+  "open-builder-unlink":function(){
+    syncOpenBuilderFromDom();artDeptState().openStubId="";renderAll();},
   "roster-mode":function(el){
     var rc=rosterCoverageState(),kind=el.getAttribute("data-kind");
     rc.mode[kind]=el.getAttribute("data-id");
@@ -16807,7 +17082,7 @@ var actions={
   "builder-polish-reject":function(){rejectPolishProposal();},
   "builder-llm-save":function(){saveLlmConfigFromDom();},
   "builder-llm-clear-key":function(){clearLlmApiKey();},
-  "nav-queue":function(){state.view="queue";state.importResults=null;
+  "nav-queue":function(){artDeptState().tab="queue";state.view="queue";state.importResults=null;
     renderAll();window.scrollTo(0,0);
     if(state.root&&!state.generation.ledger)loadGenerationLedger().then(renderAll);},
   "queue-filter":function(el){state.queue.filter=el.getAttribute("data-filter");
@@ -17237,7 +17512,7 @@ var actions={
       if(tpl)r.promptTemplate=tpl;else delete r.promptTemplate;
       if(!state.importPanel.recipeId)state.importPanel.recipeId=r.id;
     },function(){recipesDialog(null);renderAll();});},
-  "open-inbox":function(){state.view="inbox";ensureAssignDefaults();renderAll();window.scrollTo(0,0);},
+  "open-inbox":function(){artDeptState().tab="intake";state.view="inbox";ensureAssignDefaults();renderAll();window.scrollTo(0,0);},
   "goto-inbox-asset":function(el){
     var id=el.getAttribute("data-id");closeModal();state.view="inbox";state.inbox.mode="seq";
     var list=sortedInboxAssets();
@@ -17991,6 +18266,8 @@ document.addEventListener("change",function(ev){
   if(qSel){state.queue.selected[qSel]=!!ev.target.checked;renderAll();return;}
   var revSel=ev.target.getAttribute?ev.target.getAttribute("data-generation-review-select"):null;
   if(revSel){state.generation.reviewSelected[revSel]=!!ev.target.checked;renderAll();return;}
+  var cmpSel=ev.target.getAttribute?ev.target.getAttribute("data-generation-compare-select"):null;
+  if(cmpSel){artDeptState().compare[cmpSel]=!!ev.target.checked;renderAll();return;}
   var genAspectId=ev.target.getAttribute?
     ev.target.getAttribute("data-generation-aspect"):null;
   if(genAspectId){setQueueItemAspectRatio(genAspectId,ev.target.value);return;}
@@ -18331,7 +18608,7 @@ window.AnansiGallery={state:state,renderAll:renderAll,newCatalogue:newCatalogue,
   changeAssetCategory:changeAssetCategory,changeReferenceCategory:changeReferenceCategory,
   trashSummary:trashSummary,clearDeletedRecords:clearDeletedRecords,
   clearDeletedProjects:clearDeletedProjects,assetPromptLightHtml:assetPromptLightHtml,
-  sidebarHtml:sidebarHtml,overviewCounts:overviewCounts,promptNeedsRecordCount:promptNeedsRecordCount,overviewHtml:overviewHtml,shellTopbarHtml:shellTopbarHtml,libraryRailHtml:libraryRailHtml,entitiesHtml:entitiesHtml,shellNavigate:shellNavigate,sortedUniverses:sortedUniverses,
+  sidebarHtml:sidebarHtml,overviewCounts:overviewCounts,artDepartmentHtml:artDepartmentHtml,artDeptTab:artDeptTab,artDeptState:artDeptState,artDeptCounts:artDeptCounts,intakeStubsHtml:intakeStubsHtml,openBuilderHtml:openBuilderHtml,generationReviewHtml:generationReviewHtml,queueStateSummaryHtml:queueStateSummaryHtml,normalizeArtStubs:normalizeArtStubs,artStubs:artStubs,artStubById:artStubById,createArtStub:createArtStub,patchArtStub:patchArtStub,saveOpenBuilder:saveOpenBuilder,syncOpenBuilderFromDom:syncOpenBuilderFromDom,promptNeedsRecordCount:promptNeedsRecordCount,overviewHtml:overviewHtml,shellTopbarHtml:shellTopbarHtml,libraryRailHtml:libraryRailHtml,entitiesHtml:entitiesHtml,shellNavigate:shellNavigate,sortedUniverses:sortedUniverses,
   ensembleHtml:ensembleHtml,ensembleUiFor:ensembleUiFor,memberRecordsOf:memberRecordsOf,
   institutionById:institutionById,institutionsHtml:institutionsHtml,
   institutionHtml:institutionHtml,institutionUiFor:institutionUiFor,
