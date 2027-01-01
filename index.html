@@ -8,10 +8,10 @@
 <title>AnansiGallery</title>
 <style>
 :root{
-  --bg:#14101d; --panel:#1e1830; --panel2:#261e3d; --panel3:#2f2450;
-  --line:#3d315f; --line2:#55457f;
-  --ink:#f2ecdf; --muted:#c9bfe0; --faint:#a493c8;
-  --gold:#e3b341; --gold-ink:#241a05;
+  --bg:#17141f; --panel:#221d30; --panel2:#2a2438; --panel3:#2f2450; --surface:#221d30; --raised:#2a2438; --border:#3d3552; --teal:#7fd1c0; --danger:#e86a6a; --warning:#f2c14e;
+  --line:#3d3552; --line2:#55457f;
+  --ink:#f2eef8; --muted:#b9b0cc; --faint:#a493c8;
+  --gold:#e8a33d; --gold-ink:#241a05;
   --ok:#8fd694; --bad:#ffb199; --warn:#ffd166;
   --warn-bg:#3a2a10; --bad-bg:#3d1d16; --ok-bg:#17301c;
   --mono:ui-monospace,"Cascadia Mono",Consolas,"SF Mono",Menlo,monospace;
@@ -468,6 +468,21 @@ table.coverage{border-collapse:separate;border-spacing:0;min-width:780px;width:1
 .review-lightbox.zoomed img{max-width:none;max-height:none;cursor:zoom-out}
 .mc-topbar{display:flex;gap:6px;flex-wrap:wrap;margin:0 0 12px;position:sticky;top:var(--toolbar-h,64px);z-index:4;background:var(--bg,#17141f);padding:8px 0}
 .mc-topbar button[aria-pressed="true"]{font-weight:700;text-decoration:underline}
+.shell-topbar{display:flex;gap:6px;flex-wrap:wrap;align-items:center;max-width:min(1760px,97vw);margin:0 auto;padding:10px 12px 4px}
+.shell-topbar .brand{font-weight:800;color:var(--gold);margin-right:8px}
+.shell-topbar button[aria-pressed="true"]{font-weight:800;text-decoration:underline;box-shadow:inset 0 -3px 0 var(--gold)}
+.shell-topbar .spacer{flex:1}
+.overview-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:12px}
+.overview-card{background:var(--surface);border:1px solid var(--border);border-radius:12px;padding:14px;text-align:left;color:var(--ink);width:100%}
+.overview-card h2{font-size:1rem}.overview-card .big{font-size:1.5rem;font-weight:800}
+.rail-search{margin:8px 0}
+.rail-row{display:flex;gap:8px;align-items:center;width:100%;text-align:left;background:transparent;border:1px solid transparent;color:var(--ink);padding:6px;border-radius:9px}
+.rail-row.active{background:var(--raised);border-color:var(--border);font-weight:700}
+.rail-thumb{width:34px;height:34px;border-radius:8px;background:var(--raised);border:1px solid var(--border);display:inline-flex;align-items:center;justify-content:center;flex:0 0 34px;overflow:hidden}
+.rail-thumb img{width:100%;height:100%;object-fit:cover}
+.entity-tabs{display:flex;gap:6px;flex-wrap:wrap;margin:0 0 14px}
+.entity-tabs button[aria-pressed="true"]{font-weight:800;text-decoration:underline;box-shadow:inset 0 -3px 0 var(--gold)}
+
 </style>
 </head>
 <body>
@@ -837,7 +852,7 @@ var state={
   fileOpLabel:"", fileOpQueued:0, permissionLost:false, corruptManifest:null,
   pendingEmptyTrash:null, pendingProjectDelete:null, pendingOverrides:{}, backupWarning:null,
   projectSelection:{selected:{},lastClickedId:null,visibleIds:[],busy:false},
-  universeFilter:"all", universeTab:loadUniverseTab(), view:"roster", characterId:null, categoryId:null,
+  universeFilter:"all", universeTab:loadUniverseTab(), view:"overview", shell:{entityTab:"characters",railSearch:"",scrollByView:{}}, characterId:null, categoryId:null,
   ensembleId:null, projectId:null, collSearch:"", memberSearch:"", castSearch:"",
   search:"", sort:"name", importResults:null, banner:null,
   gridSorts:loadGridSorts(), placementSearch:"",
@@ -3763,9 +3778,13 @@ function syncToolbarHeight(){
 function renderAll(){renderToolbar();renderBanners();setSaveStatus();syncToolbarHeight();
   var app=$("app");
   if(!state.cat){app.innerHTML=connectHtml();return;}
-  app.innerHTML='<div class="layout"><aside class="sidebar">'+sidebarHtml()+'</aside><main'+
+  app.innerHTML=shellTopbarHtml()+'<div class="layout"><aside class="sidebar">'+libraryRailHtml()+'</aside><main'+
     (state.view==="inbox"?' class="main-inbox"':"")+'>'+
-    (state.view==="inbox"?inboxHtml():
+    (state.view==="overview"?overviewHtml():
+     state.view==="entities"?entitiesHtml():
+     state.view==="art-department"?artDepartmentHtml():
+     state.view==="audit-settings"?auditSettingsHtml():
+     state.view==="inbox"?inboxHtml():
      state.view==="search"?searchHtml():
      state.view==="coverage"?coverageHtml():
      state.view==="issues"?issuesHtml():
@@ -3821,6 +3840,153 @@ function connectHtml(){
   h+='</div></div>';
   return h;
 }
+/* ===== G1 shell (Bradley approved mockup Jan 1, 2027) =====
+   Navigation is read-only: shell actions change view state only,
+   never catalogue records or revision. Overview counts are real
+   catalogue counts or explicit unavailable (null), never simulated. */
+function shellSectionForView(view){
+  if(view==="overview")return "overview";
+  if(["entities","roster","character","ensembles","ensemble","projects","project"].indexOf(view)>=0)return "entities";
+  if(view==="wardrobe")return "wardrobe";
+  if(["art-department","builder","queue","inbox"].indexOf(view)>=0)return "art-department";
+  return "audit-settings";}
+function overviewCounts(c){
+  c=c||cat();
+  var chars=c.characters||[],placements=c.placements||[],assets=c.assets||[];
+  var catKey={};(c.categoryDefs||[]).forEach(function(d){catKey[d.id]=d.key;});
+  function charsWith(key){var set={};placements.forEach(function(pl){
+    if(pl.collectionType==="character"&&catKey[pl.categoryId]===key)set[pl.collectionId]=true;});
+    return Object.keys(set).length;}
+  var profile=null;
+  try{var pc=profileReadinessAudit(c).counts;profile=pc.needs+pc.missing;}catch(e){profile=null;}
+  return {
+    openStubs:Array.isArray(c.artStubs)?c.artStubs.filter(function(x){return x.status==="open"||!x.status;}).length:null,
+    inbox:placements.filter(function(pl){return pl.collectionType==="inbox";}).length,
+    characters:chars.length,
+    withCostume:charsWith("costume"),
+    withCivilian:charsWith("casual"),
+    ensembles:(c.ensembles||[]).length,
+    ensemblesWithArt:(function(){var set={};placements.forEach(function(pl){
+      if(pl.collectionType==="ensemble")set[pl.collectionId]=true;});
+      return Object.keys(set).length;})(),
+    institutions:Array.isArray(c.institutions)?c.institutions.length:null,
+    covers:Array.isArray(c.covers)?c.covers.length:(Array.isArray(c.coversBioArt)?c.coversBioArt.length:null),
+    queued:(c.plannedGenerations||[]).filter(function(x){return x.status==="planned";}).length,
+    review:(typeof state!=="undefined"&&state.generation&&state.generation.ledger&&Array.isArray(state.generation.ledger.takes))
+      ?state.generation.ledger.takes.filter(function(t){return t.status==="pending"||!t.status;}).length:null,
+    knownIssues:chars.filter(function(ch){return ch.knownGenerationIssues;}).length,
+    missingPrompts:assets.filter(function(a){return !(a.prompt||"").trim();}).length,
+    profileReview:profile};}
+function countText(v){return v===null||v===undefined?"— unavailable":String(v);}
+function shellTopbarHtml(){
+  var sec=shellSectionForView(state.view);
+  var tabs=[["shell-overview","🏠 Overview","overview"],
+    ["shell-entities","👥 Entities","entities"],
+    ["nav-wardrobe","👔 Wardrobe","wardrobe"],
+    ["shell-art","🎨 Art Department","art-department"],
+    ["shell-audit","🩺 Audit / Settings","audit-settings"]];
+  return '<nav class="shell-topbar" aria-label="Gallery sections">'+
+    '<span class="brand">🖼 AnansiGallery</span>'+
+    tabs.map(function(t){return '<button type="button" class="ghost small" data-action="'+t[0]+
+      '" aria-pressed="'+(sec===t[2]?"true":"false")+'">'+t[1]+'</button>';}).join("")+
+    '<span class="spacer"></span>'+
+    '<a href="../" style="padding:5px 11px;border:1px solid var(--border);border-radius:9px;text-decoration:none">← Dashboard</a></nav>';}
+function overviewCard(action,title,lines){
+  return '<button type="button" class="overview-card" data-action="'+action+'"><h2>'+title+'</h2>'+
+    lines.map(function(l){return '<div>'+l+'</div>';}).join("")+'</button>';}
+function overviewHtml(){
+  var n=overviewCounts();
+  return '<h1>🏠 Overview</h1><p class="muted">Where everything stands. Counts are real catalogue counts; unavailable means not tracked yet, never estimated.</p>'+
+  '<div class="overview-grid">'+
+  overviewCard("open-inbox","📥 Intake",['Open stubs <span class="big">'+countText(n.openStubs)+'</span>',
+    'Inbox unassigned <b>'+n.inbox+'</b>','<span class="muted">Import → Inbox for processing</span>'])+
+  overviewCard("nav-characters","👤 Characters",['Total <span class="big">'+n.characters+'</span>',
+    'with Costume <b>'+n.withCostume+'</b>','with Civilian <b>'+n.withCivilian+'</b>'])+
+  overviewCard("nav-ensembles","👥 Ensembles",['Total <span class="big">'+n.ensembles+'</span>',
+    'with group art <b>'+n.ensemblesWithArt+'</b>'])+
+  overviewCard("shell-entities","🏛 Institutions",['Total <span class="big">'+countText(n.institutions)+'</span>',
+    'Covers / Bio Art <b>'+countText(n.covers)+'</b>'])+
+  overviewCard("nav-queue","🎨 Art Department",['Queued builds <span class="big">'+n.queued+'</span>',
+    'Takes to review <b>'+countText(n.review)+'</b>'])+
+  overviewCard("nav-issues","⚠ Attention",['Known generation issues <b>'+n.knownIssues+'</b>',
+    'Missing prompts <b>'+n.missingPrompts+'</b>',
+    'Profile readiness review <b>'+countText(n.profileReview)+'</b>'])+
+  '</div>';}
+function entitiesHtml(){
+  var tab=state.shell.entityTab||"characters";
+  var tabs=[["characters","👤 Characters"],["ensembles","👥 Ensembles"],
+    ["institutions","🏛 Institutions"],["covers","🖼 Covers / Bio Art"]];
+  var h='<h1>👥 Entities</h1><div class="entity-tabs" role="tablist" aria-label="Entity types">'+
+    tabs.map(function(t){return '<button type="button" class="ghost small" data-action="entity-tab" data-id="'+t[0]+
+      '" aria-pressed="'+(tab===t[0]?"true":"false")+'">'+t[1]+'</button>';}).join("")+'</div>';
+  if(tab==="characters")return h+rosterHtml();
+  if(tab==="ensembles")return h+collectionListHtml("ensemble");
+  if(tab==="institutions"){
+    var inst=cat().institutions;
+    if(!Array.isArray(inst))return h+'<div class="panel"><h2>🏛 Institutions</h2><p>— unavailable: no institution records in this catalogue yet. Place + props workspace arrives in a later slice; nothing was invented.</p></div>';
+    return h+'<div class="panel"><h2>🏛 Institutions ('+inst.length+')</h2>'+
+      (inst.length?inst.map(function(x){return '<div>🏛 <b>'+esc(x.name||x.id)+'</b>'+
+        (x.props?' · '+(x.props.length||0)+' prop(s)':"")+'</div>';}).join("")
+        :'<p class="muted">○ No institutions yet.</p>')+'</div>';}
+  var covers=cat().covers||cat().coversBioArt;
+  if(!Array.isArray(covers))return h+'<div class="panel"><h2>🖼 Covers / Bio Art</h2><p>— unavailable: reusable cover elements are not tracked as records yet. Existing cover art remains on its character/project; see Projects.</p><div class="btn-row"><button type="button" class="secondary small" data-action="nav-projects">🗂 Open Projects / collections</button></div></div>';
+  return h+'<div class="panel"><h2>🖼 Covers / Bio Art ('+covers.length+')</h2></div>';}
+function artDepartmentHtml(){
+  return '<h1>🎨 Art Department</h1><div class="entity-tabs">'+
+    '<button type="button" class="ghost small" data-action="open-inbox">📥 Intake (Inbox)</button>'+
+    '<button type="button" class="ghost small" data-action="nav-builder">🧩 Prompt Builder / Open Builder</button>'+
+    '<button type="button" class="ghost small" data-action="nav-queue">📋 Build Queue</button>'+
+    '<button type="button" class="ghost small" data-action="nav-queue">✓ Generation Review</button></div>'+
+    '<p class="muted">Intake stubs: <b>'+countText(overviewCounts().openStubs)+'</b> open. Stub repository wiring arrives with federation slice; Inbox triage and bulk mover live in Intake.</p>';}
+function auditSettingsHtml(){
+  return '<h1>🩺 Audit / Settings</h1><div class="entity-tabs">'+
+    '<button type="button" class="ghost small" data-action="nav-coverage">▦ Coverage</button>'+
+    '<button type="button" class="ghost small" data-action="nav-profile-audit">🩺 Profile readiness</button>'+
+    '<button type="button" class="ghost small" data-action="nav-issues">⚠ Known issues</button>'+
+    '<button type="button" class="ghost small" data-action="nav-duplicates">⧉ Duplicate names</button>'+
+    '<button type="button" class="ghost small" data-action="nav-migration">🔀 Prompt migration</button>'+
+    '<button type="button" class="ghost small" data-action="nav-maintenance">🛠 Maintenance / Settings</button>'+
+    '<button type="button" class="ghost small" data-action="nav-search">🔎 Search</button></div>'+
+    '<p class="muted">Keep-worthy audit tools filed out of the daily path. Migration-specific tools move to Dashboard Utilities in a later slice.</p>';}
+function libraryRailHtml(){
+  var q=(state.shell.railSearch||"").toLowerCase();
+  var chars=(cat().characters||[]).filter(function(c){
+    if(state.universeFilter==="unassigned"&&c.universeId)return false;
+    if(state.universeFilter!=="all"&&state.universeFilter!=="unassigned"&&c.universeId!==state.universeFilter)return false;
+    return !q||(c.name||"").toLowerCase().indexOf(q)>=0;}).slice(0,80);
+  var h='<h2>📚 Library</h2>'+
+    '<div class="rail-search"><label for="rail-search">Search characters</label>'+
+    '<input id="rail-search" value="'+esc(state.shell.railSearch||"")+'" placeholder="Search…"></div>'+
+    '<div class="btn-row" style="margin-bottom:8px">'+
+    '<button type="button" class="secondary small" data-action="add-character">+ New</button>'+
+    '<button type="button" class="secondary small" data-action="open-inbox">📥 Import / Inbox ('+inboxCount()+')</button>'+
+    '<button type="button" class="ghost small" data-action="nav-search">📖 Guide / Search</button></div>'+
+    '<h2>🌐 Universe filter</h2>';
+  function countFor(f){return (cat().characters||[]).filter(function(c){
+    return f==="all"?true:f==="unassigned"?!c.universeId:c.universeId===f;}).length;}
+  h+=uniItemHtml("all","All characters",countFor("all"),false);
+  sortedUniverses().forEach(function(u){h+=uniItemHtml(u.id,u.name,countFor(u.id),true);});
+  h+=uniItemHtml("unassigned","Unassigned",countFor("unassigned"),false);
+  h+='<h2 style="margin-top:14px">👤 Characters</h2>';
+  if(!chars.length)h+='<p class="muted small-text">○ No characters match.</p>';
+  h+=chars.map(function(c){
+    var thumb=c.coverAssetId&&thumbUrls[c.coverAssetId]
+      ?'<img alt="" src="'+esc(thumbUrls[c.coverAssetId])+'">':'👤';
+    return '<button type="button" class="rail-row'+(state.characterId===c.id?" active":"")+
+      '" data-action="open-character" data-id="'+esc(c.id)+'">'+
+      '<span class="rail-thumb">'+thumb+'</span><span class="grow">'+esc(c.name)+'</span>'+
+      (c.knownGenerationIssues?'<span class="badge issue">⚠ issue</span>':"")+'</button>';}).join("");
+  return h;}
+function shellNavigate(view,entityTab){
+  try{state.shell.scrollByView[state.view]=(typeof window!=="undefined"&&window.scrollY)||0;
+    if(typeof sessionStorage!=="undefined")sessionStorage.setItem("anansi-gallery-shell",JSON.stringify(
+      {view:view,entityTab:entityTab||state.shell.entityTab,
+       characterId:state.characterId,universeFilter:state.universeFilter,
+       railSearch:state.shell.railSearch}));}catch(e){}
+  state.view=view;if(entityTab)state.shell.entityTab=entityTab;
+  state.importResults=null;renderAll();
+  try{window.scrollTo(0,state.shell.scrollByView[view]||0);}catch(e){}}
+
 function missionControlHtml(){
   var tabs=[["nav-characters","♟ Characters",state.view==="roster"||state.view==="character"],
     ["nav-ensembles","👥 Ensembles",state.view==="ensembles"||state.view==="ensemble"],
@@ -14651,6 +14817,11 @@ var actions={
       state.collSearch="";state.importResults=null;
     }
     renderAll();window.scrollTo(0,0);},
+  "shell-overview":function(){shellNavigate("overview");},
+  "shell-entities":function(){shellNavigate("entities");},
+  "shell-art":function(){shellNavigate("art-department");},
+  "shell-audit":function(){shellNavigate("audit-settings");},
+  "entity-tab":function(el){shellNavigate("entities",el.getAttribute("data-id"));},
   "nav-characters":function(){
     state.universeFilter="all";state.retrieval.universe="all";
     state.coverage.universe="all";setUniverseTab("characters");
@@ -16519,6 +16690,11 @@ document.addEventListener("click",function(ev){
 });
 var searchTimer=null,rosterTimer=null,collTimer=null;
 document.addEventListener("input",function(ev){
+  if(ev.target&&ev.target.id==="rail-search"){
+    state.shell.railSearch=ev.target.value;
+    var pos=ev.target.selectionStart;renderAll();
+    var box=$("rail-search");if(box){box.focus();try{box.setSelectionRange(pos,pos);}catch(e){}}
+    return;}
   if(ev.target.id==="global-search"){
     state.retrieval.query=ev.target.value;
     state.retrieval.limit=120;
@@ -17025,7 +17201,7 @@ window.AnansiGallery={state:state,renderAll:renderAll,newCatalogue:newCatalogue,
   changeAssetCategory:changeAssetCategory,changeReferenceCategory:changeReferenceCategory,
   trashSummary:trashSummary,clearDeletedRecords:clearDeletedRecords,
   clearDeletedProjects:clearDeletedProjects,assetPromptLightHtml:assetPromptLightHtml,
-  sidebarHtml:sidebarHtml,sortedUniverses:sortedUniverses,
+  sidebarHtml:sidebarHtml,overviewCounts:overviewCounts,overviewHtml:overviewHtml,shellTopbarHtml:shellTopbarHtml,libraryRailHtml:libraryRailHtml,entitiesHtml:entitiesHtml,shellNavigate:shellNavigate,sortedUniverses:sortedUniverses,
   universeTabsHtml:universeTabsHtml,
   universeTabCounts:universeTabCounts,collectionListHtml:collectionListHtml,
   collectionListTitle:collectionListTitle,rosterTitle:rosterTitle,
