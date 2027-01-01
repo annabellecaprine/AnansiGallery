@@ -223,7 +223,16 @@ main{padding:20px 22px 64px;min-width:0}
 
 /* character detail */
 .detail-head{display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin-bottom:6px}
-.detail-head h1{flex:1 1 240px}
+.detail-head h1{flex:1 1 240px;min-width:0}
+/* G2 header portrait: cover stays a constrained thumbnail in flow.
+   Bare .imgbox has no img sizing rule (only scoped variants do), so
+   an unconstrained cover img renders at natural size and paints over
+   the rail, tabs, and chips. Never absolute/full-bleed. */
+.detail-cover{width:56px;height:56px;flex:0 0 56px;display:flex;align-items:center;
+  justify-content:center;overflow:hidden;border-radius:10px;background:#100c1a;
+  border:1px solid var(--line);font-size:1.4rem}
+.detail-cover img{width:100%;height:100%;min-width:0;object-fit:cover;
+  object-position:center top;display:block}
 .panel{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:18px;margin:16px 0}
 .panel h2{font-size:1.05rem}
 .bridge-setup{border:1px solid var(--line2);border-radius:12px;padding:12px 14px;margin:12px 0;background:var(--panel2)}
@@ -8349,7 +8358,7 @@ function characterHtml(){
   var cover=coverAsset(ch);
   var forgeUuid=(ch.forgeIdentity&&ch.forgeIdentity.uuid)||ch.forgeIdentityId||"";
   var h='<div class="detail-head"><button type="button" class="ghost small" data-action="back-roster">← Characters</button>'+
-    '<span class="imgbox" style="width:56px;height:56px;display:flex;align-items:center;justify-content:center">'+
+    '<span class="detail-cover">'+
     (cover?thumbImgHtml(cover,ch.name+" cover"):"👤")+'</span>'+
     '<h1>'+esc(ch.name)+(ch.alias?' <span class="muted" style="font-size:1.05rem">/ '+esc(ch.alias)+'</span>':"")+'</h1>';
   if(ch.priority&&ch.priority!=="Normal")h+='<span class="badge'+(ch.priority==="High"?" high":"")+'">'+

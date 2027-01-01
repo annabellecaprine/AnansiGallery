@@ -179,4 +179,23 @@ test("section save patch: wardrobe-only values retain forms/identity", () => {
     "outfits retained on appearance-only save");
 });
 
+test("header cover constrained portrait, never full-bleed overlay", () => {
+  state.characterUi.tab = "artwork";
+  const h = AG.characterHtml();
+  assert(h.includes('<span class="detail-cover">'),
+    "header cover uses constrained class");
+  assert(!h.includes('class="imgbox" style="width:56px'),
+    "no bare imgbox header cover (unconstrained img overflow)");
+  const css = html.match(/\.detail-cover\{[^}]+\}/)[0];
+  assert(/width:56px/.test(css) && /height:56px/.test(css) &&
+    /flex:0 0 56px/.test(css) && /overflow:hidden/.test(css),
+    "portrait box fixed size, clipped, in flow");
+  assert(!/position:\s*(absolute|fixed)/.test(css),
+    "cover never absolute/full-bleed overlay");
+  const imgCss = html.match(/\.detail-cover img\{[^}]+\}/)[0];
+  assert(/width:100%/.test(imgCss) && /height:100%/.test(imgCss) &&
+    /object-fit:cover/.test(imgCss),
+    "cover img fills portrait box only");
+});
+
 console.log(passed + " passed");
