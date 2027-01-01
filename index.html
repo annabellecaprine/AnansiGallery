@@ -3909,6 +3909,27 @@ function shellSectionForView(view){
   if(view==="wardrobe")return "wardrobe";
   if(["art-department","builder","queue","inbox"].indexOf(view)>=0)return "art-department";
   return "audit-settings";}
+/* Missing-prompt unit (fix Jan 1, 2027): records needing prompt work,
+   matching promptProgress/prompt-light semantics — a character/project
+   counts once when it has primary art and any primary asset lacks prompt
+   text; manual override wins; no-art and reference-only records excluded.
+   NOT every blank-prompt asset (inbox/unplaced/reference assets inflated
+   the Overview count to 245). */
+function promptNeedsRecordCount(c){
+  c=c||cat();
+  var byId={};(c.assets||[]).forEach(function(a){byId[a.id]=a;});
+  var total=0;
+  [["character",c.characters||[]],["project",c.projects||[]]].forEach(function(pair){
+    pair[1].forEach(function(rec){
+      var primaries=(c.placements||[]).filter(function(pl){
+        return pl.collectionType===pair[0]&&pl.collectionId===rec.id&&pl.isPrimary;});
+      if(!primaries.length)return;
+      var derived=primaries.every(function(pl){var a=byId[pl.assetId];
+        return a&&String(a.prompt||"").trim();})?"done":"needs";
+      var status=(rec.promptStatusOverride==="done"||rec.promptStatusOverride==="needs")
+        ?rec.promptStatusOverride:derived;
+      if(status==="needs")total++;});});
+  return total;}
 function overviewCounts(c){
   c=c||cat();
   var chars=c.characters||[],placements=c.placements||[],assets=c.assets||[];
@@ -3934,7 +3955,7 @@ function overviewCounts(c){
     review:(typeof state!=="undefined"&&state.generation&&state.generation.ledger&&Array.isArray(state.generation.ledger.takes))
       ?state.generation.ledger.takes.filter(function(t){return t.status==="pending"||!t.status;}).length:null,
     knownIssues:chars.filter(function(ch){return ch.knownGenerationIssues;}).length,
-    missingPrompts:assets.filter(function(a){return !(a.prompt||"").trim();}).length,
+    missingPrompts:promptNeedsRecordCount(c),
     profileReview:profile};}
 function countText(v){return v===null||v===undefined?"— unavailable":String(v);}
 function shellTopbarHtml(){
@@ -3968,7 +3989,7 @@ function overviewHtml(){
   overviewCard("nav-queue","🎨 Art Department",['Queued builds <span class="big">'+n.queued+'</span>',
     'Takes to review <b>'+countText(n.review)+'</b>'])+
   overviewCard("nav-issues","⚠ Attention",['Known generation issues <b>'+n.knownIssues+'</b>',
-    'Missing prompts <b>'+n.missingPrompts+'</b>',
+    '● Records needing prompt <b>'+n.missingPrompts+'</b> <span class="muted">(characters/projects)</span>',
     'Profile readiness review <b>'+countText(n.profileReview)+'</b>'])+
   '</div>';}
 function entitiesHtml(){
@@ -18310,7 +18331,7 @@ window.AnansiGallery={state:state,renderAll:renderAll,newCatalogue:newCatalogue,
   changeAssetCategory:changeAssetCategory,changeReferenceCategory:changeReferenceCategory,
   trashSummary:trashSummary,clearDeletedRecords:clearDeletedRecords,
   clearDeletedProjects:clearDeletedProjects,assetPromptLightHtml:assetPromptLightHtml,
-  sidebarHtml:sidebarHtml,overviewCounts:overviewCounts,overviewHtml:overviewHtml,shellTopbarHtml:shellTopbarHtml,libraryRailHtml:libraryRailHtml,entitiesHtml:entitiesHtml,shellNavigate:shellNavigate,sortedUniverses:sortedUniverses,
+  sidebarHtml:sidebarHtml,overviewCounts:overviewCounts,promptNeedsRecordCount:promptNeedsRecordCount,overviewHtml:overviewHtml,shellTopbarHtml:shellTopbarHtml,libraryRailHtml:libraryRailHtml,entitiesHtml:entitiesHtml,shellNavigate:shellNavigate,sortedUniverses:sortedUniverses,
   ensembleHtml:ensembleHtml,ensembleUiFor:ensembleUiFor,memberRecordsOf:memberRecordsOf,
   institutionById:institutionById,institutionsHtml:institutionsHtml,
   institutionHtml:institutionHtml,institutionUiFor:institutionUiFor,
