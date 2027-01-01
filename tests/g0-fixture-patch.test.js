@@ -81,7 +81,7 @@ test("fixture validates, normalizes, canaries survive round-trip", () => {
 test("Appearance-only save (outfits unmounted) retains outfits", () => {
   const { profile, cats } = heroProfile();
   const edited = plain(profile.forms);
-  edited[0].traits.find(r => r.id === "trait-hair").long = "long auburn hair";
+  edited[0].traits.find(r => r.id === "AG-TRAIT-HAIR").long = "long auburn hair";
   const out = AG.mergePromptProfilePatch(profile,
     { forms: edited, appearance: "edited prose" }, cats);
   assert.strictEqual(out.outfits.length, 2, "outfits not erased");
@@ -96,7 +96,7 @@ test("Wardrobe-only save (forms unmounted) retains forms/traits", () => {
   edited[0].description = "edited costume description";
   const out = AG.mergePromptProfilePatch(profile, { outfits: edited }, cats);
   assert.strictEqual(out.forms.length, 2, "forms not erased");
-  assert.strictEqual(out.forms[0].traits.length, 9);
+  assert.strictEqual(out.forms[0].traits.length, 10);
   assert.strictEqual(out.outfits[0].description, "edited costume description");
   assert.ok(out.appearance.length > 0, "appearance not blanked");
 });
@@ -109,7 +109,7 @@ test("filtered subset save retains hidden outfits and forms", () => {
   assert.deepStrictEqual(plain(out.outfits.map(o => o.id)),
     ["o-hero-costume", "o-hero-civilian"]);
   assert.deepStrictEqual(plain(out.forms.map(f => f.id)),
-    ["form-base", "form-transformed"]);
+    ["AG-FORM-BASE", "form-transformed"]);
 });
 
 test("explicit delete IDs remove exactly the named records", () => {
@@ -120,9 +120,9 @@ test("explicit delete IDs remove exactly the named records", () => {
       deleteFormIds: ["form-transformed"],
       deleteTraitIds: ["trait-custom-1"] }, cats);
   assert.deepStrictEqual(plain(out.outfits.map(o => o.id)), ["o-hero-costume"]);
-  assert.deepStrictEqual(plain(out.forms.map(f => f.id)), ["form-base"]);
+  assert.deepStrictEqual(plain(out.forms.map(f => f.id)), ["AG-FORM-BASE"]);
   assert.ok(!out.forms[0].traits.some(r => r.id === "trait-custom-1"));
-  assert.strictEqual(out.forms[0].traits.length, 8);
+  assert.strictEqual(out.forms[0].traits.length, 9);
 });
 
 test("empty patch preserves whole profile incl. canaries", () => {

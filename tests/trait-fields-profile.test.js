@@ -179,10 +179,10 @@ async function waitFor(fn, what) {
     assert.strictEqual(prof.signature, legacy.signature);
     assert.strictEqual(prof.palette, legacy.palette);
     assert.strictEqual(prof.forms.length, 1);
-    assert.strictEqual(prof.forms[0].id, "form-base");
+    assert.strictEqual(prof.forms[0].id, "AG-FORM-BASE");
     assert.strictEqual(prof.forms[0].name, "Base");
     assert.deepStrictEqual(plain(prof.forms[0].traits.map(r => r.trait)),
-      ["Age", "Skin", "Face", "Eyes", "Hair", "Build", "Signature", "Palette"]);
+      ["Age", "Skin", "Face", "Eyes", "Hair", "Build", "Signature", "Palette", "Actor anchor"]);
     assert.strictEqual(AG.traitRowForKey(prof.forms[0], "signature").short,
       "golden R emblem");
     assert.strictEqual(AG.traitRowForKey(prof.forms[0], "palette").long,

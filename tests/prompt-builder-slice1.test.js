@@ -225,8 +225,8 @@ async function test(name, fn) { await fn(); passed++; console.log("ok - " + name
     const h = AG.promptProfileHtml(state.cat.characters[0]);
     assert(h.includes('id="trait-fields"') && h.includes("Tall blonde"));
     assert(h.includes("Descriptor Short") && h.includes("Descriptor Long"));
-    assert(h.includes('data-trait-id="trait-signature"') &&
-      h.includes('data-trait-id="trait-palette"'));
+    assert(h.includes('data-trait-id="AG-TRAIT-SIGNATURE"') &&
+      h.includes('data-trait-id="AG-TRAIT-PALETTE"'));
     assert(!h.includes("pp-attire-"), "per-category attire fields replaced by outfits");
     assert(h.includes('data-outfit-card') && h.includes('data-outfit-id="out-1"'));
     assert(h.includes('data-outfit-field="name"') && h.includes('value="Classic"'));

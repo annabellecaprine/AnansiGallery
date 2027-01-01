@@ -132,7 +132,7 @@ async function test(name, fn) {
       assert.deepStrictEqual(obj.characters[0].promptProfile.futureProfile, { keep: true });
       assert.strictEqual(obj.characters[0].promptProfile.forms[0].futureForm, "f");
       assert.strictEqual(obj.characters[0].promptProfile.forms[0].traits
-        .find(r => r.id === "trait-age").futureTrait, "t");
+        .find(r => r.id === "AG-TRAIT-AGE").futureTrait, "t");
       assert.strictEqual(obj.characters[0].promptProfile.outfits[0].futureOutfit, "o");
       assert.strictEqual(obj.characterCategories[0].futureLink, "cc");
       assert.strictEqual(obj.recipes[0].futureRecipe, "r");

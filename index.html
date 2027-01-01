@@ -517,6 +517,24 @@ function esc(s){return String(s==null?"":s).replace(/[&<>"']/g,function(c){
   return {"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c];});}
 function uid(){if(window.crypto&&crypto.randomUUID)return crypto.randomUUID();
   return "id-"+Date.now().toString(36)+"-"+Math.random().toString(36).slice(2,10);}
+/* G0.4 AG- prefixed IDs (Jan 1, 2027): Gallery-minted record IDs
+   carry the AG prefix so a reported ID names its origin tool.
+   Standard trait/form IDs are stable constants; custom records mint
+   AG-<shortuuid>; legacy index-based IDs upgrade deterministically
+   (same legacy ID -> same AG ID, idempotent across normalize). */
+function mintAgId(){return "AG-"+uid().replace(/-/g,"").slice(0,8).toUpperCase();}
+function legacyAgId(seed){
+  var h=2166136261,str=String(seed||"");
+  for(var i=0;i<str.length;i++){h^=str.charCodeAt(i);h=Math.imul(h,16777619);}
+  return "AG-"+(h>>>0).toString(36).toUpperCase().padStart(7,"0");}
+function isLegacyTraitId(id){return /^trait-.+-\d+$/.test(String(id||""));}
+function isLegacyFormId(id){return /^form-\d+$/.test(String(id||""));}
+function profileNeedsAgMigration(profile){
+  if(!profile||typeof profile!=="object")return false;
+  return (profile.forms||[]).some(function(f){
+    if(f.id==="form-base"||isLegacyFormId(f.id))return true;
+    return (f.traits||[]).some(function(r){
+      return /^trait-/.test(String(r.id||""));});});}
 /* SAFETY-PURE-START: pure logic pinned by tests/safety.test.js. No DOM,
    no filesystem, no catalogue-global access in this section. */
 function slugify(s){return String(s||"").toLowerCase().normalize("NFKD").replace(/[\u0300-\u036f]/g,"")
@@ -883,7 +901,7 @@ var state={
     polishBrief:"",polishStatus:"",polishProposal:null,polishBusy:false},
   wardrobeUi:{query:"",scope:"all",categoryId:"all",layout:"list"},
   profileAudit:{search:"",filter:"all",feedback:""},
-  profileFormByCharacter:{},traitProposalDismissed:{},
+  profileFormByCharacter:{},traitProposalDismissed:{},profileDrafts:{},wardrobeDraft:null,
   inbox:{selected:{},lastClickedId:null,sort:"date",mode:"grid",seqIndex:0,
     assign:{destType:"character",characterId:"",categoryId:"",recipeId:null,prompt:"",search:"",
       ensembleId:"",projectId:"",ensSearch:"",projSearch:""},
@@ -1181,30 +1199,37 @@ function legacyOutfits(attireByCategory,groomingByCategory,categoryDefs,existing
    Shazam can add forms. Legacy appearance/signature/palette remain
    as a Base-form mirror for back-compat; they are not destroyed. */
 var STANDARD_TRAITS=[
-  {key:"age",id:"trait-age",trait:"Age",
+  {key:"age",id:"AG-TRAIT-AGE",legacyId:"trait-age",trait:"Age",
     shortPlaceholder:"adult woman, mid-20s",
     longPlaceholder:"adult woman in her mid-20s with mature facial structure"},
-  {key:"skin",id:"trait-skin",trait:"Skin",
+  {key:"skin",id:"AG-TRAIT-SKIN",legacyId:"trait-skin",trait:"Skin",
     shortPlaceholder:"warm olive skin",
     longPlaceholder:"warm olive complexion with golden undertones"},
-  {key:"face",id:"trait-face",trait:"Face",
+  {key:"face",id:"AG-TRAIT-FACE",legacyId:"trait-face",trait:"Face",
     shortPlaceholder:"strong jaw, high cheekbones",
     longPlaceholder:"angular face, strong jaw, high cheekbones, thick brows"},
-  {key:"eyes",id:"trait-eyes",trait:"Eyes",
+  {key:"eyes",id:"AG-TRAIT-EYES",legacyId:"trait-eyes",trait:"Eyes",
     shortPlaceholder:"emerald-green eyes",
     longPlaceholder:"vivid emerald-green eyes under thick straight brows"},
-  {key:"hair",id:"trait-hair",trait:"Hair",
+  {key:"hair",id:"AG-TRAIT-HAIR",legacyId:"trait-hair",trait:"Hair",
     shortPlaceholder:"short jet-black hair",
     longPlaceholder:"short, neatly styled jet-black hair"},
-  {key:"build",id:"trait-build",trait:"Build",
+  {key:"build",id:"AG-TRAIT-BUILD",legacyId:"trait-build",trait:"Build",
     shortPlaceholder:"compact athletic build",
     longPlaceholder:"compact, lean martial artist's physique with athletic shoulders"},
-  {key:"signature",id:"trait-signature",trait:"Signature",
+  {key:"signature",id:"AG-TRAIT-SIGNATURE",legacyId:"trait-signature",trait:"Signature",
     shortPlaceholder:"gold star earring",
     longPlaceholder:"small gold star earring, visible in every image"},
-  {key:"palette",id:"trait-palette",trait:"Palette",
+  {key:"palette",id:"AG-TRAIT-PALETTE",legacyId:"trait-palette",trait:"Palette",
     shortPlaceholder:"crimson, gold, black",
-    longPlaceholder:"crimson-red, antique gold, and black color palette"}];
+    longPlaceholder:"crimson-red, antique gold, and black color palette"},
+  /* Actor anchor added G0.4: bee popup row exists Forge-side; Gallery
+     now carries the matching standard row so the shape maps exactly.
+     Excluded from generated appearance prose like Signature/Palette. */
+  {key:"actor-anchor",id:"AG-TRAIT-ACTOR-ANCHOR",legacyId:"trait-actor-anchor",
+    trait:"Actor anchor",
+    shortPlaceholder:"resembles …",
+    longPlaceholder:"facial anchor resembling … (reference only)"}];
 function standardTraitDef(key){
   return STANDARD_TRAITS.filter(function(d){return d.key===key;})[0]||null;}
 function traitSlug(text){
@@ -1212,7 +1237,8 @@ function traitSlug(text){
     .replace(/[^a-z0-9]+/g,"-").replace(/^-+|-+$/g,"");}
 function standardTraitKeyForRow(row){
   if(!row||typeof row!=="object")return "";
-  var byId=STANDARD_TRAITS.filter(function(d){return d.id===row.id;})[0];
+  var byId=STANDARD_TRAITS.filter(function(d){
+    return d.id===row.id||d.legacyId===row.id;})[0];
   if(byId)return byId.key;
   var name=String(row.trait||"").trim().toLowerCase();
   var aliases={age:"age","age / adult anchor":"age",skin:"skin",
@@ -1220,7 +1246,8 @@ function standardTraitKeyForRow(row){
     eye:"eyes",hair:"hair",build:"build","build / body":"build",
     body:"build",signature:"signature","signature item / mark":"signature",
     palette:"palette","color palette":"palette",colours:"palette",
-    colors:"palette"};
+    colors:"palette","actor anchor":"actor-anchor",
+    "actor-anchor":"actor-anchor",anchor:"actor-anchor"};
   return aliases[name]||"";}
 function normalizeTraitRows(v){
   var rows=[],seenIds={},seenStandard={};
@@ -1233,8 +1260,9 @@ function normalizeTraitRows(v){
     var short=promptStr(r.short),long=promptStr(r.long);
     if(!key&&!trait.trim()&&!short.trim()&&!long.trim())return;
     var id=typeof r.id==="string"&&r.id.trim()?r.id.trim():"";
-    if(key&&(!id||id===standardTraitDef(key).id))id=standardTraitDef(key).id;
-    if(!id)id="trait-"+(traitSlug(trait)||"custom")+"-"+(index+1);
+    if(key)id=standardTraitDef(key).id;
+    else if(!id)id=legacyAgId("trait:"+(traitSlug(trait)||"custom")+"-"+(index+1));
+    else if(isLegacyTraitId(id))id=legacyAgId(id);
     var baseId=id,suffix=2;
     while(seenIds[id])id=baseId+"-"+(suffix++);
     seenIds[id]=true;
@@ -1262,7 +1290,7 @@ function generatedAppearanceProse(form){
     (Array.isArray(form)?form:[]);
   return traits.filter(function(r){
       var key=standardTraitKeyForRow(r);
-      return key!=="signature"&&key!=="palette";})
+      return key!=="signature"&&key!=="palette"&&key!=="actor-anchor";})
     .map(function(r){return traitDescriptor(r,"long");})
     .filter(Boolean).map(promptSentence).join(" ");}
 function normalizePromptForms(v,legacy){
@@ -1270,11 +1298,13 @@ function normalizePromptForms(v,legacy){
   var input=Array.isArray(v)?v.filter(function(f){
     return f&&typeof f==="object"&&!Array.isArray(f);}):[];
   if(!input.length)
-    input=[{id:"form-base",name:"Base",traits:[],
+    input=[{id:"AG-FORM-BASE",name:"Base",traits:[],
       appearanceProse:promptStr(legacy.appearance)}];
   var seen={},forms=input.map(function(f,index){
-    var id=typeof f.id==="string"&&f.id.trim()?f.id.trim():
-      (index===0?"form-base":"form-"+(index+1));
+    var id=typeof f.id==="string"&&f.id.trim()?f.id.trim():"";
+    if(id==="form-base"||(!id&&index===0))id="AG-FORM-BASE";
+    else if(isLegacyFormId(id))id=legacyAgId(id);
+    else if(!id)id=legacyAgId("form:"+(index+1)+":"+(f.name||""));
     var baseId=id,suffix=2;
     while(seen[id])id=baseId+"-"+(suffix++);
     seen[id]=true;
@@ -1317,7 +1347,7 @@ function formAppearanceText(form,mode){
   if(mode==="short"){
     var parts=(form.traits||[]).filter(function(r){
         var key=standardTraitKeyForRow(r);
-        return key!=="signature"&&key!=="palette";})
+        return key!=="signature"&&key!=="palette"&&key!=="actor-anchor";})
       .map(function(r){return traitDescriptor(r,"short");})
       .filter(Boolean);
     if(parts.length)return parts.map(promptSentence).join(" ");}
@@ -3978,6 +4008,9 @@ function libraryRailHtml(){
       (c.knownGenerationIssues?'<span class="badge issue">⚠ issue</span>':"")+'</button>';}).join("");
   return h;}
 function shellNavigate(view,entityTab){
+  /* G0.3: retain unsaved profile draft across navigation. */
+  try{var cur=state.characterId&&characterById(state.characterId);
+    if(cur)captureProfileDraft(cur);}catch(e){}
   try{state.shell.scrollByView[state.view]=(typeof window!=="undefined"&&window.scrollY)||0;
     if(typeof sessionStorage!=="undefined")sessionStorage.setItem("anansi-gallery-shell",JSON.stringify(
       {view:view,entityTab:entityTab||state.shell.entityTab,
@@ -5054,8 +5087,58 @@ function updateTraitFormPreview(card){
     var hintBox=rowEl.querySelector?rowEl.querySelector("[data-vague-hint]"):null;
     if(row&&hintBox)hintBox.innerHTML=vagueTraitHints(row).map(function(h){
       return '<p class="trait-hint">'+esc(h.message)+'</p>';}).join("");});}
+
+/* G0.3 per-record draft state (Jan 1, 2027): unsaved profile edits
+   live in a draft keyed by stable character ID (values carry stable
+   form/outfit/trait IDs), never only in the DOM. Dirty is visible
+   icon+text; Save commits through the G0.2 patch merge; Discard
+   restores stored values; navigation/tab switch retains the draft.
+   Deletion remains explicit delete IDs only — a draft never deletes
+   by absence. Drafts are session state, never catalogue data. */
+function draftClone(v){return v==null?v:JSON.parse(JSON.stringify(v));}
+function recordDraftFor(recordId,baseline){
+  if(!state.profileDrafts)state.profileDrafts={};
+  var d=state.profileDrafts[recordId];
+  if(!d){d={recordId:recordId,baseline:draftClone(baseline),
+    values:draftClone(baseline),dirty:false};
+    state.profileDrafts[recordId]=d;}
+  return d;}
+function updateRecordDraft(recordId,values){
+  var d=recordDraftFor(recordId,values);
+  d.values=draftClone(values);
+  d.dirty=JSON.stringify(d.values)!==JSON.stringify(d.baseline);
+  return d;}
+function discardRecordDraft(recordId){
+  if(state.profileDrafts)delete state.profileDrafts[recordId];}
+function commitRecordDraft(recordId){
+  var d=state.profileDrafts&&state.profileDrafts[recordId];
+  if(d){d.baseline=draftClone(d.values);d.dirty=false;}
+  return d||null;}
+function profileDraftBaseline(ch){
+  var prof=promptProfileOf(ch);
+  return {forms:draftClone(promptFormsOfProfile(prof)),
+    outfits:draftClone(prof.outfits||[])};}
+function captureProfileDraft(ch){
+  if(!ch||!document.querySelectorAll("[data-form-card]").length&&
+     !document.querySelectorAll("[data-outfit-card]").length)return null;
+  var d=recordDraftFor(ch.id,profileDraftBaseline(ch));
+  return updateRecordDraft(ch.id,collectPromptProfileValues());}
+function profileDraftStatusHtml(ch){
+  var d=state.profileDrafts&&state.profileDrafts[ch.id];
+  if(!d||!d.dirty)
+    return '<span class="muted small-text" data-draft-status>✓ No unsaved draft edits.</span>';
+  return '<span data-draft-status>● Unsaved draft edits retained for '+
+    esc(ch.name)+' — Save prompt profile to commit, or Discard draft.</span> '+
+    '<button type="button" class="ghost small" data-action="profile-draft-discard" '+
+    'data-id="'+esc(ch.id)+'">Discard draft</button>';}
 function promptProfileHtml(ch){
   var prof=promptProfileOf(ch);
+  var draft=state.profileDrafts&&state.profileDrafts[ch.id];
+  if(draft&&draft.dirty&&draft.values){
+    /* Retained draft wins over stored for display; catalogue is
+       untouched until explicit Save. */
+    prof=Object.assign({},prof,{forms:draft.values.forms||prof.forms,
+      outfits:draft.values.outfits||prof.outfits});}
   var cats=cat().categoryDefs.slice()
     .sort(function(x,y){return (x.sortOrder||0)-(y.sortOrder||0);});
   var filter=effectiveOutfitFilter(cats,prof.outfits);
@@ -5076,6 +5159,11 @@ function promptProfileHtml(ch){
     'prompts are not changed. Outfits: <strong>'+prof.outfits.length+'</strong>'+
     (defaultOutfit?' · ★ Default: <strong>'+esc(defaultOutfit.name.trim()||"Untitled outfit")+
       '</strong>':"")+'.</p>'+
+    (profileNeedsAgMigration(ch.promptProfile)
+      ?'<p data-ag-migration-warning>⚠ Legacy trait/form IDs will upgrade to '+
+       'AG- prefixed IDs on next save. Export a fresh backup first; '+
+       'no trait text, outfits, or unknown fields are lost in the upgrade.</p>'
+      :'')+
     '<div id="trait-fields"><h3>🧬 Trait fields</h3>'+
     '<p class="muted small-text">Everyone defaults to one <strong>Base</strong> form. '+
     'Use <strong>+ Add form</strong> only when the body actually changes — Billy vs Shazam, '+
@@ -5125,7 +5213,8 @@ function promptProfileHtml(ch){
   h+=applicableWardrobeHtml(ch);
   h+='<div class="btn-row"><button type="button" data-action="save-prompt-profile" data-id="'+
     esc(ch.id)+'">Save prompt profile</button>'+
-    '<span class="muted small-text" id="pp-feedback" role="status"></span></div></section>';
+    '<span class="muted small-text" id="pp-feedback" role="status"></span>'+
+    profileDraftStatusHtml(ch)+'</div></section>';
   return h;}
 /* Collect identity + every outfit card (including filter-hidden ones)
    from the DOM. root is injectable for tests; defaults to document. */
@@ -5184,7 +5273,15 @@ function mergeRecordsById(prior,submitted,deleteIds){
     seen[r.id]=true;out.push(r);});
   return out;}
 function mergePromptProfilePatch(priorProfile,values,categoryDefs){
-  values=values||{};
+  values=Object.assign({},values||{});
+  /* Explicit delete IDs may arrive in legacy form; translate to AG-. */
+  if(values.deleteFormIds)values.deleteFormIds=values.deleteFormIds.map(
+    function(id){return id==="form-base"?"AG-FORM-BASE":
+      isLegacyFormId(id)?legacyAgId(id):id;});
+  if(values.deleteTraitIds)values.deleteTraitIds=values.deleteTraitIds.map(
+    function(id){var d=STANDARD_TRAITS.filter(function(x){
+        return x.legacyId===id;})[0];
+      return d?d.id:isLegacyTraitId(id)?legacyAgId(id):id;});
   var prior=(priorProfile&&typeof priorProfile==="object"&&
     !Array.isArray(priorProfile))?priorProfile:{};
   function retained(list,deleteIds){
@@ -5301,7 +5398,7 @@ function saveOutfitChange(charId,values,message,outfitId,focusAction){
     showPromptProfileSaved(message,outfitId,focusAction);});}
 function profileValuesForm(values,formId){
   if(!values.forms||!values.forms.length)
-    values.forms=[{id:"form-base",name:"Base",traits:normalizeTraitRows([]),
+    values.forms=[{id:"AG-FORM-BASE",name:"Base",traits:normalizeTraitRows([]),
       appearanceProse:values.appearance||""}];
   return values.forms.filter(function(f){return f.id===formId;})[0]||
     values.forms[0];}
@@ -15406,10 +15503,19 @@ var actions={
       if(t2)t2.scrollIntoView({block:"center"});});},
   "save-prompt-profile":function(el){
     var ch=characterById(el.getAttribute("data-id"));if(!ch)return;
-    saveOutfitChange(ch.id,collectPromptProfileValues(),
-      "✓ Prompt profile saved.",null,null);},
+    var values=collectPromptProfileValues();
+    updateRecordDraft(ch.id,values);
+    saveOutfitChange(ch.id,values,
+      "✓ Prompt profile saved.",null,null).then(function(){
+        commitRecordDraft(ch.id);renderAll();});},
+  "profile-draft-discard":function(el){
+    var ch=characterById(el.getAttribute("data-id"));if(!ch)return;
+    discardRecordDraft(ch.id);renderAll();
+    var f=document.getElementById("pp-feedback");
+    if(f)f.textContent="✓ Draft discarded — stored profile restored.";},
   "profile-form-tab":function(el){
     var charId=el.getAttribute("data-id"),formId=el.getAttribute("data-form-id");
+    var tabCh=characterById(charId);if(tabCh)captureProfileDraft(tabCh);
     if(!state.profileFormByCharacter)state.profileFormByCharacter={};
     state.profileFormByCharacter[charId]=formId;
     Array.prototype.forEach.call(document.querySelectorAll("[data-form-card]"),
@@ -15433,7 +15539,7 @@ var actions={
       names[String(f.name||"").trim().toLowerCase()]=true;});
     var name="New form",n=2;
     while(names[name.toLowerCase()])name="New form "+(n++);
-    var form={id:uid(),name:name,traits:normalizeTraitRows([]),
+    var form={id:mintAgId(),name:name,traits:normalizeTraitRows([]),
       appearanceProse:""};
     values.forms.push(form);
     if(!state.profileFormByCharacter)state.profileFormByCharacter={};
@@ -15480,7 +15586,7 @@ var actions={
       names[String(r.trait||"").trim().toLowerCase()]=true;});
     var name="Custom trait",n=2;
     while(names[name.toLowerCase()])name="Custom trait "+(n++);
-    form.traits.push({id:uid(),trait:name,short:"",long:""});
+    form.traits.push({id:mintAgId(),trait:name,short:"",long:""});
     saveTraitChange(ch.id,values,
       "✓ Custom trait added — prompt profile saved.");},
   "trait-delete":function(el){
@@ -16756,9 +16862,15 @@ document.addEventListener("input",function(ev){
      ev.target.id.indexOf("builder-")===0)syncBuilderFromDom();
   if(ev.target.getAttribute&&
      (ev.target.getAttribute("data-trait-field")||
-      ev.target.getAttribute("data-form-field"))){
+      ev.target.getAttribute("data-form-field")||
+      ev.target.getAttribute("data-outfit-field"))){
     var traitCard=ev.target.closest?ev.target.closest("[data-form-card]"):null;
-    if(traitCard)updateTraitFormPreview(traitCard);}
+    if(traitCard)updateTraitFormPreview(traitCard);
+    var draftCh=state.characterId&&characterById(state.characterId);
+    if(draftCh){var dd=captureProfileDraft(draftCh);
+      var ds=document.querySelector("[data-draft-status]");
+      if(ds&&dd&&dd.dirty)ds.textContent=
+        "● Unsaved draft edits retained — Save prompt profile to commit, or Discard draft.";}}
   if(ev.target.id==="wardrobe-search"){
     state.wardrobeUi.query=ev.target.value;
     applyWardrobeFilter();}
@@ -17246,6 +17358,10 @@ window.AnansiGallery={state:state,renderAll:renderAll,newCatalogue:newCatalogue,
   promptProfileOf:promptProfileOf,promptProfileHtml:promptProfileHtml,
   savePromptProfile:savePromptProfile,mergePromptProfilePatch:mergePromptProfilePatch,
   mergeWardrobePatch:mergeWardrobePatch,mergeRecordsById:mergeRecordsById,
+  mintAgId:mintAgId,legacyAgId:legacyAgId,profileNeedsAgMigration:profileNeedsAgMigration,
+  recordDraftFor:recordDraftFor,updateRecordDraft:updateRecordDraft,
+  discardRecordDraft:discardRecordDraft,commitRecordDraft:commitRecordDraft,
+  captureProfileDraft:captureProfileDraft,profileDraftStatusHtml:profileDraftStatusHtml,
   normalizePromptOutfits:normalizePromptOutfits,
   normalizeOutfitTags:normalizeOutfitTags,legacyOutfits:legacyOutfits,
   outfitMatchesFilter:outfitMatchesFilter,
