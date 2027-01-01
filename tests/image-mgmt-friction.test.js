@@ -104,15 +104,21 @@ state.characterId = "c1"; state.categoryId = "cat-costume"; state.view = "charac
 let passed = 0;
 function test(name, fn) { fn(); passed++; console.log("ok - " + name); }
 
-test("character page: sticky actions + all-images editor above record panel", () => {
+test("character page: G2 header + Artwork default, no stacked editors", () => {
   const h = AG.characterHtml();
   assert(h.includes('class="detail-actions"'), "sticky action bar");
-  assert(h.includes("Edit images &amp; prompts"), "jump to images");
-  assert(h.indexOf('id="all-images"') > 0, "all-images section");
-  assert(h.indexOf('id="all-images"') < h.indexOf('id="character-record"'),
-    "images before record — no scroll to bottom");
-  assert(h.indexOf('id="all-images"') < h.indexOf('id="category-section"'),
-    "images before category tabs/import");
+  assert(h.includes("Import Art") && h.includes("Build Prompt") &&
+    h.includes("Edit Record"), "header actions");
+  assert(h.includes('data-action="character-tab" data-tab="artwork"'),
+    "Artwork tab");
+  assert(!h.includes('id="all-images"'),
+    "batch editor is a mode, not always open");
+  assert(!h.includes('id="prompt-profile"'),
+    "appearance/wardrobe not stacked under artwork");
+  assert(!h.includes('id="character-record"'),
+    "Edit Record on demand");
+  assert(h.includes("Copy Prompt") && h.includes("Edit Prompt"),
+    "per-asset prompt actions");
 });
 
 test("all categories together: labels, inline prompts, category dropdowns, lights", () => {
@@ -132,7 +138,9 @@ test("all categories together: labels, inline prompts, category dropdowns, light
 });
 
 test("import panel says NEW files and points at category dropdown", () => {
+  state.characterUi.importOpen = true;
   const h = AG.characterHtml();
+  state.characterUi.importOpen = false;
   assert(h.includes("Import NEW image files into Dana / Costume"), "import heading");
   assert(h.includes("do not re-import it"), "anti-confusion note");
   assert(h.includes("Choose new image files to import"), "button label");

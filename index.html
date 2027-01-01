@@ -902,6 +902,7 @@ var state={
   wardrobeUi:{query:"",scope:"all",categoryId:"all",layout:"list"},
   profileAudit:{search:"",filter:"all",feedback:""},
   profileFormByCharacter:{},traitProposalDismissed:{},profileDrafts:{},wardrobeDraft:null,
+  characterUi:{characterId:null,tab:"artwork",wardrobeScope:"personal",editPrompts:false,importOpen:false,editRecordOpen:false},
   inbox:{selected:{},lastClickedId:null,sort:"date",mode:"grid",seqIndex:0,
     assign:{destType:"character",characterId:"",categoryId:"",recipeId:null,prompt:"",search:"",
       ensembleId:"",projectId:"",ensSearch:"",projSearch:""},
@@ -4995,6 +4996,7 @@ function traitFormHtml(ch,form,selected,formCount){
     'data-modified-indicator>'+(modified
       ?"◐ Appearance prose modified from trait boxes / legacy prose — boxes and prose differ."
       :"✓ Appearance prose matches generated trait prose.")+'</p></div></div>'+
+    '<details data-form-collapsed><summary>▸ Form traits — open to edit Trait | Short | Long</summary>'+
     '<div class="trait-table-wrap"><table class="trait-table"><thead><tr>'+
     '<th>Trait</th><th>Descriptor Short <span class="faint">(ensemble)</span></th>'+
     '<th>Descriptor Long <span class="faint">(single portrait)</span></th>'+
@@ -5008,7 +5010,7 @@ function traitFormHtml(ch,form,selected,formCount){
     (formCount>1?'<button type="button" class="danger small" '+
       'data-action="profile-form-delete" data-id="'+esc(ch.id)+
       '" data-form-id="'+esc(form.id)+'">🗑 Delete form…</button>':"")+
-    '</div>'+
+    '</div></details>'+
     '<div class="trait-generated"><strong>Generated appearance prose</strong> '+
     '<span class="faint">(from Long descriptors, Short as fallback; Signature/Palette stay separate)</span>'+
     '<p class="small-text" data-generated-prose>'+
@@ -5122,7 +5124,16 @@ function captureProfileDraft(ch){
   if(!ch||!document.querySelectorAll("[data-form-card]").length&&
      !document.querySelectorAll("[data-outfit-card]").length)return null;
   var d=recordDraftFor(ch.id,profileDraftBaseline(ch));
-  return updateRecordDraft(ch.id,collectPromptProfileValues());}
+  var values=collectPromptProfileValues();
+  /* G2 tab split: a section that is not mounted contributes its
+     retained draft/baseline records, never an empty list — absent
+     is not deleted, in drafts exactly as in saves. */
+  var prior=(d.dirty&&d.values)?d.values:d.baseline;
+  if(!document.querySelectorAll("[data-form-card]").length)
+    values.forms=draftClone(prior.forms||[]);
+  if(!document.querySelectorAll("[data-outfit-card]").length)
+    values.outfits=draftClone(prior.outfits||[]);
+  return updateRecordDraft(ch.id,values);}
 function profileDraftStatusHtml(ch){
   var d=state.profileDrafts&&state.profileDrafts[ch.id];
   if(!d||!d.dirty)
@@ -5131,7 +5142,7 @@ function profileDraftStatusHtml(ch){
     esc(ch.name)+' — Save prompt profile to commit, or Discard draft.</span> '+
     '<button type="button" class="ghost small" data-action="profile-draft-discard" '+
     'data-id="'+esc(ch.id)+'">Discard draft</button>';}
-function promptProfileHtml(ch){
+function promptProfileHtml(ch,section){
   var prof=promptProfileOf(ch);
   var draft=state.profileDrafts&&state.profileDrafts[ch.id];
   if(draft&&draft.dirty&&draft.values){
@@ -5150,7 +5161,13 @@ function promptProfileHtml(ch){
   var defaultOutfit=prof.outfits.filter(function(o){return o.default;})[0]||null;
   var forms=promptFormsOfProfile(prof);
   var selectedFormId=selectedProfileFormId(ch,forms);
-  var h='<section class="panel" id="prompt-profile"><h2>✎ Prompt profile — reusable components</h2>'+
+  var showAppearance=!section||section==="appearance";
+  var showWardrobe=!section||section==="wardrobe";
+  var scope=state.characterUi&&state.characterUi.characterId===ch.id
+    ?state.characterUi.wardrobeScope:"personal";
+  var h='<section class="panel" id="prompt-profile"><h2>'+
+    (section==="appearance"?"🧬 Appearance":section==="wardrobe"
+      ?"👕 Wardrobe":"✎ Prompt profile — reusable components")+'</h2>'+
     '<p class="muted small-text" style="margin-top:0">Identity pieces the Prompt Builder '+
     'will assemble. <strong>Trait boxes describe the person/base</strong> — Bruce Wayne, '+
     'not Batman — and populate appearance prose. <strong>Outfits describe the role</strong>: '+
@@ -5164,7 +5181,7 @@ function promptProfileHtml(ch){
        'AG- prefixed IDs on next save. Export a fresh backup first; '+
        'no trait text, outfits, or unknown fields are lost in the upgrade.</p>'
       :'')+
-    '<div id="trait-fields"><h3>🧬 Trait fields</h3>'+
+    (showAppearance?'<div id="trait-fields"><h3>🧬 Trait fields</h3>'+
     '<p class="muted small-text">Everyone defaults to one <strong>Base</strong> form. '+
     'Use <strong>+ Add form</strong> only when the body actually changes — Billy vs Shazam, '+
     'shapeshifters, armored transformations. Standard trait rows are where the readiness '+
@@ -5181,7 +5198,32 @@ function promptProfileHtml(ch){
     traitMigrationProposalHtml(ch,prof,selectedFormId)+
     forms.map(function(form){
       return traitFormHtml(ch,form,form.id===selectedFormId,forms.length);}).join("")+
-    '</div>';
+    '</div>':"");
+  if(showAppearance&&section==="appearance"){
+    h+='<div class="check-row"><input type="checkbox" id="ch-issues"'+
+      (ch.knownGenerationIssues?" checked":"")+
+      '><label for="ch-issues">⚠ Known Generation Issues</label></div>';
+    if(ch.knownGenerationIssues)
+      h+='<div class="issue-note"><strong>⚠ Known generation issues</strong> — see notes below.</div>';
+    h+='<div class="field"><label for="ch-issue-notes">Generation issue notes '+
+      '<span class="faint">(kept even if the flag is cleared)</span></label>'+
+      '<textarea id="ch-issue-notes" rows="3" '+
+      'placeholder="What fails, on which model, what workaround worked…">'+
+      esc(ch.generationIssueNotes||"")+'</textarea></div>'+
+      '<div class="btn-row"><button type="button" class="secondary small" '+
+      'data-action="save-generation-issues" data-id="'+esc(ch.id)+
+      '">Save generation issues</button>'+
+      '<span class="muted small-text" id="ch-issues-feedback" role="status"></span></div>';}
+  if(showWardrobe&&section==="wardrobe"){
+    h+='<div class="tabs" role="tablist" aria-label="Wardrobe scopes">'+
+      [["personal","👤 Personal"],["ensemble","👥 Ensemble"],
+       ["universal","🌐 Universal"]].map(function(sc){
+        return '<button type="button" role="tab" aria-selected="'+
+          (scope===sc[0])+'" class="tab'+(scope===sc[0]?" active":"")+
+          '" data-action="character-wardrobe-scope" data-scope="'+sc[0]+
+          '">'+(scope===sc[0]?"✓ ":"")+sc[1]+'</button>';}).join("")+'</div>';}
+  var showPersonal=showWardrobe&&(!section||scope==="personal");
+  if(showPersonal){
   h+='<h3 style="margin:18px 0 4px">👕 Outfits ('+prof.outfits.length+')</h3>'+
     '<div class="btn-row"><button type="button" class="secondary small" data-action="outfit-add" data-id="'+
     esc(ch.id)+'">+ Add outfit</button>'+
@@ -5209,8 +5251,12 @@ function promptProfileHtml(ch){
   /* Hidden (filtered-out) cards stay in the DOM so saving collects them too. */
   prof.outfits.forEach(function(o){
     var vi=visible.indexOf(o);
-    h+=outfitCardHtml(ch,o,cats,filter,vi,visible.length);});
-  h+=applicableWardrobeHtml(ch);
+    h+=outfitCardHtml(ch,o,cats,filter,vi,visible.length);});}
+  if(!section)h+=applicableWardrobeHtml(ch);
+  else if(section==="wardrobe"&&scope==="ensemble")
+    h+=applicableWardrobeHtml(ch,"team");
+  else if(section==="wardrobe"&&scope==="universal")
+    h+=applicableWardrobeHtml(ch,"universal");
   h+='<div class="btn-row"><button type="button" data-action="save-prompt-profile" data-id="'+
     esc(ch.id)+'">Save prompt profile</button>'+
     '<span class="muted small-text" id="pp-feedback" role="status"></span>'+
@@ -5253,8 +5299,16 @@ function collectPromptProfileValues(root){
       signature:formTraitText(base,"signature","long",""),
       palette:formTraitText(base,"palette","long",""),
       forms:forms,outfits:outfits};}
-  return {appearance:val("pp-appearance"),signature:val("pp-signature"),
-    palette:val("pp-palette"),outfits:outfits};}
+  /* G2: unmounted Appearance contributes nothing — omitted keys
+     retain stored identity in the patch merge, never blank it. */
+  var legacy={outfits:outfits};
+  if(root.getElementById&&root.getElementById("pp-appearance"))
+    legacy.appearance=val("pp-appearance");
+  if(root.getElementById&&root.getElementById("pp-signature"))
+    legacy.signature=val("pp-signature");
+  if(root.getElementById&&root.getElementById("pp-palette"))
+    legacy.palette=val("pp-palette");
+  return legacy;}
 /* G0 section-patch merge (Jan 1, 2027): absent != deleted. A save
    naming only one section (Appearance tab, Wardrobe scope tab, a
    filtered subset) must never erase records that were simply not
@@ -5428,9 +5482,9 @@ function wardrobeOwnerLabel(o){
   (o.universeIds||[]).forEach(function(id){
     var u=universeById(id);names.push(u?u.name+" (universe)":"⚠ unknown universe ("+id+")");});
   return names.join(", ");}
-function applicableWardrobeHtml(ch){
+function applicableWardrobeHtml(ch,onlyScope){
   var entries=availableOutfitsForCharacter(ch)
-    .filter(function(e){return e.scope!=="character";});
+    .filter(function(e){return e.scope!=="character"&&(!onlyScope||e.scope===onlyScope);});
   var cats=cat().categoryDefs||[];
   function catLabel(id){
     var found=null;
@@ -5450,7 +5504,7 @@ function applicableWardrobeHtml(ch){
   if(!entries.length)
     return h+'<p class="muted small-text">○ No shared wardrobe applies yet — '+
       'add universal or team outfits in the Wardrobe view.</p>';
-  ["team","universal"].forEach(function(scope){
+  (onlyScope?[onlyScope]:["team","universal"]).forEach(function(scope){
     var group=entries.filter(function(e){return e.scope===scope;});
     if(!group.length)return;
     h+='<h4 style="margin:14px 0 8px">'+wardrobeScopeLabel(scope)+' ('+group.length+')</h4>';
@@ -8150,61 +8204,22 @@ function showWardrobeSaved(message,outfitId){
 function saveWardrobeChange(values,message,outfitId,deleteIds){
   return saveWardrobe(values,deleteIds).then(function(){
     showWardrobeSaved(message,outfitId);});}
-function characterHtml(){
-  var ch=characterById(state.characterId);
-  var cats=assignedCategories(ch.id);
-  /* An unassigned category may be the active tab (arrived from Coverage):
-     navigation never assigns it — the first placement/import does. */
-  if(!state.categoryId||!categoryById(state.categoryId))
-    state.categoryId=cats.length?cats[0].id:null;
-  var activeAssigned=cats.some(function(c){return c.id===state.categoryId;});
-  var tabCats=activeAssigned||!state.categoryId?cats:cats.concat([categoryById(state.categoryId)]);
-  var activeCat=state.categoryId?categoryById(state.categoryId):null;
-  var u=ch.universeId?universeById(ch.universeId):null;
-  var h='<div class="detail-head"><button type="button" class="ghost small" data-action="back-roster">← Characters</button>'+
-    '<h1>'+esc(ch.name)+(ch.alias?' <span class="muted" style="font-size:1.05rem">/ '+esc(ch.alias)+'</span>':"")+'</h1>';
-  if(ch.priority&&ch.priority!=="Normal")h+='<span class="badge'+(ch.priority==="High"?" high":"")+'">'+
-    (ch.priority==="High"?"▲":"▼")+" "+esc(ch.priority)+" priority</span>";
-  h+=promptDetailHtml("character",ch);
-  h+='</div><p class="muted" style="margin:0">'+esc(u?u.name:"Unassigned universe")+'</p>';
-  h+='<div class="detail-actions" role="navigation" aria-label="Character page actions">'+
-    '<strong class="grow">'+esc(ch.name)+'</strong>'+
-    '<button type="button" class="secondary small" data-action="jump-to" data-target="all-images">🖼 Edit images &amp; prompts</button>'+
-    '<button type="button" class="secondary small" data-action="jump-to" data-target="category-section">⬇ Import new image files</button>'+
-    '<button type="button" class="secondary small" data-action="jump-to" data-target="prompt-profile">✎ Prompt profile</button>'+
-    '<button type="button" class="secondary small" data-action="open-builder" data-id="'+esc(ch.id)+'">🧩 Build prompt</button>'+
-    '<button type="button" class="ghost small" data-action="jump-to" data-target="character-record">✎ Character record</button></div>';
-  h+=allImagesHtml(ch);
-  h+=promptProfileHtml(ch);
-
-  /* edit panel */
-  h+='<section class="panel" id="character-record"><h2>Character record</h2><div class="grid3">'+
-    '<div class="field"><label for="ch-name">Name</label><input id="ch-name" value="'+esc(ch.name)+'"></div>'+
-    '<div class="field"><label for="ch-alias">Alias / hero name</label><input id="ch-alias" value="'+esc(ch.alias||"")+'"></div>'+
-    '<div class="field"><label for="ch-priority">Priority</label><select id="ch-priority">'+priorityOptions(ch.priority||"Normal")+'</select></div>'+
-    '</div><div class="field" style="max-width:340px"><label for="ch-universe">Universe</label>'+
-    '<select id="ch-universe">'+universeOptions(ch.universeId,true)+'</select></div>'+
-    '<div class="field"><label for="ch-base">Base Description <span class="faint">(durable visual traits for prompting)</span></label>'+
-    '<textarea id="ch-base" rows="4" placeholder="Complexion, hair, eyes, build, distinguishing features…">'+esc(ch.baseDescription||"")+'</textarea></div>'+
-    '<div class="check-row"><input type="checkbox" id="ch-issues"'+(ch.knownGenerationIssues?" checked":"")+'>'+
-    '<label for="ch-issues">⚠ Known Generation Issues</label></div>';
-  if(ch.knownGenerationIssues)h+='<div class="issue-note"><strong>⚠ Known generation issues</strong> — see notes below.</div>';
-  h+='<div class="field"><label for="ch-issue-notes">Generation issue notes <span class="faint">(kept even if the flag is cleared)</span></label>'+
-    '<textarea id="ch-issue-notes" rows="3" placeholder="What fails, on which model, what workaround worked…">'+esc(ch.generationIssueNotes||"")+'</textarea></div>'+
-    '<div class="check-row"><input type="checkbox" id="ch-move-files" checked>'+
-    '<label for="ch-move-files">Also move files when name or universe changes '+
-    '<strong>(will move '+scopeAssets("character",ch.id).length+' file(s))</strong> '+
-    '<span class="faint">(folder + name-derived filenames follow; failures are listed and left in place)</span></label></div>'+
-    '<div class="btn-row"><button type="button" data-action="save-character">Save character</button>'+
-    '<button type="button" class="secondary" data-action="copy-base">Copy Base Description</button>'+
-    '<span class="muted small-text" id="copy-base-feedback" role="status"></span>'+
-    '<button type="button" class="danger small" data-action="trash-scope" data-type="character" data-id="'+esc(ch.id)+
-    '">🗑 Trash all assets here…</button>'+
-    '<button type="button" class="danger small" data-action="delete-character" data-id="'+esc(ch.id)+
-    '"'+(state.maintenance.busy?" disabled":"")+'>🗑 Delete character…</button></div></section>';
-
-  /* category tabs */
-  h+='<div class="tabs" id="category-section" role="tablist" aria-label="Artwork categories">';
+/* G2 Character workspaces (Jan 1, 2027, Bradley-approved mockup):
+   header (Forge facts + record + issues) over Artwork (default) /
+   Appearance / Wardrobe / Related tabs. One home per job; the art
+   renders once; bulk mover lives in Inbox only; import is on
+   demand. Tab switch captures the profile draft first and never
+   mutates the catalogue. */
+function characterUiFor(ch){
+  if(!state.characterUi||state.characterUi.characterId!==ch.id)
+    state.characterUi={characterId:ch.id,tab:"artwork",
+      wardrobeScope:"personal",editPrompts:false,importOpen:false,
+      editRecordOpen:false};
+  if(["artwork","appearance","wardrobe","related"]
+      .indexOf(state.characterUi.tab)<0)state.characterUi.tab="artwork";
+  return state.characterUi;}
+function characterArtworkHtml(ch,cats,tabCats,activeCat,activeAssigned,ui){
+  var h='<div class="tabs" id="category-section" role="tablist" aria-label="Artwork categories">';
   tabCats.forEach(function(c){
     var unassigned=!cats.some(function(x){return x.id===c.id;});
     h+='<button type="button" role="tab" aria-selected="'+(c.id===state.categoryId)+'" class="tab'+
@@ -8218,57 +8233,154 @@ function characterHtml(){
       ?'<button type="button" class="tab danger" data-action="delete-category" data-id="'+esc(activeCat.id)+
         '" aria-label="Delete category '+esc(activeCat.label)+'"'+
         (state.maintenance.busy?" disabled":"")+'>🗑 Delete category…</button>':"")+'</div>';
-
-  if(activeCat){
+  if(!activeCat)
+    return h+'<div class="empty-state"><p>○ No categories yet — add one, then import art.</p></div>';
+  var assets=sortGridAssets(assetsIn(ch.id,activeCat.id),
+    "character:"+ch.id+":"+activeCat.id);
+  h+='<div class="btn-row"><button type="button" class="secondary small" '+
+    'data-action="character-toggle-import" aria-pressed="'+!!ui.importOpen+'">'+
+    (ui.importOpen?"▾ Import Art (open)":"⬇ Import Art")+'</button>'+
+    '<button type="button" class="secondary small" '+
+    'data-action="character-toggle-edit-prompts" aria-pressed="'+!!ui.editPrompts+'">'+
+    (ui.editPrompts?"✓ Edit Prompts mode":"✎ Edit Prompts")+'</button>'+
+    gridSortHtml("character:"+ch.id+":"+activeCat.id)+
+    '<span class="muted small-text" id="copy-asset-prompt-feedback" role="status"></span></div>';
+  if(ui.importOpen){
     h+=importPanelHtml(destDescriptor("character",ch.id,activeCat.id));
-    h+=importResultsHtml();
-    var bulkCtx={key:"character:"+ch.id+":"+activeCat.id,
-      label:ch.name+" / "+activeCat.label,sourceType:"character",
-      sourceId:ch.id,sourceCategoryId:activeCat.id,
-      universeId:ch.universeId||null};
-    var assets=sortGridAssets(assetsIn(ch.id,activeCat.id),bulkCtx.key);
-    h+=reassignResultsHtml();
-    h+=reassignBarHtml(bulkCtx,assets);
-    if(!assets.length){
-      h+='<div class="empty-state"><p>No '+esc(activeCat.label)+' art yet for '+esc(ch.name)+
-        '. Empty categories are fine — import when you have a batch.'+
-        (activeAssigned?"":" This category is not assigned yet; the first import or placement assigns it.")+
-        '</p></div>';
-    }else{
-      h+='<p class="muted small-text">☐ Select ticks an item for bulk reassign '+
-        '(Shift-click for a range, Ctrl/⌘-click to toggle). Clicking the image opens its preview. '+
-        gridSortHtml(bulkCtx.key)+'</p>'+
-        '<div class="thumb-grid">'+assets.map(function(a){
-          var p=primaryPlacement(a.id);
-          var sub=(p&&p.collectionType==="character"&&p.collectionId===ch.id&&
-              p.categoryId===activeCat.id)
-            ?"◆ Primary here":"↗ Reference — primary: "+(p?placementLabel(p):"none");
-          return bulkCardHtml(a,ch.coverAssetId,sub);}).join("")+'</div>';
-    }
-  }
-
-  /* ensemble membership + shared appearances (slice 3) */
+    h+=importResultsHtml();}
+  if(ui.editPrompts)return h+allImagesHtml(ch);
+  if(!assets.length){
+    h+='<div class="empty-state"><p>○ No '+esc(activeCat.label)+' art yet for '+esc(ch.name)+
+      '. Empty categories are fine — import when you have a batch.'+
+      (activeAssigned?"":" This category is not assigned yet; the first import or placement assigns it.")+
+      '</p><button type="button" class="secondary small" data-action="open-builder" data-id="'+
+      esc(ch.id)+'">🧩 Build Prompt</button></div>';
+    return h;}
+  h+='<div class="thumb-grid">'+assets.map(function(a){
+    var pl=primaryPlacement(a.id);
+    var sub=(pl&&pl.collectionType==="character"&&pl.collectionId===ch.id&&
+        pl.categoryId===activeCat.id)
+      ?"◆ Primary here":"↗ Reference — primary: "+(pl?placementLabel(pl):"none");
+    return '<div class="inbox-card">'+thumbHtml(a,ch.coverAssetId,sub)+
+      '<div class="btn-row"><button type="button" class="secondary small" '+
+      'data-action="copy-asset-prompt" data-id="'+esc(a.id)+'">Copy Prompt</button>'+
+      '<button type="button" class="ghost small" data-action="open-asset" data-id="'+
+      esc(a.id)+'">Edit Prompt</button></div></div>';}).join("")+'</div>';
+  return h;}
+function characterRelatedHtml(ch){
   var memberOf=ensemblesForCharacter(ch.id);
   var appearances=characterAppearances(ch.id);
-  h+='<div class="section-head"><h2>👥 Ensemble Appearances</h2></div>';
-  if(memberOf.length){
+  var h='<section class="panel"><h2>👥 Ensembles</h2>'+
+    '<p class="muted small-text">Membership and depicted cast are different things — '+
+    'changing a roster never rewrites historical image cast.</p>';
+  if(memberOf.length)
     h+='<p class="muted small-text" style="margin:4px 0">Member of:</p><div class="member-chips">'+
       memberOf.map(function(e){
         return '<span class="member-chip"><button type="button" class="chip-open" data-action="open-ensemble" '+
           'data-id="'+esc(e.id)+'">👥 '+esc(e.name)+'</button></span>';}).join("")+'</div>';
-  }
-  if(appearances.length){
+  else h+='<p class="muted small-text">○ Not a member of any ensemble.</p>';
+  h+='<h3>Depicted appearances ('+appearances.length+')</h3>';
+  if(appearances.length)
     h+='<p class="muted small-text">Shared artwork whose depicted cast includes '+esc(ch.name)+
-      ' — filed under its ensemble/project, shown here by reference. Click to open the same asset record.</p>'+
+      ' — filed under its ensemble/project, shown here by reference. Same asset record, no duplicate file.</p>'+
       '<div class="thumb-grid">'+appearances.map(function(a){
-        var p=primaryPlacement(a.id);
-        return thumbHtml(a,ch.coverAssetId,p?placementLabel(p):"");}).join("")+'</div>';
-  }else{
+        var pl=primaryPlacement(a.id);
+        return thumbHtml(a,ch.coverAssetId,pl?placementLabel(pl):"");}).join("")+'</div>';
+  else
     h+='<div class="empty-state"><p>No shared appearances yet. Ensemble art appears here when '+
       esc(ch.name)+' is in its depicted cast.</p></div>';
-  }
-  return h;
-}
+  var institutions=Array.isArray(cat().institutions)?cat().institutions:[];
+  var located=cat().assets.filter(function(a){
+    return a.locationId&&cat().assetCharacters.some(function(x){
+      return x.assetId===a.id&&x.characterId===ch.id;});});
+  h+='<h3>🏛 Institutions</h3>';
+  if(located.length)
+    h+='<div class="thumb-grid">'+located.map(function(a){
+      var inst=institutions.filter(function(i){return i.id===a.locationId;})[0];
+      return thumbHtml(a,ch.coverAssetId,
+        "🏛 "+(inst?inst.name:a.locationId));}).join("")+'</div>';
+  else
+    h+='<p class="muted small-text">○ No location-tagged artwork yet'+
+      (institutions.length?" — tag WHERE on the asset inspector.":
+        " — no institutions recorded yet.")+'</p>';
+  var cover=coverAsset(ch);
+  h+='<h3>🖼 Covers / Bio Art</h3>';
+  if(cover)
+    h+='<div class="thumb-grid">'+thumbHtml(cover,ch.coverAssetId,
+      "★ Cover"+(cover.hostedUrl?" · hosted":""))+'</div>';
+  else h+='<p class="muted small-text">○ No cover art yet.</p>';
+  return h+'</section>';}
+function characterEditRecordHtml(ch){
+  var forgeUuid=(ch.forgeIdentity&&ch.forgeIdentity.uuid)||
+    ch.forgeIdentityId||"";
+  return '<section class="panel" id="character-record"><h2>✎ Edit Record</h2><div class="grid3">'+
+    '<div class="field"><label for="ch-name">Name</label><input id="ch-name" value="'+esc(ch.name)+'"></div>'+
+    '<div class="field"><label for="ch-alias">Alias / hero name</label><input id="ch-alias" value="'+esc(ch.alias||"")+'"></div>'+
+    '<div class="field"><label for="ch-priority">Priority</label><select id="ch-priority">'+priorityOptions(ch.priority||"Normal")+'</select></div>'+
+    '</div><div class="field" style="max-width:340px"><label for="ch-universe">Universe</label>'+
+    '<select id="ch-universe">'+universeOptions(ch.universeId,true)+'</select></div>'+
+    '<div class="field"><label for="ch-forge-uuid">Forge identity UUID '+
+    '<span class="faint">(identity link; blank = unlinked)</span></label>'+
+    '<input id="ch-forge-uuid" value="'+esc(forgeUuid)+'" '+
+    'placeholder="ACS-…"></div>'+
+    '<div class="field"><label for="ch-base">Base Description <span class="faint">(durable visual traits for prompting)</span></label>'+
+    '<textarea id="ch-base" rows="4" placeholder="Complexion, hair, eyes, build, distinguishing features…">'+esc(ch.baseDescription||"")+'</textarea></div>'+
+    '<div class="check-row"><input type="checkbox" id="ch-move-files" checked>'+
+    '<label for="ch-move-files">Also move files when name or universe changes '+
+    '<strong>(will move '+scopeAssets("character",ch.id).length+' file(s))</strong> '+
+    '<span class="faint">(folder + name-derived filenames follow; failures are listed and left in place)</span></label></div>'+
+    '<div class="btn-row"><button type="button" data-action="save-character">Save character</button>'+
+    '<button type="button" class="secondary" data-action="copy-base">Copy Base Description</button>'+
+    '<span class="muted small-text" id="copy-base-feedback" role="status"></span>'+
+    '<button type="button" class="danger small" data-action="trash-scope" data-type="character" data-id="'+esc(ch.id)+
+    '">🗑 Trash all assets here…</button>'+
+    '<button type="button" class="danger small" data-action="delete-character" data-id="'+esc(ch.id)+
+    '"'+(state.maintenance.busy?" disabled":"")+'>🗑 Delete character…</button></div></section>';}
+function characterHtml(){
+  var ch=characterById(state.characterId);
+  var ui=characterUiFor(ch);
+  var cats=assignedCategories(ch.id);
+  if(!state.categoryId||!categoryById(state.categoryId))
+    state.categoryId=cats.length?cats[0].id:null;
+  var activeAssigned=cats.some(function(c){return c.id===state.categoryId;});
+  var tabCats=activeAssigned||!state.categoryId?cats:cats.concat([categoryById(state.categoryId)]);
+  var activeCat=state.categoryId?categoryById(state.categoryId):null;
+  var u=ch.universeId?universeById(ch.universeId):null;
+  var cover=coverAsset(ch);
+  var forgeUuid=(ch.forgeIdentity&&ch.forgeIdentity.uuid)||ch.forgeIdentityId||"";
+  var h='<div class="detail-head"><button type="button" class="ghost small" data-action="back-roster">← Characters</button>'+
+    '<span class="imgbox" style="width:56px;height:56px;display:flex;align-items:center;justify-content:center">'+
+    (cover?thumbImgHtml(cover,ch.name+" cover"):"👤")+'</span>'+
+    '<h1>'+esc(ch.name)+(ch.alias?' <span class="muted" style="font-size:1.05rem">/ '+esc(ch.alias)+'</span>':"")+'</h1>';
+  if(ch.priority&&ch.priority!=="Normal")h+='<span class="badge'+(ch.priority==="High"?" high":"")+'">'+
+    (ch.priority==="High"?"▲":"▼")+" "+esc(ch.priority)+" priority</span>";
+  h+=profileReadinessBadgeHtml(ch);
+  h+=promptDetailHtml("character",ch);
+  if(ch.knownGenerationIssues)
+    h+='<span class="badge issue">⚠ Known generation issues</span>';
+  h+='</div><p class="muted" style="margin:0">'+esc(u?u.name:"Unassigned universe")+
+    ' · '+(forgeUuid?"✓ Forge identity linked":"○ Forge identity unlinked")+
+    (ch.baseDescription?' · '+esc(ch.baseDescription):"")+'</p>';
+  h+='<div class="detail-actions" role="navigation" aria-label="Character actions">'+
+    '<strong class="grow">'+esc(ch.name)+'</strong>'+
+    '<button type="button" class="secondary small" data-action="character-import-art">⬇ Import Art</button>'+
+    '<button type="button" class="secondary small" data-action="open-builder" data-id="'+esc(ch.id)+'">🧩 Build Prompt</button>'+
+    '<button type="button" class="ghost small" data-action="character-edit-record" aria-pressed="'+
+    !!ui.editRecordOpen+'">✎ Edit Record</button></div>';
+  h+='<div class="tabs" role="tablist" aria-label="Character workspaces">'+
+    [["artwork","🖼 Artwork"],["appearance","🧬 Appearance"],
+     ["wardrobe","👕 Wardrobe"],["related","🔗 Related"]].map(function(t){
+      return '<button type="button" role="tab" aria-selected="'+(ui.tab===t[0])+
+        '" class="tab'+(ui.tab===t[0]?" active":"")+
+        '" data-action="character-tab" data-tab="'+t[0]+'">'+
+        (ui.tab===t[0]?"✓ ":"")+t[1]+'</button>';}).join("")+'</div>';
+  if(ui.editRecordOpen)h+=characterEditRecordHtml(ch);
+  if(ui.tab==="appearance")h+=promptProfileHtml(ch,"appearance");
+  else if(ui.tab==="wardrobe")h+=promptProfileHtml(ch,"wardrobe");
+  else if(ui.tab==="related")h+=characterRelatedHtml(ch);
+  else h+=characterArtworkHtml(ch,cats,tabCats,activeCat,activeAssigned,ui);
+  return h;}
+
 function thumbHtml(a,coverAssetId,sublabel,action){
   var h='<button type="button" class="thumb" data-action="'+(action||"open-asset")+
     '" data-id="'+esc(a.id)+'">'+
@@ -15021,6 +15133,7 @@ var actions={
        placement into it does (ensureDestCategory / addPlacement). */
     state.characterId=el.getAttribute("data-char");
     state.categoryId=el.getAttribute("data-cat");
+    state.characterUi=null;
     state.view="character";state.importResults=null;renderAll();
     var sec=$("category-section");
     if(sec&&sec.scrollIntoView)sec.scrollIntoView({block:"start"});
@@ -15263,6 +15376,7 @@ var actions={
   "add-character":function(){addCharacterDialog();},
   "save-character-new":function(el){createCharacterFromDialog(el.getAttribute("data-again")==="1");},
   "open-character":function(el){state.characterId=el.getAttribute("data-id");state.categoryId=null;
+    state.characterUi=null; /* G2: opening lands on Artwork */
     setUniverseTab("characters");
     state.view="character";state.importResults=null;renderAll();window.scrollTo(0,0);},
   "back-roster":function(){setUniverseTab("characters");state.view="roster";renderAll();},
@@ -15283,8 +15397,13 @@ var actions={
       clearOverride(okey);}
     var fields={name:name,alias:$("ch-alias").value.trim(),
       universeId:$("ch-universe").value||null,priority:$("ch-priority").value,
-      baseDescription:$("ch-base").value,knownGenerationIssues:$("ch-issues").checked,
-      generationIssueNotes:$("ch-issue-notes").value};
+      baseDescription:$("ch-base").value,
+      knownGenerationIssues:$("ch-issues")?$("ch-issues").checked:
+        !!ch.knownGenerationIssues,
+      generationIssueNotes:$("ch-issue-notes")?$("ch-issue-notes").value:
+        (ch.generationIssueNotes||""),
+      forgeUuid:$("ch-forge-uuid")?$("ch-forge-uuid").value.trim():
+        ((ch.forgeIdentity&&ch.forgeIdentity.uuid)||ch.forgeIdentityId||"")};
     var moveFiles=$("ch-move-files")&&$("ch-move-files").checked;
     var filingChanged=name!==ch.name||fields.universeId!==(ch.universeId||null);
     var oldName=ch.name;
@@ -15303,7 +15422,11 @@ var actions={
       ch.name=fields.name;ch.alias=fields.alias;ch.universeId=fields.universeId;
       ch.priority=fields.priority;ch.baseDescription=fields.baseDescription;
       ch.knownGenerationIssues=fields.knownGenerationIssues;
-      ch.generationIssueNotes=fields.generationIssueNotes;ch.updatedAt=nowIso();
+      ch.generationIssueNotes=fields.generationIssueNotes;
+      if(fields.forgeUuid)ch.forgeIdentity={uuid:fields.forgeUuid};
+      else delete ch.forgeIdentity;
+      delete ch.forgeIdentityId;
+      ch.updatedAt=nowIso();
     }).then(function(results){
       var lines=["✓ "+ch.name+" saved (revision "+cat().revision+")."];
       if(plans.length)lines.push(results.moved.length+" file(s) moved to the new folder.");
@@ -15488,10 +15611,55 @@ var actions={
       .catch(function(err){showBanner("bad","<p><strong>✕ Cast not updated:</strong> "+esc(errText(err))+"</p>");});},
   "cast-open-character":function(el){
     closeModal();state.characterId=el.getAttribute("data-id");state.categoryId=null;
+    state.characterUi=null;
     state.view="character";state.importResults=null;renderAll();window.scrollTo(0,0);},
   "jump-to":function(el){
     var t=document.getElementById(el.getAttribute("data-target"));
     if(t)t.scrollIntoView({behavior:"smooth",block:"start"});},
+  /* G2 character workspace tabs: capture draft before unmounting a
+     section; navigation itself never mutates the catalogue. */
+  "character-tab":function(el){
+    var ch=characterById(state.characterId);if(!ch)return;
+    captureProfileDraft(ch);
+    var ui=characterUiFor(ch);ui.tab=el.getAttribute("data-tab");
+    renderAll();},
+  "character-wardrobe-scope":function(el){
+    var ch=characterById(state.characterId);if(!ch)return;
+    captureProfileDraft(ch);
+    characterUiFor(ch).wardrobeScope=el.getAttribute("data-scope");
+    renderAll();},
+  "character-toggle-import":function(){
+    var ch=characterById(state.characterId);if(!ch)return;
+    var ui=characterUiFor(ch);ui.importOpen=!ui.importOpen;renderAll();},
+  "character-import-art":function(){
+    var ch=characterById(state.characterId);if(!ch)return;
+    captureProfileDraft(ch);
+    var ui=characterUiFor(ch);ui.tab="artwork";ui.importOpen=true;
+    renderAll();},
+  "character-toggle-edit-prompts":function(){
+    var ch=characterById(state.characterId);if(!ch)return;
+    var ui=characterUiFor(ch);ui.editPrompts=!ui.editPrompts;renderAll();},
+  "character-edit-record":function(){
+    var ch=characterById(state.characterId);if(!ch)return;
+    captureProfileDraft(ch);
+    var ui=characterUiFor(ch);ui.editRecordOpen=!ui.editRecordOpen;
+    renderAll();},
+  "copy-asset-prompt":function(el){
+    var a=assetById(el.getAttribute("data-id"));if(!a)return;
+    copyText(a.prompt||"",document.getElementById(
+      "copy-asset-prompt-feedback"),el);},
+  "save-generation-issues":function(el){
+    var ch=characterById(el.getAttribute("data-id"));if(!ch)return;
+    var flag=document.getElementById("ch-issues");
+    var notes=document.getElementById("ch-issue-notes");
+    mutate(function(){
+      ch.knownGenerationIssues=!!(flag&&flag.checked);
+      ch.generationIssueNotes=notes?notes.value:
+        (ch.generationIssueNotes||"");
+      ch.updatedAt=nowIso();}).then(function(){
+      renderAll();
+      var f=document.getElementById("ch-issues-feedback");
+      if(f)f.textContent="✓ Generation issues saved.";});},
   "save-inline-prompt":function(el){
     var a=assetById(el.getAttribute("data-id"));if(!a)return;
     var ta=document.getElementById("img-prompt-"+a.id);if(!ta)return;
@@ -15803,6 +15971,9 @@ var actions={
       el.getAttribute("data-cat"));},
   "builder-open-character":function(el){
     state.characterId=el.getAttribute("data-id");state.categoryId=null;
+    state.characterUi=null;
+    var bch=characterById(state.characterId);
+    if(bch)characterUiFor(bch).tab="appearance";
     state.view="character";state.importResults=null;renderAll();
     var sec=$("trait-fields")||$("prompt-profile");
     if(sec&&sec.scrollIntoView)sec.scrollIntoView({block:"start"});},
@@ -17308,7 +17479,9 @@ window.AnansiGallery={state:state,renderAll:renderAll,newCatalogue:newCatalogue,
   assetMatchesFilters:assetMatchesFilters,assetBreadcrumb:assetBreadcrumb,
   coverageColumns:coverageColumns,coverageCounts:coverageCounts,coverageRows:coverageRows,
   sortAssets:sortAssets,sortGridAssets:sortGridAssets,gridSortFor:gridSortFor,
-  characterCardHtml:characterCardHtml,rosterHtml:rosterHtml,characterHtml:characterHtml,
+  characterCardHtml:characterCardHtml,rosterHtml:rosterHtml,characterHtml:characterHtml,characterUiFor:characterUiFor,
+  characterArtworkHtml:characterArtworkHtml,characterRelatedHtml:characterRelatedHtml,
+  characterEditRecordHtml:characterEditRecordHtml,
   allImagesHtml:allImagesHtml,characterImageRows:characterImageRows,
   changeAssetCategory:changeAssetCategory,changeReferenceCategory:changeReferenceCategory,
   trashSummary:trashSummary,clearDeletedRecords:clearDeletedRecords,

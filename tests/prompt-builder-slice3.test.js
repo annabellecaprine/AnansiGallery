@@ -232,7 +232,7 @@ async function waitFor(fn, what) {
     assert(cov.includes("🧩 Build"), cov.slice(0, 400));
     state.characterId = "ch-dick"; state.categoryId = null;
     const chHtml = AG.characterHtml();
-    assert(chHtml.includes("🧩 Build prompt"), "character sticky entry");
+    assert(chHtml.includes("🧩 Build Prompt"), "character sticky entry");
     assert(AG.sidebarHtml().includes("🧩 Prompt Builder"), "sidebar entry");
   });
   await test("builder view: search, presets, live preview, count, missing fields", () => {

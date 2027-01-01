@@ -243,11 +243,15 @@ async function test(name, fn) { await fn(); passed++; console.log("ok - " + name
     assert(h.includes('data-action="save-prompt-profile"'));
     state.characterId = "ch1"; state.categoryId = "cat-costume";
     const page = AG.characterHtml();
-    assert(page.includes('id="prompt-profile"'), "section on character page");
-    assert(page.indexOf('id="all-images"') < page.indexOf('id="prompt-profile"') &&
-           page.indexOf('id="prompt-profile"') < page.indexOf('id="character-record"'),
-      "profile sits high on the page, not at the bottom");
-    assert(page.includes('data-target="prompt-profile"'), "sticky-bar jump button");
+    assert(page.includes('data-tab="appearance"') &&
+           page.includes('data-tab="wardrobe"'),
+      "profile lives in Appearance/Wardrobe tabs (G2)");
+    assert(!page.includes('id="prompt-profile"'),
+      "Artwork default does not stack the profile editor");
+    state.characterUi.tab = "appearance";
+    assert(AG.characterHtml().includes('id="prompt-profile"'),
+      "Appearance tab mounts the profile");
+    state.characterUi.tab = "artwork";
   });
 
   await test("recipe dialog exposes template fields", () => {
