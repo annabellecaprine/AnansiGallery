@@ -902,7 +902,7 @@ var state={
     castCharacterId:"",castSearch:"",sort:"newest",limit:120},
   coverage:{universe:"all",priority:"all",issuesOnly:false,sort:"missing"},
   importPanel:{recipeId:"",prompt:"",hostedUrl:"",rename:true,buildListId:""},
-  queue:{selected:{},filter:"all",buildListId:"all",feedback:"",editId:"",matchListId:"",editDraft:null,editFeedback:""},
+  queue:{selected:{},filter:"all",buildListId:"all",showArchived:false,feedback:"",editId:"",matchListId:"",editDraft:null,editFeedback:""},
   generation:{ledger:null,loadedRevision:null,feedback:"",health:"",busy:{},thumbUrls:{},config:null,adapter:null,registryEntry:null,batchId:null,batchCancelRequested:false,batchSummary:"",reviewTab:"pending",reviewSelected:{}},
   assetId:null, relinkAssetId:null, assetDraft:null,
   outfitFilter:"all", /* prompt-profile outfit list view filter: all|none|<categoryId> */
@@ -2523,7 +2523,7 @@ function normalizePlannedGenerations(v){
     ["characterId","categoryId","recipeId","outfitId","outfitScope","outfitKey","stubId","title",
      "posePresetId","settingPresetId","interactionPresetId","compositionPresetId",
      "ensembleId","projectId","buildListId","matchedAssetId","aspectRatio",
-     "formId","formName"]
+     "formId","formName","archivedAt"]
       .forEach(function(k){
         if(typeof r[k]==="string"&&r[k])rec[k]=r[k];});
     if(typeof r.customOutfit==="string"&&r.customOutfit.trim())rec.customOutfit=r.customOutfit;
@@ -2561,7 +2561,7 @@ function normalizePlannedGenerations(v){
        "outfitScope","outfitKey","posePresetId","settingPresetId",
        "interactionPresetId","compositionPresetId","ensembleId",
        "projectId","buildListId","matchedAssetId","aspectRatio","formId",
-       "formName","customOutfit","cast","stubId","title"]));});
+       "formName","customOutfit","cast","stubId","title","archivedAt"]));});
   return out;}
 
 /* G4 Intake stub repository: additive; absent in old catalogues
@@ -3976,7 +3976,7 @@ function overviewCounts(c){
       return Object.keys(set).length;})(),
     institutions:(c.institutions||[]).length,
     covers:coverShelfItems(c).length,
-    queued:(c.plannedGenerations||[]).filter(function(x){return x.status==="planned";}).length,
+    queued:(c.plannedGenerations||[]).filter(function(x){return x.status==="planned"&&!x.archivedAt;}).length,
     review:(typeof state!=="undefined"&&state.generation&&state.generation.ledger)
       ?(state.generation.ledger.generationTakes||[]).filter(function(t){return t.state==="pending-review";}).length:null,
     knownIssues:chars.filter(function(ch){return ch.knownGenerationIssues;}).length,
@@ -4048,7 +4048,8 @@ function artDeptCounts(){
     return states.indexOf(j.state)>=0;}).length;}
   return {openStubs:artStubs().filter(function(x){return x.status==="open";}).length,
     inbox:inboxCount(),
-    planned:queueItems().filter(function(r){return r.status==="planned";}).length,
+    planned:queueItems().filter(function(r){return r.status==="planned"&&!r.archivedAt;}).length,
+    archived:queueItems().filter(function(r){return !!r.archivedAt;}).length,
     queuedJobs:jobCount(["queued","submitting"]),
     runningJobs:jobCount(["running"]),
     failedJobs:jobCount(["failed","timed-out"]),
@@ -4073,7 +4074,7 @@ function artDeptTabsHtml(tab){
 function intakeStubsHtml(){
   var stubs=artStubs();
   var assets=(cat().assets||[]).slice(-40).reverse();
-  var queue=queueItems().slice(-40).reverse();
+  var queue=queueItems().filter(function(r){return !r.archivedAt;}).slice(-40).reverse();
   var h='<section class="panel"><h2>🎟 Intake stubs ('+
     stubs.filter(function(x){return x.status==="open";}).length+' open / '+
     stubs.length+' total)</h2>'+
@@ -4196,6 +4197,7 @@ function queueStateSummaryHtml(){
     '<span class="badge">✕ Failed: '+(ledgerLoaded?n.failedJobs:"— unavailable")+'</span>'+
     '<span class="badge">✓ Done jobs: '+(ledgerLoaded?n.doneJobs:"— unavailable")+'</span>'+
     '<span class="badge">✓ Pending takes: '+(n.pendingTakes===null?"— unavailable":n.pendingTakes)+'</span>'+
+    '<span class="badge">📦 Archived: '+n.archived+'</span>'+
     '</div><p class="muted small-text">Failed or cancelled jobs can be retried from their '+
     'queue item; running/queued jobs can be cancelled there. Manual copy/import stays available.</p></section>';}
 function generationCompareHtml(){
@@ -7122,7 +7124,8 @@ function queueItems(){
       return (a.sortOrder||0)-(b.sortOrder||0)||
         String(a.createdAt).localeCompare(String(b.createdAt));});}
 function queuePlannedCount(){
-  return queueItems().filter(function(r){return r.status==="planned";}).length;}
+  return queueItems().filter(function(r){
+    return r.status==="planned"&&!r.archivedAt;}).length;}
 function queueItemById(id){
   return queueItems().filter(function(r){return r.id===id;})[0]||null;}
 function queueLabel(r){
@@ -7140,6 +7143,58 @@ function queueStatusBadge(r){
   return r.status==="done"?'<span class="badge">✓ Done</span>'
     :r.status==="skipped"?'<span class="badge">⏭ Skipped</span>'
     :'<span class="badge prompt-needs">● Planned</span>';}
+/* Build Queue archive (Bradley Jan 1, 2027): done/skipped items and
+   items whose generation ended failed/cancelled/timed-out can be
+   archived — a flag (archivedAt), never a delete. Archived items
+   leave the default list and every active count; the Archived view
+   is the log, with Restore. Generation Review reads takes directly
+   and is unaffected. */
+function queueItemArchived(r){return !!(r&&r.archivedAt);}
+function queueItemArchivable(r){
+  if(!r||r.archivedAt)return false;
+  if(r.status==="done"||r.status==="skipped")return true;
+  var jobs=generationJobsForQueueItem(r.id);
+  var ended=jobs.some(function(j){
+    return ["failed","cancelled","timed-out"].indexOf(j.state)>=0;});
+  var active=jobs.some(function(j){
+    return ["queued","submitting","running"].indexOf(j.state)>=0;});
+  return ended&&!active;}
+function queueArchiveCounts(){
+  var items=queueItems();
+  return {active:items.filter(function(r){return !r.archivedAt;}).length,
+    archived:items.filter(function(r){return !!r.archivedAt;}).length,
+    archivable:items.filter(queueItemArchivable).length};}
+function archiveQueueItems(ids){
+  var targets=(ids||[]).filter(function(id){
+    return queueItemArchivable(queueItemById(id));});
+  if(!targets.length){
+    state.queue.feedback="○ Nothing archivable selected — only done, "+
+      "skipped, or failed/cancelled items archive; planned and running stay.";
+    renderAll();return Promise.resolve(null);}
+  return mutate(function(){
+    saveQueueItems(queueItems().map(function(r){
+      if(targets.indexOf(r.id)>=0)r.archivedAt=nowIso();return r;}));
+  }).then(function(){
+    targets.forEach(function(id){delete state.queue.selected[id];});
+    if(targets.indexOf(state.queue.editId)>=0){
+      state.queue.editId="";state.queue.editDraft=null;}
+    state.queue.feedback="📦 Archived "+targets.length+" queue item(s). "+
+      "Nothing deleted — find them under 📦 Archived, Restore brings them back.";
+    renderAll();return targets;});}
+function archiveAllCompletedQueueItems(){
+  return archiveQueueItems(queueItems().filter(queueItemArchivable)
+    .map(function(r){return r.id;}));}
+function restoreQueueItems(ids){
+  var targets=(ids||[]).filter(function(id){
+    return queueItemArchived(queueItemById(id));});
+  if(!targets.length)return Promise.resolve(null);
+  return mutate(function(){
+    saveQueueItems(queueItems().map(function(r){
+      if(targets.indexOf(r.id)>=0)delete r.archivedAt;return r;}));
+  }).then(function(){
+    state.queue.feedback="↩ Restored "+targets.length+
+      " queue item(s) to the active queue.";
+    renderAll();return targets;});}
 function queueSelectedIds(){
   return Object.keys(state.queue.selected).filter(function(id){
     return state.queue.selected[id]&&queueItemById(id);});}
@@ -7346,7 +7401,7 @@ function deleteBuildList(id){
    external generator. Planned items by default. */
 function exportBuildListText(listId,includeAll){
   var items=queueItems().filter(function(r){
-    return (listId==="all"||(listId==="none"?!r.buildListId
+    return !r.archivedAt&&(listId==="all"||(listId==="none"?!r.buildListId
       :r.buildListId===listId))&&(includeAll||r.status==="planned");});
   var l=listId&&listId!=="all"&&listId!=="none"?buildListById(listId):null;
   var head=(l?l.name:"Build queue")+" — "+items.length+" prompt(s)";
@@ -7856,6 +7911,8 @@ function generationBatchPlan(ids){
     seen[id]=true;
     var item=queueItemById(id);
     if(!item){skipped.push({queueItemId:id,reason:"queue item no longer exists"});return;}
+    if(item.archivedAt){
+      skipped.push({queueItemId:id,reason:"archived"});return;}
     if(item.status!=="planned"){
       skipped.push({queueItemId:id,reason:"not planned ("+item.status+")"});return;}
     var active=generationActiveJobForQueueItem(id);
@@ -8013,6 +8070,7 @@ function generateQueueItemsLocally(ids,options){
 function queueVisibleItems(){
   var q=state.queue;
   return queueItems().filter(function(r){
+    if(q.showArchived?!r.archivedAt:!!r.archivedAt)return false;
     if(q.filter!=="all"&&r.status!==q.filter)return false;
     if(q.buildListId==="none")return !r.buildListId;
     if(q.buildListId!=="all")return r.buildListId===q.buildListId;
@@ -8355,13 +8413,15 @@ function queueHtml(opts){
   opts=opts||{};
   var q=state.queue,items=queueItems(),lists=normalizeBuildLists(cat().buildLists);
   var counts={planned:0,done:0,skipped:0};
-  items.forEach(function(r){counts[r.status]++;});
+  items.forEach(function(r){if(!r.archivedAt)counts[r.status]++;});
+  var archiveCounts=queueArchiveCounts();
   var visible=queueVisibleItems();
   var sel=queueSelectedIds();
   var h='<div class="detail-head"><h1>📋 Build queue</h1>'+
     '<span class="badge prompt-needs">● '+counts.planned+' planned</span>'+
     '<span class="badge">✓ '+counts.done+' done</span>'+
-    '<span class="badge">⏭ '+counts.skipped+' skipped</span></div>'+
+    '<span class="badge">⏭ '+counts.skipped+' skipped</span>'+
+    '<span class="badge">📦 '+archiveCounts.archived+' archived</span></div>'+
     '<p class="muted" style="margin-top:0">Planned generations from the '+
     '🧩 Prompt Builder. Group them into named build lists, export clean '+
     'batch prompts, generate externally, then match imported images back '+
@@ -8373,7 +8433,7 @@ function queueHtml(opts){
   if(lists.length){
     h+='<ul class="builder-field-list">';
     lists.forEach(function(l){
-      var mine=items.filter(function(r){return r.buildListId===l.id;});
+      var mine=items.filter(function(r){return r.buildListId===l.id&&!r.archivedAt;});
       var planned=mine.filter(function(r){return r.status==="planned";}).length;
       h+='<li><strong>'+esc(l.name)+'</strong> · '+mine.length+' item(s) · '+
         planned+' planned '+
@@ -8401,7 +8461,16 @@ function queueHtml(opts){
     lists.map(function(l){
       return '<option value="'+esc(l.id)+'"'+(q.buildListId===l.id?" selected":"")+'>'+
         esc(l.name)+'</option>';}).join("")+'</select></label>'+
-    '<button type="button" class="secondary small" data-action="queue-export-list" data-id="'+esc(q.buildListId)+'">📋 Export visible prompts</button></div>';
+    '<button type="button" class="secondary small" data-action="queue-export-list" data-id="'+esc(q.buildListId)+'">📋 Export visible prompts</button>'+
+    '<button type="button" class="'+(q.showArchived?"secondary":"ghost")+
+    '" data-action="queue-toggle-archived" aria-pressed="'+!!q.showArchived+
+    '">📦 Archived ('+archiveCounts.archived+')</button>'+
+    '<button type="button" class="secondary small" data-action="queue-archive-all"'+
+    (archiveCounts.archivable?"":" disabled")+'>📦 Archive all completed ('+
+    archiveCounts.archivable+')</button></div>'+
+    (q.showArchived?'<p class="muted small-text">📦 Archived log — done, skipped, '+
+      'and failed/cancelled items kept for the record. Nothing here counts as '+
+      'active work; ↩ Restore returns an item to the queue.</p>':"");
   var selectedPlan=generationBatchPlan(sel);
   var visiblePlan=generationBatchPlan(visible.map(function(r){return r.id;}));
   var batchActive=!!state.generation.batchId;
@@ -8429,8 +8498,11 @@ function queueHtml(opts){
       '<input id="queue-delete-typed" placeholder="Type DELETE for bulk delete" aria-label="Type DELETE to confirm bulk delete">'+
       '<button type="button" class="danger small" data-action="queue-bulk-delete">🗑 Delete selected</button></div>';}
   if(!visible.length)
-    h+='<div class="empty-state"><p>○ Nothing here — save planned '+
-      'generations from the 🧩 Prompt Builder, or change the filter.</p></div>';
+    h+='<div class="empty-state"><p>'+(q.showArchived
+      ?'○ No archived items match — archive done or failed/cancelled items '+
+       'from the active queue and they will be logged here.'
+      :'○ Nothing here — save planned generations from the 🧩 Prompt Builder, '+
+       'or change the filter.')+'</p></div>';
   var candidates=queueMatchCandidates();
   visible.forEach(function(r,idx){
     var l=r.buildListId?buildListById(r.buildListId):null;
@@ -8439,6 +8511,7 @@ function queueHtml(opts){
       '<input type="checkbox" data-queue-select="'+esc(r.id)+'"'+
       (q.selected[r.id]?" checked":"")+' aria-label="Select queue item">'+
       '<strong class="grow">'+esc(queueLabel(r))+'</strong>'+queueStatusBadge(r)+
+      (r.archivedAt?'<span class="badge">📦 Archived '+esc(r.archivedAt)+'</span>':"")+
       (l?'<span class="badge">🗂 '+esc(l.name)+'</span>':"")+
       (matched?'<span class="badge">🔗 '+esc(matched.title)+'</span>':"")+
       '<button type="button" class="ghost small" data-action="queue-move" data-id="'+esc(r.id)+'" data-dir="-1" aria-label="Move up">↑</button>'+
@@ -8448,10 +8521,14 @@ function queueHtml(opts){
       (r.notes?'<p class="muted small-text">📝 '+esc(r.notes)+'</p>':"")+
       '<div class="btn-row">'+
       '<button type="button" class="secondary small" data-action="queue-copy" data-id="'+esc(r.id)+'">📋 Copy prompt</button>'+
-      '<button type="button" class="ghost small" data-action="queue-status" data-id="'+esc(r.id)+'" data-status="done">✓ Done</button>'+
-      '<button type="button" class="ghost small" data-action="queue-status" data-id="'+esc(r.id)+'" data-status="skipped">⏭ Skip</button>'+
-      '<button type="button" class="ghost small" data-action="queue-status" data-id="'+esc(r.id)+'" data-status="planned">● Re-plan</button>'+
-      '<button type="button" class="ghost small" data-action="queue-edit" data-id="'+esc(r.id)+'">✎ Edit</button>'+
+      (r.archivedAt
+        ?'<button type="button" class="secondary small" data-action="queue-restore" data-id="'+esc(r.id)+'">↩ Restore</button>'
+        :'<button type="button" class="ghost small" data-action="queue-status" data-id="'+esc(r.id)+'" data-status="done">✓ Done</button>'+
+         '<button type="button" class="ghost small" data-action="queue-status" data-id="'+esc(r.id)+'" data-status="skipped">⏭ Skip</button>'+
+         '<button type="button" class="ghost small" data-action="queue-status" data-id="'+esc(r.id)+'" data-status="planned">● Re-plan</button>'+
+         '<button type="button" class="ghost small" data-action="queue-edit" data-id="'+esc(r.id)+'">✎ Edit</button>'+
+         (queueItemArchivable(r)
+           ?'<button type="button" class="ghost small" data-action="queue-archive" data-id="'+esc(r.id)+'">📦 Archive</button>':""))+
       '<button type="button" class="ghost small" data-action="queue-delete" data-id="'+esc(r.id)+'">🗑 Delete</button></div>';
     if(q.editId===r.id){
       var draft=queueEditDraftFor(r);
@@ -17110,6 +17187,11 @@ var actions={
     deleteQueueItems(queueSelectedIds(),t?t.value.trim():"");},
   "queue-status":function(el){
     setQueueStatus([el.getAttribute("data-id")],el.getAttribute("data-status"));},
+  "queue-archive":function(el){archiveQueueItems([el.getAttribute("data-id")]);},
+  "queue-archive-all":function(){archiveAllCompletedQueueItems();},
+  "queue-restore":function(el){restoreQueueItems([el.getAttribute("data-id")]);},
+  "queue-toggle-archived":function(){
+    state.queue.showArchived=!state.queue.showArchived;renderAll();},
   "queue-move":function(el){
     moveQueueItem(el.getAttribute("data-id"),Number(el.getAttribute("data-dir")));},
   "queue-copy":function(el){
@@ -18733,7 +18815,7 @@ window.AnansiGallery={state:state,renderAll:renderAll,newCatalogue:newCatalogue,
   rejectPolishProposal:rejectPolishProposal,builderPolishHtml:builderPolishHtml,
   savePlannedGeneration:savePlannedGeneration,
   normalizeBuildLists:normalizeBuildLists,buildListById:buildListById,
-  queueItems:queueItems,queuePlannedCount:queuePlannedCount,
+  queueItems:queueItems,queuePlannedCount:queuePlannedCount,queueItemArchived:queueItemArchived,queueItemArchivable:queueItemArchivable,queueArchiveCounts:queueArchiveCounts,archiveQueueItems:archiveQueueItems,archiveAllCompletedQueueItems:archiveAllCompletedQueueItems,restoreQueueItems:restoreQueueItems,
   queueItemById:queueItemById,queueLabel:queueLabel,queueHtml:queueHtml,
   setQueueStatus:setQueueStatus,moveQueueItem:moveQueueItem,
   editQueueItem:editQueueItem,deleteQueueItems:deleteQueueItems,
