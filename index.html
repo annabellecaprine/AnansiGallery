@@ -880,7 +880,10 @@ var state={
   pendingEmptyTrash:null, pendingProjectDelete:null, pendingOverrides:{}, backupWarning:null,
   projectSelection:{selected:{},lastClickedId:null,visibleIds:[],busy:false},
   universeFilter:"all", universeTab:loadUniverseTab(), view:"overview", shell:{entityTab:"characters",railSearch:"",scrollByView:{}}, characterId:null, categoryId:null,
-  ensembleId:null, projectId:null, collSearch:"", memberSearch:"", castSearch:"",
+  ensembleId:null, projectId:null, institutionId:null, collSearch:"", memberSearch:"", castSearch:"",
+  ensembleUi:{ensembleId:null,tab:"artwork",importOpen:false},
+  institutionUi:{institutionId:null,tab:"artwork"},
+  coversUi:{filter:"all"},
   search:"", sort:"name", importResults:null, banner:null,
   gridSorts:loadGridSorts(), placementSearch:"",
   roster:{priority:"all",issuesOnly:false,missingCategoryId:"",dupOnly:false,promptOnly:false},
@@ -3002,8 +3005,15 @@ function promptProfileOf(ch){
 /* validateCatalogue lives in the SAFETY-PURE section above. */
 /* Backward-compatible/* Backward-compatible defaults, applied on every load/restore. */
 function normalizeCatalogue(c){
-  ["ensembles","projects","ensembleMembers","projectMembers","recentCharacterIds","recentEnsembleIds","recentProjectIds","trashedAssets","nearDupIgnore","dupNameIgnore","deletedRecords","deletedProjects"]
+  ["ensembles","projects","ensembleMembers","projectMembers","recentCharacterIds","recentEnsembleIds","recentProjectIds","trashedAssets","nearDupIgnore","dupNameIgnore","deletedRecords","deletedProjects","institutions"]
     .forEach(function(k){if(!Array.isArray(c[k]))c[k]=[];});
+  /* Entities slice: institutions additive — absent in old catalogues
+     becomes [], records/props keep unknown fields verbatim. */
+  c.institutions.forEach(function(r){
+    if(r.universeId===undefined)r.universeId=null;
+    if(r.description==null)r.description="";
+    if(r.coverAssetId===undefined)r.coverAssetId=null;
+    if(!Array.isArray(r.props))r.props=[];});
   c.ensembles.concat(c.projects).forEach(function(r){
     if(r.universeId===undefined)r.universeId=null;
     if(r.description==null)r.description="";
@@ -3840,6 +3850,7 @@ function renderAll(){renderToolbar();renderBanners();setSaveStatus();syncToolbar
      state.view==="ensemble"&&ensembleById(state.ensembleId)?collectionDetailHtml("ensemble",ensembleById(state.ensembleId)):
      state.view==="projects"?collectionListHtml("project"):
      state.view==="project"&&projectById(state.projectId)?collectionDetailHtml("project",projectById(state.projectId)):
+     state.view==="institution"&&institutionById(state.institutionId)?institutionHtml(institutionById(state.institutionId)):
      rosterHtml())+'</main></div>';
   loadThumbs();loadSeqImage();
 }
@@ -3886,7 +3897,7 @@ function connectHtml(){
    catalogue counts or explicit unavailable (null), never simulated. */
 function shellSectionForView(view){
   if(view==="overview")return "overview";
-  if(["entities","roster","character","ensembles","ensemble","projects","project"].indexOf(view)>=0)return "entities";
+  if(["entities","roster","character","ensembles","ensemble","projects","project","institution"].indexOf(view)>=0)return "entities";
   if(view==="wardrobe")return "wardrobe";
   if(["art-department","builder","queue","inbox"].indexOf(view)>=0)return "art-department";
   return "audit-settings";}
@@ -3909,8 +3920,8 @@ function overviewCounts(c){
     ensemblesWithArt:(function(){var set={};placements.forEach(function(pl){
       if(pl.collectionType==="ensemble")set[pl.collectionId]=true;});
       return Object.keys(set).length;})(),
-    institutions:Array.isArray(c.institutions)?c.institutions.length:null,
-    covers:Array.isArray(c.covers)?c.covers.length:(Array.isArray(c.coversBioArt)?c.coversBioArt.length:null),
+    institutions:(c.institutions||[]).length,
+    covers:coverShelfItems(c).length,
     queued:(c.plannedGenerations||[]).filter(function(x){return x.status==="planned";}).length,
     review:(typeof state!=="undefined"&&state.generation&&state.generation.ledger&&Array.isArray(state.generation.ledger.takes))
       ?state.generation.ledger.takes.filter(function(t){return t.status==="pending"||!t.status;}).length:null,
@@ -3961,16 +3972,8 @@ function entitiesHtml(){
       '" aria-pressed="'+(tab===t[0]?"true":"false")+'">'+t[1]+'</button>';}).join("")+'</div>';
   if(tab==="characters")return h+rosterHtml();
   if(tab==="ensembles")return h+collectionListHtml("ensemble");
-  if(tab==="institutions"){
-    var inst=cat().institutions;
-    if(!Array.isArray(inst))return h+'<div class="panel"><h2>🏛 Institutions</h2><p>— unavailable: no institution records in this catalogue yet. Place + props workspace arrives in a later slice; nothing was invented.</p></div>';
-    return h+'<div class="panel"><h2>🏛 Institutions ('+inst.length+')</h2>'+
-      (inst.length?inst.map(function(x){return '<div>🏛 <b>'+esc(x.name||x.id)+'</b>'+
-        (x.props?' · '+(x.props.length||0)+' prop(s)':"")+'</div>';}).join("")
-        :'<p class="muted">○ No institutions yet.</p>')+'</div>';}
-  var covers=cat().covers||cat().coversBioArt;
-  if(!Array.isArray(covers))return h+'<div class="panel"><h2>🖼 Covers / Bio Art</h2><p>— unavailable: reusable cover elements are not tracked as records yet. Existing cover art remains on its character/project; see Projects.</p><div class="btn-row"><button type="button" class="secondary small" data-action="nav-projects">🗂 Open Projects / collections</button></div></div>';
-  return h+'<div class="panel"><h2>🖼 Covers / Bio Art ('+covers.length+')</h2></div>';}
+  if(tab==="institutions")return h+institutionsHtml();
+  return h+coversHtml();}
 function artDepartmentHtml(){
   return '<h1>🎨 Art Department</h1><div class="entity-tabs">'+
     '<button type="button" class="ghost small" data-action="open-inbox">📥 Intake (Inbox)</button>'+
@@ -8657,7 +8660,395 @@ function characterOptionsHtml(excludeIds,search,placeholder){
       h+='<option value="'+esc(c.id)+'">'+esc(c.name+(c.alias?" / "+c.alias:"")+
         (u?" — "+u.name:" — Unassigned"))+'</option>';});
   return h;}
+/* ===== Entities workspaces: Ensemble / Institution / Covers =====
+   Bradley Dec 31, 2026: Ensemble = group-shot grouping (Forge link
+   optional), Institution = place + props with WHERE tagging,
+   Covers/Bio Art = reusable-elements shelf. Same grammar as G2
+   Character: detail-cover header, real tabs, Copy/Edit Prompt,
+   bulk mover Inbox only, absent != deleted, unknown fields kept. */
+function institutionById(id){
+  return (cat().institutions||[]).filter(function(r){return r.id===id;})[0]||null;}
+function memberRecordsOf(ensembleId){
+  return cat().ensembleMembers.filter(function(m){return m.ensembleId===ensembleId;})
+    .sort(function(a,b){return (a.sortOrder||0)-(b.sortOrder||0);});}
+function patchRecordFields(rec,patch){
+  Object.keys(patch||{}).forEach(function(k){rec[k]=patch[k];});return rec;}
+function createInstitutionRecord(name){
+  return {id:mintAgId(),name:String(name||"").trim(),universeId:null,
+    description:"",coverAssetId:null,props:[],identity:{}};}
+function locatedAssets(institutionId){
+  return cat().assets.filter(function(a){return a.locationId===institutionId;});}
+function entityTabsHtml(action,current,tabs,label){
+  return '<div class="tabs" role="tablist" aria-label="'+esc(label)+'">'+
+    tabs.map(function(t){
+      return '<button type="button" role="tab" aria-selected="'+(current===t[0])+
+        '" class="tab'+(current===t[0]?" active":"")+'" data-action="'+action+
+        '" data-tab="'+t[0]+'">'+(current===t[0]?"✓ ":"")+t[1]+'</button>';}).join("")+'</div>';}
+function entityAssetCardHtml(a,coverAssetId,sub){
+  return '<div class="inbox-card">'+thumbHtml(a,coverAssetId,sub)+
+    '<div class="btn-row"><button type="button" class="secondary small" '+
+    'data-action="copy-asset-prompt" data-id="'+esc(a.id)+'">Copy Prompt</button>'+
+    '<button type="button" class="ghost small" data-action="open-asset" data-id="'+
+    esc(a.id)+'">Edit Prompt</button></div></div>';}
+function entityArtGridHtml(assets,coverAssetId,subFor,emptyHtml){
+  if(!assets.length)return emptyHtml;
+  return '<div class="thumb-grid">'+assets.map(function(a){
+    return entityAssetCardHtml(a,coverAssetId,subFor?subFor(a):"");}).join("")+'</div>';}
+function identityFieldHtml(id,label,value,hint){
+  return '<div class="field"><label for="'+id+'">'+esc(label)+
+    (hint?' <span class="faint">'+esc(hint)+'</span>':"")+'</label>'+
+    '<textarea id="'+id+'" rows="3">'+esc(value||"")+'</textarea></div>';}
+
+function ensembleUiFor(rec){
+  if(!state.ensembleUi||state.ensembleUi.ensembleId!==rec.id)
+    state.ensembleUi={ensembleId:rec.id,tab:"artwork",importOpen:false};
+  if(["artwork","identity","members","wardrobe","related"]
+      .indexOf(state.ensembleUi.tab)<0)state.ensembleUi.tab="artwork";
+  return state.ensembleUi;}
+function ensembleHtml(rec){
+  var ui=ensembleUiFor(rec);
+  var u=rec.universeId?universeById(rec.universeId):null;
+  var assets=collectionAssets("ensemble",rec.id);
+  var cover=collectionCover(rec,"ensemble");
+  var forgeId=rec.forgeEnsembleId||rec.forgeIdentityId||"";
+  var h='<div class="detail-head"><button type="button" class="ghost small" '+
+    'data-action="back-ensembles">← Ensembles</button>'+
+    '<span class="detail-cover">'+(cover?thumbImgHtml(cover,rec.name+" cover"):"👥")+'</span>'+
+    '<h1>👥 '+esc(rec.name)+'</h1>'+
+    '<span class="badge">🖼 '+assets.length+' asset(s)</span>'+
+    '<span class="badge">👥 '+membersOf(rec.id).length+' member(s)</span></div>'+
+    '<p class="muted" style="margin:0">'+esc(u?u.name:"Unassigned universe")+
+    ' · '+(forgeId?"✓ Forge ensemble linked":"○ No Forge ensemble — group-shot grouping, link optional")+
+    (rec.description?' · '+esc(rec.description):"")+'</p>';
+  h+='<div class="detail-actions" role="navigation" aria-label="Ensemble actions">'+
+    '<strong class="grow">'+esc(rec.name)+'</strong>'+
+    '<button type="button" class="secondary small" data-action="ensemble-toggle-import" aria-pressed="'+
+    !!ui.importOpen+'">'+(ui.importOpen?"▾ Import Art (open)":"⬇ Import Art")+'</button>'+
+    '<button type="button" class="secondary small" data-action="open-builder-ensemble" data-id="'+
+    esc(rec.id)+'">🧩 Build Prompt</button>'+
+    '<button type="button" class="ghost small" data-action="edit-collection" data-kind="ensemble" data-id="'+
+    esc(rec.id)+'">✎ Edit Record</button>'+
+    '<button type="button" class="danger small" data-action="delete-collection" data-kind="ensemble" data-id="'+
+    esc(rec.id)+'">Delete ensemble…</button></div>';
+  h+=entityTabsHtml("ensemble-tab",ui.tab,
+    [["artwork","🖼 Artwork"],["identity","🎨 Identity"],["members","👥 Members"],
+     ["wardrobe","👕 Wardrobe"],["related","🔗 Related"]],"Ensemble workspaces");
+  h+='<span class="muted small-text" id="copy-asset-prompt-feedback" role="status"></span>';
+  if(ui.tab==="identity"){
+    h+='<section class="panel"><h2>🎨 Visual identity</h2>'+
+      '<p class="muted small-text">Palette, emblem and group look — what makes these '+
+      'group shots read as one pairing/team. Saving patches only these fields.</p>'+
+      identityFieldHtml("ens-identity-palette","Palette",rec.identityPalette,"colors that recur")+
+      identityFieldHtml("ens-identity-visual","Visual identity",rec.visualIdentity,"emblem, motifs, silhouette")+
+      identityFieldHtml("ens-identity-prose","Identity prose",rec.identityProse,"prompt-ready group description")+
+      '<div class="btn-row"><button type="button" data-action="save-ensemble-identity">Save identity</button>'+
+      '<span class="muted small-text" id="ensemble-identity-feedback" role="status"></span></div></section>';
+  }else if(ui.tab==="members"){
+    var records=memberRecordsOf(rec.id);
+    h+='<section class="panel"><h2>👥 Members</h2>'+
+      '<p class="muted small-text" style="margin-top:0">The roster. Membership ≠ depicted cast — '+
+      'changing this roster never rewrites the cast recorded on existing images.</p>';
+    if(records.length){
+      h+=records.map(function(m){
+        var c=characterById(m.characterId);if(!c)return "";
+        return '<div class="btn-row" data-member-row data-id="'+esc(c.id)+'">'+
+          '<button type="button" class="chip-open" data-action="open-character" data-id="'+
+          esc(c.id)+'">'+esc(c.name)+(c.alias?' <span class="muted">/ '+esc(c.alias)+'</span>':"")+'</button>'+
+          '<label>Role <input data-member-role data-id="'+esc(c.id)+'" value="'+
+          esc(m.role||"")+'" placeholder="e.g. leader"></label>'+
+          '<button type="button" class="chip-x" data-action="member-remove" data-id="'+esc(c.id)+
+          '" aria-label="Remove '+esc(c.name)+' from '+esc(rec.name)+'">✕</button></div>';}).join("")+
+        '<div class="btn-row"><button type="button" data-action="save-member-roles">Save roles</button>'+
+        '<span class="muted small-text" id="member-roles-feedback" role="status"></span></div>';
+    }else h+='<p class="muted">○ No members yet — add the roster below so imports default the cast correctly.</p>';
+    h+='<div class="picker-row">'+
+      '<input type="search" id="member-search" placeholder="Search characters…" value="'+
+      esc(state.memberSearch)+'" aria-label="Search characters to add as members">'+
+      '<select id="member-character" aria-label="Character to add as member">'+
+      characterOptionsHtml(records.map(function(m){return m.characterId;}),
+        state.memberSearch,"— Choose character —")+'</select>'+
+      '<input id="member-role" placeholder="Role (optional)" aria-label="New member role">'+
+      '<button type="button" class="secondary small" data-action="member-add">+ Add member</button></div>';
+    h+='<h3>Depicted cast on artwork</h3>';
+    var depicted=assets.filter(function(a){return castOf(a.id).length;});
+    if(depicted.length)
+      h+='<div class="thumb-grid">'+depicted.map(function(a){
+        return thumbHtml(a,rec.coverAssetId,
+          "🎭 "+castOf(a.id).map(function(c){return c.name;}).join(", "));}).join("")+'</div>';
+    else h+='<p class="muted small-text">○ No depicted cast recorded on ensemble artwork yet.</p>';
+    h+='</section>';
+  }else if(ui.tab==="wardrobe"){
+    var team=(cat().wardrobe||[]).filter(function(o){
+      return o.scope==="team"&&(o.ensembleIds||[]).indexOf(rec.id)>=0;});
+    var universal=(cat().wardrobe||[]).filter(function(o){return o.scope==="universal";});
+    function outfitRows(list,empty){
+      if(!list.length)return '<p class="muted small-text">'+empty+'</p>';
+      return list.map(function(o){
+        var shadow=o.scope==="universal"&&team.some(function(t){
+          return outfitNameKey(t.name)===outfitNameKey(o.name);});
+        return '<div class="panel"><b>'+esc(o.name||"Untitled outfit")+'</b>'+
+          (shadow?' <span class="badge">⚠ Shadowed by ensemble outfit</span>':"")+
+          '<p>'+esc(o.description||"○ No description yet.")+'</p></div>';}).join("");}
+    h+='<section class="panel"><h2>👕 Wardrobe</h2>'+
+      '<p class="muted small-text">Ensemble-scope outfits first; universal read-only here. '+
+      'Resolution: character &gt; ensemble &gt; universal, shadowing shown.</p>'+
+      '<h3>Ensemble ('+team.length+')</h3>'+outfitRows(team,"○ No ensemble outfits yet.")+
+      '<h3>Universal ('+universal.length+')</h3>'+outfitRows(universal,"○ No universal outfits yet.")+
+      '<div class="btn-row"><button type="button" class="secondary small" '+
+      'data-action="nav-wardrobe">👔 Manage wardrobe</button></div></section>';
+  }else if(ui.tab==="related"){
+    var located=assets.filter(function(a){return a.locationId;});
+    var memberIds=membersOf(rec.id).map(function(c){return c.id;});
+    var projects=(cat().projects||[]).filter(function(p){
+      return projectMembersOf(p.id).some(function(c){
+        return memberIds.indexOf(c.id)>=0;});});
+    h+='<section class="panel"><h2>🔗 Related</h2><h3>🏛 Institutions (WHERE)</h3>';
+    if(located.length)
+      h+='<div class="thumb-grid">'+located.map(function(a){
+        var inst=institutionById(a.locationId);
+        return thumbHtml(a,rec.coverAssetId,"🏛 "+(inst?inst.name:a.locationId));}).join("")+'</div>';
+    else h+='<p class="muted small-text">○ No location-tagged artwork yet — tag WHERE on the asset inspector.</p>';
+    h+='<h3>🖼 Cover</h3>'+(cover
+      ?'<div class="thumb-grid">'+thumbHtml(cover,rec.coverAssetId,"★ Ensemble cover")+'</div>'
+      :'<p class="muted small-text">○ No cover art yet.</p>');
+    h+='<h3>🗂 Projects sharing cast</h3>'+(projects.length
+      ?projects.map(function(p){
+        return '<div><button type="button" class="chip-open" data-action="open-project" data-id="'+
+          esc(p.id)+'">🗂 '+esc(p.name)+'</button></div>';}).join("")
+      :'<p class="muted small-text">○ No projects share this cast yet.</p>');
+    h+='</section>';
+  }else{
+    if(ui.importOpen){
+      h+=importPanelHtml(destDescriptor("ensemble",rec.id,null));
+      h+=importResultsHtml();}
+    h+=entityArtGridHtml(sortGridAssets(assets,"ensemble:"+rec.id),rec.coverAssetId,
+      function(a){
+        var p=primaryPlacement(a.id);
+        var cast=castOf(a.id);
+        return ((p&&p.collectionType==="ensemble"&&p.collectionId===rec.id)
+          ?"◆ Primary here":"↗ Reference — primary: "+(p?placementLabel(p):"none"))+
+          (cast.length?" · 🎭 "+cast.map(function(c){return c.name;}).join(", "):"")+
+          (a.locationId?" · 🏛 "+((institutionById(a.locationId)||{}).name||a.locationId):"");},
+      '<div class="empty-state"><p>○ No group-shot artwork yet in '+esc(rec.name)+
+      '. Import Art above, or assign from the Inbox triage dock.</p></div>');
+  }
+  return h;}
+
+function institutionsHtml(){
+  var inst=cat().institutions||[];
+  var h='<div class="panel"><h2>🏛 Institutions ('+inst.length+')</h2>'+
+    '<p class="muted small-text">Place + props. Tag WHERE on any asset in its inspector; '+
+    'tagged art appears in the institution workspace by reference.</p>';
+  if(inst.length)
+    h+=inst.map(function(x){
+      return '<div class="btn-row"><button type="button" class="chip-open" '+
+        'data-action="open-institution" data-id="'+esc(x.id)+'">🏛 '+esc(x.name||x.id)+'</button>'+
+        '<span class="badge">🖼 '+locatedAssets(x.id).length+' tagged</span>'+
+        '<span class="badge">🧰 '+((x.props||[]).length)+' prop(s)</span></div>';}).join("");
+  else h+='<p class="muted">○ No institutions yet.</p>';
+  h+='<div class="picker-row"><input id="new-institution-name" '+
+    'placeholder="New institution, e.g. Danger Room" aria-label="New institution name">'+
+    '<button type="button" class="secondary small" data-action="create-institution">+ New Institution</button>'+
+    '<span class="muted small-text" id="institution-create-feedback" role="status"></span></div></div>';
+  return h;}
+function institutionUiFor(rec){
+  if(!state.institutionUi||state.institutionUi.institutionId!==rec.id)
+    state.institutionUi={institutionId:rec.id,tab:"artwork"};
+  if(["artwork","identity","props","related"].indexOf(state.institutionUi.tab)<0)
+    state.institutionUi.tab="artwork";
+  return state.institutionUi;}
+function patchProps(inst,submitted,deleteIds){
+  var byId={};(inst.props||[]).forEach(function(p){if(p.id)byId[p.id]=p;});
+  var out=(inst.props||[]).filter(function(p){
+    return (deleteIds||[]).indexOf(p.id)<0;});
+  (submitted||[]).forEach(function(s){
+    if(s.id&&byId[s.id]&&(deleteIds||[]).indexOf(s.id)<0)
+      patchRecordFields(byId[s.id],s);
+    else if(!s.id||!byId[s.id]){
+      var rec={id:s.id||mintAgId()};patchRecordFields(rec,s);out.push(rec);}});
+  inst.props=out;return inst;}
+function institutionHtml(rec){
+  var ui=institutionUiFor(rec);
+  var u=rec.universeId?universeById(rec.universeId):null;
+  var located=locatedAssets(rec.id);
+  var cover=(rec.coverAssetId&&assetById(rec.coverAssetId))||located[0]||null;
+  var forgeId=rec.forgeInstitutionId||rec.forgeIdentityId||"";
+  var h='<div class="detail-head"><button type="button" class="ghost small" '+
+    'data-action="back-institutions">← Institutions</button>'+
+    '<span class="detail-cover">'+(cover?thumbImgHtml(cover,rec.name+" cover"):"🏛")+'</span>'+
+    '<h1>🏛 '+esc(rec.name)+'</h1>'+
+    '<span class="badge">🖼 '+located.length+' tagged</span>'+
+    '<span class="badge">🧰 '+((rec.props||[]).length)+' prop(s)</span></div>'+
+    '<p class="muted" style="margin:0">'+esc(u?u.name:"Unassigned universe")+
+    ' · '+(forgeId?"✓ Forge institution linked":"○ No Forge institution link")+
+    (rec.description?' · '+esc(rec.description):"")+'</p>';
+  h+=entityTabsHtml("institution-tab",ui.tab,
+    [["artwork","🖼 Artwork"],["identity","🎨 Identity"],
+     ["props","🧰 Props"],["related","🔗 Related"]],"Institution workspaces");
+  h+='<span class="muted small-text" id="copy-asset-prompt-feedback" role="status"></span>';
+  if(ui.tab==="identity"){
+    var idn=rec.identity||{};
+    h+='<section class="panel"><h2>🎨 Place identity</h2>'+
+      '<p class="muted small-text">What the place looks like, prompt-ready. '+
+      'Saving patches only these fields; unknown fields are preserved.</p>'+
+      identityFieldHtml("inst-identity-architecture","Architecture",idn.architecture||rec.architecture,"")+
+      identityFieldHtml("inst-identity-materials","Materials",idn.materials||rec.materials,"")+
+      identityFieldHtml("inst-identity-palette","Palette",idn.palette||rec.identityPalette,"")+
+      identityFieldHtml("inst-identity-atmosphere","Atmosphere",idn.atmosphere||rec.atmosphere,"")+
+      identityFieldHtml("inst-identity-prose","Identity prose",idn.prose||rec.identityProse,"setting description for Builder")+
+      '<div class="btn-row"><button type="button" data-action="save-institution-identity">Save identity</button>'+
+      '<span class="muted small-text" id="institution-identity-feedback" role="status"></span></div></section>';
+  }else if(ui.tab==="props"){
+    h+='<section class="panel"><h2>🧰 Props</h2>'+
+      '<p class="muted small-text">Objects associated with this place — vehicles, devices, '+
+      'furniture — with prompt descriptors for the Builder setting dimension.</p>';
+    if((rec.props||[]).length)
+      h+=(rec.props||[]).map(function(p){
+        var ref=p.assetId?assetById(p.assetId):null;
+        return '<div class="panel" data-prop-card data-id="'+esc(p.id||"")+'">'+
+          '<div class="field"><label>Prop name <span class="faint">'+esc(p.id||"no ID yet")+'</span></label>'+
+          '<input data-prop-field="name" value="'+esc(p.name||"")+'"></div>'+
+          '<div class="field"><label>Description</label>'+
+          '<textarea data-prop-field="description" rows="2">'+esc(p.description||"")+'</textarea></div>'+
+          '<div class="field"><label>Prompt descriptor</label>'+
+          '<textarea data-prop-field="prompt" rows="2">'+esc(p.prompt||"")+'</textarea></div>'+
+          (ref?'<p class="small-text">🖼 Reference: '+esc(ref.title)+'</p>':
+            '<p class="small-text muted">○ No reference art linked.</p>')+
+          '<button type="button" class="danger small" data-action="delete-prop" data-id="'+
+          esc(p.id||"")+'">Delete prop…</button></div>';}).join("")+
+        '<div class="btn-row"><button type="button" data-action="save-props">Save props</button>'+
+        '<span class="muted small-text" id="props-feedback" role="status"></span></div>';
+    else h+='<p class="muted">○ No props yet.</p>';
+    h+='<h3>Add prop</h3><div class="picker-row">'+
+      '<input id="new-prop-name" placeholder="Prop name" aria-label="New prop name">'+
+      '<input id="new-prop-description" placeholder="Description" aria-label="New prop description">'+
+      '<input id="new-prop-prompt" placeholder="Prompt descriptor" aria-label="New prop prompt descriptor">'+
+      '<button type="button" class="secondary small" data-action="add-prop">+ Add prop</button></div></section>';
+  }else if(ui.tab==="related"){
+    var castIds={},cast=[];
+    located.forEach(function(a){castOf(a.id).forEach(function(c){
+      if(!castIds[c.id]){castIds[c.id]=true;cast.push(c);}});});
+    (rec.associatedCharacterIds||[]).forEach(function(id){
+      var c=characterById(id);
+      if(c&&!castIds[c.id]){castIds[c.id]=true;cast.push(c);}});
+    var ensIds={},ens=[];
+    located.forEach(function(a){placementsOf(a.id).forEach(function(p){
+      if(p.collectionType==="ensemble"&&!ensIds[p.collectionId]){
+        ensIds[p.collectionId]=true;
+        var e=ensembleById(p.collectionId);if(e)ens.push(e);}});});
+    h+='<section class="panel"><h2>🔗 Related</h2><h3>👤 Associated characters</h3>'+
+      (cast.length?cast.map(function(c){
+        return '<div><button type="button" class="chip-open" data-action="open-character" data-id="'+
+          esc(c.id)+'">👤 '+esc(c.name)+'</button></div>';}).join("")
+        :'<p class="muted small-text">○ None yet — cast of location-tagged art appears here.</p>')+
+      '<h3>👥 Ensembles depicted here</h3>'+
+      (ens.length?ens.map(function(e){
+        return '<div><button type="button" class="chip-open" data-action="open-ensemble" data-id="'+
+          esc(e.id)+'">👥 '+esc(e.name)+'</button></div>';}).join("")
+        :'<p class="muted small-text">○ None yet.</p>')+
+      '<h3>🖼 Cover</h3>'+(cover
+        ?'<div class="thumb-grid">'+thumbHtml(cover,rec.coverAssetId,"★ Place cover")+'</div>'
+        :'<p class="muted small-text">○ No place art yet.</p>')+'</section>';
+  }else{
+    h+='<p class="muted small-text">Artwork tagged WHERE = '+esc(rec.name)+
+      ', shown by reference — same asset record, no duplicate file. '+
+      'Tag more in any asset inspector (🏛 Location).</p>';
+    h+=entityArtGridHtml(located,rec.coverAssetId,function(a){
+        var cast=castOf(a.id);
+        var p=primaryPlacement(a.id);
+        return "🏛 "+rec.name+(cast.length?" · 🎭 "+
+          cast.map(function(c){return c.name;}).join(", "):"")+
+          (p?" · "+placementLabel(p):"");},
+      '<div class="empty-state"><p>○ No location-tagged artwork yet for '+esc(rec.name)+
+      '. Open any asset and set 🏛 Location in its inspector.</p></div>');
+  }
+  return h;}
+
+function coverTypeNormalize(t){
+  t=String(t||"").toLowerCase().replace(/[\s_]+/g,"-");
+  if(t==="bio-art"||t==="bioart")return "bio";
+  return ["cover","bio","element","background","emblem"].indexOf(t)>=0?t:null;}
+function coverShelfItems(c){
+  c=c||cat();
+  var byAsset={};
+  function assetOf(id){
+    return (c.assets||[]).filter(function(a){return a.id===id;})[0]||null;}
+  function add(asset,type,ref){
+    if(!asset)return;
+    if(!byAsset[asset.id])byAsset[asset.id]={asset:asset,type:null,refs:[]};
+    var item=byAsset[asset.id];
+    var t=coverTypeNormalize(type);
+    if(t&&!item.type)item.type=t;
+    if(ref&&item.refs.indexOf(ref)<0)item.refs.push(ref);}
+  ["covers","coversBioArt","coverElements"].forEach(function(k){
+    (Array.isArray(c[k])?c[k]:[]).forEach(function(r){
+      add(assetOf(r.assetId||r.id),r.type||r.coverType,
+        r.referencedBy||r.ref||null);});});
+  [["characters","👤 Character"],["ensembles","👥 Ensemble"],
+   ["projects","🗂 Project"],["institutions","🏛 Institution"]].forEach(function(pair){
+    (c[pair[0]]||[]).forEach(function(r){
+      if(r.coverAssetId)add(assetOf(r.coverAssetId),"cover",
+        pair[1]+": "+(r.name||r.id)+" (cover)");});});
+  (c.assets||[]).forEach(function(a){
+    var t=coverTypeNormalize(a.coverType||a.elementType)||
+      (a.bioArt?"bio":null);
+    if(!t&&(a.tags||[]).length){
+      var tag=(a.tags||[]).map(coverTypeNormalize).filter(Boolean)[0];
+      t=tag||null;}
+    if(t)add(a,t,null);});
+  return Object.keys(byAsset).map(function(id){
+    var item=byAsset[id];
+    if(!item.type)item.type="element";
+    (c.placements||[]).filter(function(p){return p.assetId===id;})
+      .forEach(function(p){
+        var label=p.collectionType==="inbox"?"📥 Inbox":
+          p.collectionType+": "+p.collectionId;
+        if(item.refs.indexOf(label)<0)item.refs.push(label);});
+    return item;});}
+function coversHtml(){
+  var filter=(state.coversUi&&state.coversUi.filter)||"all";
+  var items=coverShelfItems();
+  var types=[["all","All"],["cover","🖼 Cover"],["bio","🧬 Bio"],
+    ["element","🧩 Element"],["background","🌆 Background"],["emblem","🏵 Emblem"]];
+  var shown=filter==="all"?items:items.filter(function(x){return x.type===filter;});
+  var h='<div class="panel"><h2>🖼 Covers / Bio Art ('+items.length+')</h2>'+
+    '<p class="muted small-text">Reusable-elements shelf: cover art referenced elsewhere, '+
+    'plus generic elements for cover work. Classify any asset in its inspector '+
+    '(🖼 Shelf type). Deploy/hosting backend is not wired — hosted URLs shown honestly, '+
+    'nothing is faked.</p>'+
+    '<div class="entity-tabs" role="tablist" aria-label="Cover shelf types">'+
+    types.map(function(t){
+      var n=t[0]==="all"?items.length:
+        items.filter(function(x){return x.type===t[0];}).length;
+      return '<button type="button" class="ghost small" data-action="covers-filter" data-id="'+t[0]+
+        '" aria-pressed="'+(filter===t[0])+'">'+(filter===t[0]?"✓ ":"")+t[1]+' ('+n+')</button>';}).join("")+
+    '</div><span class="muted small-text" id="copy-asset-prompt-feedback" role="status"></span>';
+  if(!shown.length)
+    return h+'<div class="empty-state"><p>○ No '+(filter==="all"?"shelf items":filter+" items")+
+      ' yet. Set a character cover, or classify an asset in its inspector.</p></div></div>';
+  h+='<div class="thumb-grid">'+shown.map(function(item){
+    var a=item.asset;
+    return '<div class="inbox-card">'+thumbHtml(a,null,
+      "🏷 "+item.type+(a.hostedUrl?" · 🔗 hosted":" · ○ not hosted"))+
+      '<p class="small-text" style="margin:4px 0">'+
+      (item.refs.length?"Referenced: "+esc(item.refs.join(" · "))
+        :"○ No references recorded")+'</p>'+
+      (a.hostedUrl?'<p class="small-text" style="margin:4px 0">🔗 <code>'+
+        esc(a.hostedUrl)+'</code></p>':"")+
+      '<div class="btn-row"><button type="button" class="secondary small" '+
+      'data-action="copy-asset-prompt" data-id="'+esc(a.id)+'">Copy Prompt</button>'+
+      '<button type="button" class="ghost small" data-action="open-asset" data-id="'+
+      esc(a.id)+'">Edit Prompt</button>'+
+      (a.hostedUrl
+        ?'<button type="button" class="ghost small" data-action="copy-cover-url" data-id="'+
+          esc(a.id)+'">Copy hosted URL</button>'
+        :'<button type="button" class="ghost small" disabled '+
+          'title="No hosting backend wired yet">Deploy — unavailable</button>')+
+      '</div></div>';}).join("")+'</div></div>';
+  return h;}
+
 function collectionDetailHtml(kind,rec){
+  if(kind==="ensemble")return ensembleHtml(rec);
   var u=rec.universeId?universeById(rec.universeId):null;
   var dest=destDescriptor(kind,rec.id,null);
   var assets=collectionAssets(kind,rec.id);
@@ -9651,7 +10042,9 @@ function syncAssetDraft(){
   state.assetDraft={assetId:state.assetId,title:$("as-title").value,
     prompt:$("as-prompt").value,hostedUrl:$("as-url").value,
     recipeId:$("as-recipe").value,tags:$("as-tags").value,
-    reviewState:$("as-review").value,notes:$("as-notes").value};}
+    reviewState:$("as-review").value,notes:$("as-notes").value,
+    locationId:$("as-location")?$("as-location").value:"",
+    coverType:$("as-cover-type")?$("as-cover-type").value:""};}
 /* ---- inline creation in the asset preview ----
    Sorting project art constantly surfaces a character/ensemble/project that
    does not exist yet. Each destination picker (add-placement ×3, depicted
@@ -9928,6 +10321,20 @@ function openAsset(assetId){
       ["unreviewed","approved","needs-revision"].map(function(s){
         return '<option value="'+s+'"'+(v("reviewState",a.reviewState)===s?" selected":"")+'>'+
           (s==="unreviewed"?"○ Unreviewed":s==="approved"?"✓ Approved":"⚠ Needs revision")+'</option>';}).join("")+
+    '</select></div></div>'+
+    '<div class="grid2"><div class="field"><label for="as-location">🏛 Location (WHERE)</label>'+
+    '<select id="as-location"><option value="">○ No location</option>'+
+    (cat().institutions||[]).map(function(inst){
+      return '<option value="'+esc(inst.id)+'"'+
+        (v("locationId",a.locationId||"")===inst.id?" selected":"")+'>🏛 '+
+        esc(inst.name||inst.id)+'</option>';}).join("")+'</select>'+
+    ((cat().institutions||[]).length?"":'<p class="small-text muted">○ No institutions yet — create one in Entities → Institutions.</p>')+'</div>'+
+    '<div class="field"><label for="as-cover-type">🖼 Shelf type</label>'+
+    '<select id="as-cover-type"><option value="">○ Not on Covers shelf</option>'+
+    [["cover","🖼 Cover"],["bio","🧬 Bio"],["element","🧩 Element"],
+     ["background","🌆 Background"],["emblem","🏵 Emblem"]].map(function(t){
+      return '<option value="'+t[0]+'"'+
+        (v("coverType",a.coverType||"")===t[0]?" selected":"")+'>'+t[1]+'</option>';}).join("")+
     '</select></div></div>'+
     '<div class="field"><label for="as-notes">Notes</label><textarea id="as-notes" rows="2">'+esc(v("notes",a.notes||""))+'</textarea></div>'+
     '<div class="btn-row"><button type="button" data-action="save-asset">Save changes</button>'+
@@ -15040,6 +15447,98 @@ var actions={
   "shell-art":function(){shellNavigate("art-department");},
   "shell-audit":function(){shellNavigate("audit-settings");},
   "entity-tab":function(el){shellNavigate("entities",el.getAttribute("data-id"));},
+  "ensemble-tab":function(el){
+    var rec=ensembleById(state.ensembleId);if(!rec)return;
+    ensembleUiFor(rec).tab=el.getAttribute("data-tab");renderAll();},
+  "ensemble-toggle-import":function(el){
+    var rec=ensembleById(state.ensembleId);if(!rec)return;
+    var ui=ensembleUiFor(rec);ui.importOpen=!ui.importOpen;ui.tab="artwork";renderAll();},
+  "save-ensemble-identity":function(){
+    var rec=ensembleById(state.ensembleId);if(!rec)return;
+    var patch={identityPalette:$("ens-identity-palette").value,
+      visualIdentity:$("ens-identity-visual").value,
+      identityProse:$("ens-identity-prose").value};
+    mutate(function(){patchRecordFields(rec,patch);},function(){
+      var f=$("ensemble-identity-feedback");
+      if(f)f.textContent="✓ Identity saved (revision "+cat().revision+").";});},
+  "save-member-roles":function(){
+    var ensembleId=state.ensembleId;
+    var roles={};
+    Array.prototype.forEach.call(document.querySelectorAll("[data-member-role]"),
+      function(inp){roles[inp.getAttribute("data-id")]=inp.value.trim();});
+    mutate(function(){
+      cat().ensembleMembers.forEach(function(m){
+        if(m.ensembleId===ensembleId&&
+           Object.prototype.hasOwnProperty.call(roles,m.characterId))
+          m.role=roles[m.characterId];});},function(){
+      var f=$("member-roles-feedback");
+      if(f)f.textContent="✓ Roles saved (revision "+cat().revision+").";});},
+  "open-institution":function(el){
+    state.institutionId=el.getAttribute("data-id");state.view="institution";
+    state.institutionUi=null;state.importResults=null;closeModal();
+    renderAll();window.scrollTo(0,0);},
+  "back-institutions":function(){shellNavigate("entities","institutions");},
+  "create-institution":function(){
+    var inp=$("new-institution-name");
+    var name=inp?inp.value.trim():"";
+    if(!name){var f=$("institution-create-feedback");
+      if(f)f.textContent="⚠ Name the institution first.";return;}
+    var rec=createInstitutionRecord(name);
+    mutate(function(){
+      if(!Array.isArray(cat().institutions))cat().institutions=[];
+      cat().institutions.push(rec);},function(){
+      state.institutionId=rec.id;state.view="institution";
+      state.institutionUi=null;renderAll();window.scrollTo(0,0);});},
+  "institution-tab":function(el){
+    var rec=institutionById(state.institutionId);if(!rec)return;
+    institutionUiFor(rec).tab=el.getAttribute("data-tab");renderAll();},
+  "save-institution-identity":function(){
+    var rec=institutionById(state.institutionId);if(!rec)return;
+    var identity=Object.assign({},rec.identity||{},{
+      architecture:$("inst-identity-architecture").value,
+      materials:$("inst-identity-materials").value,
+      palette:$("inst-identity-palette").value,
+      atmosphere:$("inst-identity-atmosphere").value,
+      prose:$("inst-identity-prose").value});
+    mutate(function(){patchRecordFields(rec,{identity:identity});},function(){
+      var f=$("institution-identity-feedback");
+      if(f)f.textContent="✓ Identity saved (revision "+cat().revision+").";});},
+  "add-prop":function(){
+    var rec=institutionById(state.institutionId);if(!rec)return;
+    var name=$("new-prop-name").value.trim();
+    if(!name)return;
+    var prop={id:mintAgId(),name:name,
+      description:$("new-prop-description").value,
+      prompt:$("new-prop-prompt").value};
+    mutate(function(){patchProps(rec,[prop],[]);});},
+  "save-props":function(){
+    var rec=institutionById(state.institutionId);if(!rec)return;
+    var submitted=[];
+    Array.prototype.forEach.call(document.querySelectorAll("[data-prop-card]"),
+      function(card){
+        function val(field){
+          var el=card.querySelector('[data-prop-field="'+field+'"]');
+          return el?el.value:"";}
+        submitted.push({id:card.getAttribute("data-id")||null,
+          name:val("name"),description:val("description"),
+          prompt:val("prompt")});});
+    mutate(function(){patchProps(rec,submitted,[]);},function(){
+      var f=$("props-feedback");
+      if(f)f.textContent="✓ Props saved (revision "+cat().revision+").";});},
+  "delete-prop":function(el){
+    var rec=institutionById(state.institutionId);if(!rec)return;
+    var propId=el.getAttribute("data-id");
+    var prop=(rec.props||[]).filter(function(p){return p.id===propId;})[0];
+    confirmDialog("Delete prop?",
+      "<p>Delete prop “"+esc(prop?prop.name:propId)+"” from "+esc(rec.name)+
+      "? Artwork and files are untouched.</p>","Delete prop",true)
+      .then(function(ok){if(!ok)return;
+        mutate(function(){patchProps(rec,[],[propId]);});});},
+  "covers-filter":function(el){
+    state.coversUi.filter=el.getAttribute("data-id");renderAll();},
+  "copy-cover-url":function(el){
+    var a=assetById(el.getAttribute("data-id"));if(!a)return;
+    copyText(a.hostedUrl||"",$("copy-asset-prompt-feedback"),el);},
   "nav-characters":function(){
     state.universeFilter="all";state.retrieval.universe="all";
     state.coverage.universe="all";setUniverseTab("characters");
@@ -15329,7 +15828,9 @@ var actions={
     if(cat().ensembleMembers.some(function(m){
         return m.ensembleId===ensembleId&&m.characterId===charId;}))return;
     mutate(function(){
+      var roleEl=$("member-role");
       cat().ensembleMembers.push({ensembleId:ensembleId,characterId:charId,
+        role:roleEl?roleEl.value.trim():"",
         sortOrder:membersOf(ensembleId).length});});},
   "project-member-remove":function(el){
     var charId=el.getAttribute("data-id"),projectId=state.projectId;
@@ -16304,6 +16805,8 @@ var actions={
       a.tags=$("as-tags").value.split(",").map(function(t){return t.trim();}).filter(Boolean);
       a.reviewState=$("as-review").value;
       a.notes=$("as-notes").value;
+      if($("as-location"))a.locationId=$("as-location").value||null;
+      if($("as-cover-type"))a.coverType=$("as-cover-type").value||null;
       a.updatedAt=nowIso();
     },function(){state.assetDraft=null;renderAll();openAsset(a.id);
       var f=$("asset-feedback");if(f)f.textContent="✓ Saved (revision "+cat().revision+").";});},
@@ -17496,6 +17999,13 @@ window.AnansiGallery={state:state,renderAll:renderAll,newCatalogue:newCatalogue,
   trashSummary:trashSummary,clearDeletedRecords:clearDeletedRecords,
   clearDeletedProjects:clearDeletedProjects,assetPromptLightHtml:assetPromptLightHtml,
   sidebarHtml:sidebarHtml,overviewCounts:overviewCounts,overviewHtml:overviewHtml,shellTopbarHtml:shellTopbarHtml,libraryRailHtml:libraryRailHtml,entitiesHtml:entitiesHtml,shellNavigate:shellNavigate,sortedUniverses:sortedUniverses,
+  ensembleHtml:ensembleHtml,ensembleUiFor:ensembleUiFor,memberRecordsOf:memberRecordsOf,
+  institutionById:institutionById,institutionsHtml:institutionsHtml,
+  institutionHtml:institutionHtml,institutionUiFor:institutionUiFor,
+  createInstitutionRecord:createInstitutionRecord,locatedAssets:locatedAssets,
+  patchRecordFields:patchRecordFields,patchProps:patchProps,
+  coverShelfItems:coverShelfItems,coversHtml:coversHtml,
+  coverTypeNormalize:coverTypeNormalize,collectionDetailHtml:collectionDetailHtml,
   universeTabsHtml:universeTabsHtml,
   universeTabCounts:universeTabCounts,collectionListHtml:collectionListHtml,
   collectionListTitle:collectionListTitle,rosterTitle:rosterTitle,

@@ -75,7 +75,9 @@ test("unavailable is null, never simulated zero", () => {
   delete bare.institutions; delete bare.artStubs;
   AG.normalizeCatalogue(bare);
   const n = AG.overviewCounts(bare);
-  assert.strictEqual(n.covers, null);
+  assert.strictEqual(n.institutions, 0,
+    "institutions tracked now: absent normalizes to real zero");
+  assert.strictEqual(n.covers, 2, "covers shelf derived real count");
   assert.strictEqual(n.review, null);
   const html = AG.overviewHtml();
   assert(html.includes("Intake") && html.includes("Characters"));
