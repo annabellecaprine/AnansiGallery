@@ -3303,6 +3303,8 @@ function buildSearchIndex(){
   cat().assets.forEach(function(a){
     idx.assets[a.id]=[a.title,a.originalFilename,a.prompt,a.notes,(a.tags||[]).join(" "),
       a.hostedUrl,a.localRelativePath,recipeSearchText(a.recipeId?recipeById(a.recipeId):null),
+      (function(){var st=assetEngineProfileStamp(a);
+        return st?st.name+" v"+st.version+" engine profile":"";})(),
       castText[a.id]||"",assetBreadcrumb(a)].filter(Boolean).join("\n").toLowerCase();});
   searchIndex=idx;
 }
@@ -4389,6 +4391,83 @@ function stampEngineProfile(rec,profileId){
     rec.engineProfileName=profile.name;
     rec.engineProfileVersion=Number(profile.version)||1;}
   return rec;}
+/* Asset Recipe classification: old catalogue recipes and Engine
+   Profiles share one dropdown. Value encoding: "" = None, a bare id =
+   old recipe, "profile:<id>" = Engine Profile. Accept stamps the
+   profile on the asset record itself (engineProfileId/Name/Version/
+   Capability) so it is visible and saved with the asset, not only
+   buried in generationProvenance. Assets accepted before this stamp
+   existed (e.g. the NSFW wombat) have no top-level key: derivation
+   falls back to provenance, so they display their profile with no
+   data migration. An explicit engineProfileId:null (user chose None
+   or an old recipe and saved) wins over the provenance fallback —
+   provenance stays as generation history either way. */
+function assetEngineProfileStamp(a){
+  if(!a)return null;
+  if("engineProfileId" in a){
+    if(!a.engineProfileId)return null;
+    return {id:a.engineProfileId,name:a.engineProfileName||a.engineProfileId,
+      version:Number(a.engineProfileVersion)||1,
+      capability:a.engineProfileCapability||"image"};}
+  var prov=a.generationProvenance||{};
+  if(prov.engineProfileId)
+    return {id:prov.engineProfileId,name:prov.engineProfileName||prov.engineProfileId,
+      version:Number(prov.engineProfileVersion)||1,
+      capability:prov.engineProfileCapability||"image"};
+  return null;}
+function assetRecipeValue(a){
+  if(!a)return "";
+  if(a.recipeId)return a.recipeId;
+  var stamp=assetEngineProfileStamp(a);
+  return stamp?"profile:"+stamp.id:"";}
+function assetRecipeOptionsHtml(a,selectedValue){
+  var sel=selectedValue==null?assetRecipeValue(a):selectedValue;
+  var h='<option value=""'+(!sel?" selected":"")+'>None</option>';
+  if(cat().recipes.length)
+    h+='<optgroup label="Recipes">'+cat().recipes.map(function(r){
+      return '<option value="'+esc(r.id)+'"'+(r.id===sel?" selected":"")+'>'+
+        esc(r.name)+'</option>';}).join("")+'</optgroup>';
+  var profiles=engineProfiles();
+  var stamp=assetEngineProfileStamp(a);
+  var selectedProfileId=sel.indexOf("profile:")===0?sel.slice(8):"";
+  var opts=profiles.map(function(pr){
+    return '<option value="profile:'+esc(pr.id)+'"'+
+      ("profile:"+pr.id===sel?" selected":"")+'>'+
+      esc(engineProfileLabel(pr))+'</option>';});
+  if(selectedProfileId&&!engineProfileById(selectedProfileId)){
+    var name=(stamp&&stamp.id===selectedProfileId)
+      ?engineProfileEmoji(stamp.capability)+" "+stamp.name+" v"+stamp.version
+      :"⚠ Missing profile ("+selectedProfileId+")";
+    opts.push('<option value="'+esc(sel)+'" selected>'+esc(name)+
+      ' · from provenance</option>');}
+  if(opts.length)
+    h+='<optgroup label="🧪 Engine Profiles">'+opts.join("")+'</optgroup>';
+  return h;}
+function applyAssetRecipeValue(a,value){
+  var v=String(value||"");
+  if(v.indexOf("profile:")===0){
+    var id=v.slice(8),pr=engineProfileById(id);
+    var stamp=assetEngineProfileStamp(a);
+    a.recipeId=null;
+    a.engineProfileId=id;
+    a.engineProfileName=pr?pr.name:((stamp&&stamp.id===id)?stamp.name:id);
+    a.engineProfileVersion=pr?(Number(pr.version)||1)
+      :((stamp&&stamp.id===id)?stamp.version:1);
+    a.engineProfileCapability=pr?(pr.capability||"image")
+      :((stamp&&stamp.id===id)?stamp.capability:"image");
+  }else{
+    a.recipeId=v||null;
+    a.engineProfileId=null;a.engineProfileName=null;
+    a.engineProfileVersion=null;a.engineProfileCapability=null;}
+  return a;}
+function assetProvenanceHtml(a){
+  var prov=a&&a.generationProvenance;
+  if(!prov)return "";
+  return '<div class="field"><label>🧾 Generation provenance</label>'+
+    '<p class="small-text" style="margin:0 0 6px"><span class="badge">'+
+    esc(generationProvenanceSummary(prov,null))+'</span></p>'+
+    '<details><summary>Inspect provenance</summary><pre class="small-text">'+
+    esc(JSON.stringify(prov,null,2))+'</pre></details></div>';}
 function setQueueItemEngineProfile(itemId,profileId){
   var item=queueItemById(itemId);
   if(!item)return Promise.resolve(null);
@@ -8236,6 +8315,18 @@ function applyQueueMatch(itemId,assetId,generationProvenance){
     if(parts)a.promptParts=parts;
     var prov=normalizeGenerationProvenance(generationProvenance);
     if(prov)a.generationProvenance=prov;
+    /* Stamp the profile on the asset record visibly (Recipe dropdown),
+       not only inside provenance. Item stamp is the fallback when a
+       manual match carries no provenance. */
+    var profId=(prov&&prov.engineProfileId)||item.engineProfileId||null;
+    if(profId){
+      a.engineProfileId=profId;
+      a.engineProfileName=(prov&&prov.engineProfileName)||
+        item.engineProfileName||profId;
+      a.engineProfileVersion=(prov&&prov.engineProfileVersion)||
+        item.engineProfileVersion||1;
+      a.engineProfileCapability=(prov&&prov.engineProfileCapability)||"image";
+      if(!item.recipeId)a.recipeId=null;}
     var castIds=item.mode==="ensemble"
       ?(item.cast||[]).map(function(m){return m.characterId;})
       :item.characterId?[item.characterId]:[];
@@ -11784,7 +11875,8 @@ function openAsset(assetId){
     '<div class="field"><label for="as-url">Hosted URL</label><input id="as-url" placeholder="https://…" value="'+esc(v("hostedUrl",a.hostedUrl||""))+'"></div>'+
     (a.hostedUrl?'<div class="btn-row" style="margin-bottom:14px">'+
     '<button type="button" class="ghost small" data-action="open-url">Open hosted ↗</button></div>':"")+
-    '<div class="field"><label for="as-recipe">Recipe</label><select id="as-recipe">'+recipeOptions(v("recipeId",a.recipeId||""),true)+'</select></div>'+
+    '<div class="field"><label for="as-recipe">Recipe / Engine Profile</label><select id="as-recipe">'+assetRecipeOptionsHtml(a,v("recipeId",assetRecipeValue(a)))+'</select></div>'+
+    assetProvenanceHtml(a)+
     (recipe?'<p class="muted small-text" style="margin-top:-6px">'+esc([recipe.platform,recipe.baseModel,
       recipe.lora?(recipe.lora+(recipe.loraStrength!=null?" @ "+recipe.loraStrength:"")):""].filter(Boolean).join(" · "))+'</p>':"")+
     '<div class="grid2"><div class="field"><label for="as-tags">Tags <span class="faint">(comma list)</span></label>'+
@@ -18353,7 +18445,7 @@ var actions={
       a.title=$("as-title").value.trim()||a.title;
       a.prompt=$("as-prompt").value;
       a.hostedUrl=$("as-url").value.trim();
-      a.recipeId=$("as-recipe").value||null;
+      applyAssetRecipeValue(a,$("as-recipe").value);
       a.tags=$("as-tags").value.split(",").map(function(t){return t.trim();}).filter(Boolean);
       a.reviewState=$("as-review").value;
       a.notes=$("as-notes").value;
@@ -19701,6 +19793,11 @@ window.AnansiGallery={state:state,renderAll:renderAll,newCatalogue:newCatalogue,
   engineProfileStatus:engineProfileStatus,engineProfileLabel:engineProfileLabel,
   engineProfilePickerHtml:engineProfilePickerHtml,
   stampEngineProfile:stampEngineProfile,
+  assetEngineProfileStamp:assetEngineProfileStamp,
+  assetRecipeValue:assetRecipeValue,
+  assetRecipeOptionsHtml:assetRecipeOptionsHtml,
+  applyAssetRecipeValue:applyAssetRecipeValue,
+  assetProvenanceHtml:assetProvenanceHtml,
   setQueueItemEngineProfile:setQueueItemEngineProfile,
   applyEngineProfileSlots:applyEngineProfileSlots,
   openBuilderHtml:openBuilderHtml,saveOpenBuilder:saveOpenBuilder,
