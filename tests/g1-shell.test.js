@@ -89,6 +89,23 @@ test("shell topbar labels and dashboard link", () => {
   ["Overview","Entities","Wardrobe","Art Department","Audit / Settings","← Dashboard"]
     .forEach(t => assert(h.includes(t), t));
 });
+test("exactly one Dashboard nav link rendered, no legacy fixed link", () => {
+  const h = AG.shellTopbarHtml();
+  assert.strictEqual((h.match(/>← Dashboard<\/a>/g) || []).length, 1,
+    "shell topbar renders exactly one Dashboard link");
+  assert(!html.includes("dashboard-fixed-link"),
+    "legacy fixed top-left Dashboard link removed from document");
+  assert.strictEqual((html.match(/>← Dashboard<\/a>/g) || []).length, 0,
+    "no static Dashboard anchor outside the shell render");
+});
+test("connect card carries exactly one Dashboard escape link", () => {
+  const h = AG.connectHtml();
+  assert(h.includes("Connect your artwork library"));
+  assert.strictEqual((h.match(/>← Dashboard<\/a>/g) || []).length, 1,
+    "disconnected/connect card renders exactly one Dashboard escape link");
+  assert(!h.includes("shell-topbar"),
+    "connect screen has no shell topbar, card link is the only one");
+});
 test("library rail search universe portrait rows actions", () => {
   AG.state.shell.railSearch = "Hero";
   const h = AG.libraryRailHtml();

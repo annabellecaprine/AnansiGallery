@@ -3962,8 +3962,7 @@ function syncToolbarHeight(){
   if(t)document.documentElement.style.setProperty("--toolbar-h",t.offsetHeight+"px");
 }
 function renderAll(){
-  try{var dl=document.getElementById("dashboard-fixed-link");
-    if(dl)dl.href=dashboardUrl("");}catch(e){}renderToolbar();renderBanners();setSaveStatus();syncToolbarHeight();
+  renderToolbar();renderBanners();setSaveStatus();syncToolbarHeight();
   var app=$("app");
   if(!state.cat){app.innerHTML=connectHtml();return;}
   app.innerHTML=shellTopbarHtml()+'<div class="layout"><aside class="sidebar">'+libraryRailHtml()+'</aside><main'+
@@ -4026,6 +4025,9 @@ function connectHtml(){
       'with the five default categories (Costume, Action, Casual, Dinner, Beach/Pool) and your Tensor recipe preset.</p>'+
       '<div class="btn-row"><button type="button" data-action="pick-root">Pick library folder…</button></div>';
   }
+  /* Escape link (Bradley Jan 1, 2027): connect screen has no shell
+     topbar, so the card itself carries the one Dashboard link. */
+  h+='<div class="btn-row">'+dashboardLinkHtml("","← Dashboard")+'</div>';
   h+='</div></div>';
   return h;
 }
@@ -19391,7 +19393,7 @@ window.AnansiGallery={state:state,renderAll:renderAll,newCatalogue:newCatalogue,
   changeAssetCategory:changeAssetCategory,changeReferenceCategory:changeReferenceCategory,
   trashSummary:trashSummary,clearDeletedRecords:clearDeletedRecords,
   clearDeletedProjects:clearDeletedProjects,assetPromptLightHtml:assetPromptLightHtml,
-  sidebarHtml:sidebarHtml,overviewCounts:overviewCounts,charactersWithCategory:charactersWithCategory,artDepartmentHtml:artDepartmentHtml,artDeptTab:artDeptTab,artDeptState:artDeptState,artDeptCounts:artDeptCounts,intakeStubsHtml:intakeStubsHtml,openBuilderHtml:openBuilderHtml,generationReviewHtml:generationReviewHtml,queueStateSummaryHtml:queueStateSummaryHtml,normalizeArtStubs:normalizeArtStubs,artStubs:artStubs,artStubById:artStubById,createArtStub:createArtStub,patchArtStub:patchArtStub,saveOpenBuilder:saveOpenBuilder,syncOpenBuilderFromDom:syncOpenBuilderFromDom,promptNeedsRecordCount:promptNeedsRecordCount,promptNeedsRecords:promptNeedsRecords,auditSettingsHtml:auditSettingsHtml,auditG5State:auditG5State,creativeReadinessRows:creativeReadinessRows,coverageGapRows:coverageGapRows,frozenCreativeReadiness:frozenCreativeReadiness,refreshCreativeReadiness:refreshCreativeReadiness,libraryHealthFindings:libraryHealthFindings,identityLinkPreviewRows:identityLinkPreviewRows,applyIdentityLinks:applyIdentityLinks,previewIdentityLinksFromForge:previewIdentityLinksFromForge,overviewHtml:overviewHtml,shellTopbarHtml:shellTopbarHtml,dashboardUrl:dashboardUrl,dashboardLinkHtml:dashboardLinkHtml,metricsSummary:metricsSummary,stubReceipts:stubReceipts,federationPointers:federationPointers,publishMetricsSummary:publishMetricsSummary,characterForgeUuid:characterForgeUuid,applyProfileProposalImport:applyProfileProposalImport,profileProposalPreview:profileProposalPreview,libraryRailHtml:libraryRailHtml,entitiesHtml:entitiesHtml,shellNavigate:shellNavigate,sortedUniverses:sortedUniverses,
+  sidebarHtml:sidebarHtml,overviewCounts:overviewCounts,charactersWithCategory:charactersWithCategory,artDepartmentHtml:artDepartmentHtml,artDeptTab:artDeptTab,artDeptState:artDeptState,artDeptCounts:artDeptCounts,intakeStubsHtml:intakeStubsHtml,openBuilderHtml:openBuilderHtml,generationReviewHtml:generationReviewHtml,queueStateSummaryHtml:queueStateSummaryHtml,normalizeArtStubs:normalizeArtStubs,artStubs:artStubs,artStubById:artStubById,createArtStub:createArtStub,patchArtStub:patchArtStub,saveOpenBuilder:saveOpenBuilder,syncOpenBuilderFromDom:syncOpenBuilderFromDom,promptNeedsRecordCount:promptNeedsRecordCount,promptNeedsRecords:promptNeedsRecords,auditSettingsHtml:auditSettingsHtml,auditG5State:auditG5State,creativeReadinessRows:creativeReadinessRows,coverageGapRows:coverageGapRows,frozenCreativeReadiness:frozenCreativeReadiness,refreshCreativeReadiness:refreshCreativeReadiness,libraryHealthFindings:libraryHealthFindings,identityLinkPreviewRows:identityLinkPreviewRows,applyIdentityLinks:applyIdentityLinks,previewIdentityLinksFromForge:previewIdentityLinksFromForge,overviewHtml:overviewHtml,shellTopbarHtml:shellTopbarHtml,connectHtml:connectHtml,dashboardUrl:dashboardUrl,dashboardLinkHtml:dashboardLinkHtml,metricsSummary:metricsSummary,stubReceipts:stubReceipts,federationPointers:federationPointers,publishMetricsSummary:publishMetricsSummary,characterForgeUuid:characterForgeUuid,applyProfileProposalImport:applyProfileProposalImport,profileProposalPreview:profileProposalPreview,libraryRailHtml:libraryRailHtml,entitiesHtml:entitiesHtml,shellNavigate:shellNavigate,sortedUniverses:sortedUniverses,
   ensembleHtml:ensembleHtml,ensembleUiFor:ensembleUiFor,memberRecordsOf:memberRecordsOf,
   institutionById:institutionById,institutionsHtml:institutionsHtml,
   institutionHtml:institutionHtml,institutionUiFor:institutionUiFor,
@@ -19607,5 +19609,5 @@ window.addEventListener("resize",syncToolbarHeight);
 renderAll();
 tryAutoReconnect();
 </script>
-<a id="dashboard-fixed-link" href="../" style="position:fixed;top:10px;left:10px;z-index:9999;padding:6px 12px;border-radius:999px;background:rgba(20,16,32,.85);color:#f2eef8;text-decoration:none;border:1px solid #3d3552;font:14px system-ui">← Dashboard</a></body>
+</body>
 </html>
