@@ -362,6 +362,7 @@ function createComfyAdapter(options) {
   }
 
   async function refresh(record) {
+    if (record.profileJob) return refreshProfileJob(record);
     if (isTerminal(record.state)) return record;
     let entry = null;
     try {
@@ -589,6 +590,28 @@ function createComfyAdapter(options) {
     return record;
   }
 
+  /* Engine Profile job (slice 3): same graph submit/poll as a profile
+     test, but the result lands in job/take shape for Gallery Review. */
+  async function refreshProfileJob(record) {
+    await refreshProfileTest(record);
+    if (record.state === "succeeded" && record.content && !record.take) {
+      const dims = pngDimensions(record.content);
+      record.take = {
+        takeId: record.takeId, kind: "image",
+        mimeType: (record.result && record.result.mimeType) || "image/png",
+        width: dims ? dims.width : null,
+        height: dims ? dims.height : null,
+        fileSize: record.content.length,
+        contentHash: crypto.createHash("sha256").update(record.content).digest("hex"),
+        warnings: []
+      };
+      if (dims) { record.provenance.width = dims.width; record.provenance.height = dims.height; }
+      record.provenance.comfyPromptId = record.promptId;
+      record.provenance.durationMs = record.durationMs;
+    }
+    return record;
+  }
+
   async function cancel(record) {
     await refresh(record);
     if (isTerminal(record.state)) return record;
@@ -614,7 +637,7 @@ function createComfyAdapter(options) {
 
   return { adapterId: ADAPTER_ID, adapterVersion: ADAPTER_VERSION,
     baseUrl, timeoutMs, health, submit, refresh, cancel,
-    submitProfileTest, refreshProfileTest };
+    submitProfileTest, refreshProfileTest, refreshProfileJob };
 }
 
 module.exports = { createComfyAdapter, pngDimensions, classifyComfyError,

@@ -14,6 +14,12 @@ Adapter selection is explicit:
   never reach it through Transport); `GET /v1/profile-tests/:id` polls,
   `GET /v1/profile-tests/:id/content` serves the output file. Mock adapter
   answers 503 and never fakes a result.
+- **Engine Profile jobs (slice 3):** `POST /v1/jobs` with
+  `package.engineOptions.comfyui.profile {id,name,version,capability:"image",graph,outputNodeId,manifest}`
+  and `selection.registryEntryId` naming the profile id runs that graph
+  for a real Gallery take (same owner-token gate; mock answers 503
+  `profile-jobs-require-comfy`). No profile in the envelope = the fixed
+  Krea lane, unchanged. Take provenance stamps profile id/name/version.
 
 ## Bridge setup / rebuild checklist
 

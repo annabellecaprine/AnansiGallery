@@ -72,13 +72,32 @@ function readJson(req, maxBytes) {
     req.on("error", reject);
   });
 }
+function jobProfile(job) {
+  const comfy = (((job || {}).package || {}).engineOptions || {}).comfyui || {};
+  return comfy.profile && typeof comfy.profile === "object" &&
+    !Array.isArray(comfy.profile) ? comfy.profile : null;
+}
 function validateJob(job) {
   const errors = [];
   if (!job || typeof job !== "object" || Array.isArray(job)) return ["job envelope is not an object"];
   if (job.contractVersion !== CONTRACT_VERSION) errors.push("unsupported contractVersion");
   if (!job.jobId || typeof job.jobId !== "string") errors.push("jobId is required");
   if (job.capability !== "image.generate") errors.push("capability must be image.generate");
-  if (!job.selection || job.selection.registryEntryId !== BASE_REGISTRY_ENTRY.id) {
+  const profile = jobProfile(job);
+  if (profile) {
+    if (!profile.id || typeof profile.id !== "string") errors.push("profile.id is required");
+    if (!profile.name || typeof profile.name !== "string") errors.push("profile.name is required");
+    if (String(profile.capability || "image").toLowerCase() !== "image") {
+      errors.push("profile capability must be image for Gallery jobs");
+    }
+    if (!job.selection || job.selection.registryEntryId !== profile.id) {
+      errors.push("selection.registryEntryId must name the profile id");
+    }
+    errors.push(...validateProfileTest({
+      contractVersion: job.contractVersion, graph: profile.graph,
+      outputNodeId: profile.outputNodeId
+    }).filter(e => e !== "unsupported contractVersion"));
+  } else if (!job.selection || job.selection.registryEntryId !== BASE_REGISTRY_ENTRY.id) {
     errors.push("unknown registryEntryId");
   }
   if (!job.privacy || job.privacy.classification !== "local-only") {
@@ -104,7 +123,7 @@ function validateJob(job) {
     }
   }
   const comfy = ((pkg.engineOptions || {}).comfyui) || {};
-  if (comfy.workflowId !== workflow.WORKFLOW_ID || String(comfy.workflowVersion) !== workflow.WORKFLOW_VERSION) {
+  if (!profile && (comfy.workflowId !== workflow.WORKFLOW_ID || String(comfy.workflowVersion) !== workflow.WORKFLOW_VERSION)) {
     errors.push("unknown workflowId/workflowVersion");
   }
   return errors;
@@ -241,6 +260,7 @@ function createCourierServer(options) {
   }
   function baseRecord(job) {
     const comfyOptions = ((job.package.engineOptions || {}).comfyui) || {};
+    const profile = jobProfile(job);
     const render = job.package.render || {};
     const aspectRatio = render.aspectRatio || workflow.DEFAULT_ASPECT_RATIO;
     const megapixels = render.megapixels == null ? 1 : Number(render.megapixels);
@@ -249,6 +269,12 @@ function createCourierServer(options) {
     const warnings = adapterName === "mock"
       ? ["Mock adapter: ComfyUI was not called."] : [];
     return {
+      id: job.jobId,
+      profileJob: !!profile,
+      profileId: profile ? profile.id : null,
+      outputNodeId: profile && profile.outputNodeId != null
+        ? String(profile.outputNodeId) : null,
+      result: null,
       jobId: job.jobId,
       attemptId: "attempt-" + job.jobId,
       takeId: "take-" + job.jobId,
@@ -266,14 +292,20 @@ function createCourierServer(options) {
       take: null,
       warnings,
       provenance: {
-        registryEntryId: registryEntry.id,
+        registryEntryId: profile ? profile.id : registryEntry.id,
         provider: registryEntry.provider,
         engine: registryEntry.engine,
-        model: registryEntry.model,
-        modelVersion: registryEntry.modelVersion,
-        modelStack: workflow.MODEL_STACK,
-        workflowId: workflow.WORKFLOW_ID,
-        workflowVersion: workflow.WORKFLOW_VERSION,
+        model: profile ? profile.name : registryEntry.model,
+        modelVersion: profile ? "v" + (Number(profile.version) || 1)
+          : registryEntry.modelVersion,
+        modelStack: profile ? undefined : workflow.MODEL_STACK,
+        workflowId: profile ? profile.id : workflow.WORKFLOW_ID,
+        workflowVersion: profile ? String(Number(profile.version) || 1)
+          : workflow.WORKFLOW_VERSION,
+        engineProfileId: profile ? profile.id : undefined,
+        engineProfileName: profile ? profile.name : undefined,
+        engineProfileVersion: profile ? (Number(profile.version) || 1) : undefined,
+        engineProfileCapability: profile ? "image" : undefined,
         adapterId: registryEntry.adapterId,
         adapterVersion: registryEntry.adapterVersion,
         contractVersion: CONTRACT_VERSION,
@@ -329,7 +361,7 @@ function createCourierServer(options) {
             adapter: { adapterId: registryEntry.adapterId,
               adapterVersion: registryEntry.adapterVersion, mock: false,
               contractVersions: [CONTRACT_VERSION],
-              capabilities: registryEntry.capabilities, profileTests: true },
+              capabilities: registryEntry.capabilities, profileTests: true, profileJobs: true },
             registryEntry,
             workflow: health.workflow,
             comfy: { url: health.comfyUrl, state: health.state,
@@ -346,7 +378,7 @@ function createCourierServer(options) {
           adapter: { adapterId: registryEntry.adapterId,
             adapterVersion: registryEntry.adapterVersion, mock: true,
             contractVersions: [CONTRACT_VERSION], capabilities: registryEntry.capabilities,
-            profileTests: false },
+            profileTests: false, profileJobs: false },
           registryEntry,
           workflow: { id: workflow.WORKFLOW_ID, version: workflow.WORKFLOW_VERSION,
             valid: !templateErrors.length, errors: templateErrors },
@@ -355,7 +387,7 @@ function createCourierServer(options) {
         return;
       }
       if (req.method === "POST" && url.pathname === "/v1/jobs") {
-        const job = await readJson(req);
+        const job = await readJson(req, 4 * 1024 * 1024);
         const errors = validateJob(job);
         if (errors.length) {
           sendJson(res, 400, errorBody("invalid-package", errors.join("; "), false));
@@ -367,9 +399,20 @@ function createCourierServer(options) {
           return;
         }
         const record = baseRecord(job);
+        if (record.profileJob && adapterName !== "comfy") {
+          /* Never fake a profile take: mock cannot run an arbitrary graph. */
+          sendJson(res, 503, errorBody("profile-jobs-require-comfy",
+            "Engine Profile jobs require the comfy adapter — restart the " +
+            "courier with --adapter comfy. The mock adapter will not fake " +
+            "a profile take.", true));
+          return;
+        }
         if (adapterName === "comfy") {
           try {
-            const submitted = await comfy.submit(job);
+            const submitted = record.profileJob
+              ? await comfy.submitProfileTest(
+                  { id: record.jobId, graph: jobProfile(job).graph })
+              : await comfy.submit(job);
             record.promptId = submitted.promptId;
             record.adapterJobRef = submitted.promptId;
             record.provenance.comfyPromptId = submitted.promptId;
@@ -424,7 +467,8 @@ function createCourierServer(options) {
           sendJson(res, 404, errorBody("output-missing", "Take content is not available.", false));
           return;
         }
-        res.writeHead(200, { "Content-Type": "image/png",
+        res.writeHead(200, {
+          "Content-Type": (record.take && record.take.mimeType) || "image/png",
           "Content-Length": record.content.length, "Cache-Control": "no-store" });
         res.end(record.content);
         return;
@@ -535,6 +579,6 @@ if (require.main === module) {
     console.log("Pairing token: set ANANSI_COURIER_TOKEN, or use the documented mock-local test token.");
   });
 }
-module.exports = { createCourierServer, validateJob, validateProfileTest,
+module.exports = { createCourierServer, validateJob, validateProfileTest, jobProfile,
   publicProfileTest, registryEntryFor,
   REGISTRY_ENTRY, CONTRACT_VERSION, MOCK_PNG };

@@ -916,7 +916,7 @@ var state={
      state applied in place, never rerendering unsaved edits away. */
   outfitExpanded:{}, wardrobeExpanded:{}, applicableExpanded:{},
   migrationExpanded:{}, migrationCharacterId:null,
-  builder:{mode:"single",characterId:"",formId:"",search:"",recipeId:"",outfitKey:"",customOutfit:"",categoryId:"",
+  builder:{mode:"single",characterId:"",formId:"",search:"",recipeId:"",engineProfileId:"",outfitKey:"",customOutfit:"",categoryId:"",
     pose:"",setting:"",posePresetId:"",settingPresetId:"",
     posePresetName:"",settingPresetName:"",feedback:"",
     composition:"",compositionPresetId:"",compositionPresetName:"",
@@ -2542,10 +2542,11 @@ function normalizePlannedGenerations(v){
     ["characterId","categoryId","recipeId","outfitId","outfitScope","outfitKey","stubId","title",
      "posePresetId","settingPresetId","interactionPresetId","compositionPresetId",
      "ensembleId","projectId","buildListId","matchedAssetId","aspectRatio",
-     "formId","formName","archivedAt"]
+     "formId","formName","archivedAt","engineProfileId","engineProfileName"]
       .forEach(function(k){
         if(typeof r[k]==="string"&&r[k])rec[k]=r[k];});
     if(typeof r.customOutfit==="string"&&r.customOutfit.trim())rec.customOutfit=r.customOutfit;
+    if(typeof r.engineProfileVersion==="number"&&isFinite(r.engineProfileVersion))rec.engineProfileVersion=r.engineProfileVersion;
     if(rec.aspectRatio&&!generationAspectRatioEntry(rec.aspectRatio))
       delete rec.aspectRatio;
     if(Array.isArray(r.cast)){
@@ -2580,7 +2581,8 @@ function normalizePlannedGenerations(v){
        "outfitScope","outfitKey","posePresetId","settingPresetId",
        "interactionPresetId","compositionPresetId","ensembleId",
        "projectId","buildListId","matchedAssetId","aspectRatio","formId",
-       "formName","customOutfit","cast","stubId","title","archivedAt"]));});
+       "formName","customOutfit","cast","stubId","title","archivedAt",
+       "engineProfileId","engineProfileName","engineProfileVersion"]));});
   return out;}
 
 /* G4 Intake stub repository: additive; absent in old catalogues
@@ -4198,7 +4200,7 @@ function entitiesHtml(){
    behavior preserved underneath; tab navigation is read-only. */
 function artDeptState(){
   if(!state.artDept)state.artDept={tab:"intake",feedback:"",openTitle:"",
-    openPrompt:"",openNotes:"",openStubId:"",compare:{}};
+    openPrompt:"",openNotes:"",openStubId:"",openEngineProfileId:"",compare:{}};
   if(!state.artDept.compare)state.artDept.compare={};
   return state.artDept;}
 function artDeptTab(){
@@ -4311,6 +4313,95 @@ function patchArtStub(id,patch,feedback){
     cat().artStubs=normalizeArtStubs(artStubs().map(function(x){
       return x.id===id?Object.assign({},x,patch):x;}));
   }).then(function(){artDeptState().feedback=feedback;renderAll();});}
+
+/* ===== Engine Profiles slice 3: Gallery picker + real takes =====
+   Registry is federation-level (Dashboard Settings, shared origin
+   anansi-engine-profiles). Gallery reads image-capable profiles;
+   confirmed-on-this-machine selectable plainly, assumed labeled with
+   a warning but still selectable (Bradley ruling). No profile chosen
+   = the old fixed Krea lane, unchanged. Queue items stamp
+   profileId/name/version; takes stamp them in provenance. */
+var ENGINE_PROFILES_KEY="anansi-engine-profiles";
+var ENGINE_PROFILE_EMOJI={image:"🖼",music:"🎵",training:"🧪",upscale:"🔍",
+  embed:"🧩",video:"🎬",document:"📄",print:"🖨",cheese:"🧀"};
+function engineProfileEmoji(capability){
+  return ENGINE_PROFILE_EMOJI[String(capability||"").toLowerCase()]||"🧀";}
+function engineProfiles(){
+  var raw=null,parsed=null;
+  try{raw=localStorage.getItem(ENGINE_PROFILES_KEY);}catch(e){}
+  try{parsed=raw?JSON.parse(raw):null;}catch(e){parsed=null;}
+  if(!Array.isArray(parsed))return [];
+  return parsed.filter(function(pr){
+    return pr&&typeof pr==="object"&&typeof pr.id==="string"&&pr.id&&
+      typeof pr.name==="string"&&pr.name&&
+      String(pr.capability||"image").toLowerCase()==="image"&&
+      pr.graph&&typeof pr.graph==="object"&&!Array.isArray(pr.graph);});}
+function engineProfileById(id){
+  if(!id)return null;
+  return engineProfiles().filter(function(pr){return pr.id===id;})[0]||null;}
+function engineProfileMachineId(){
+  try{return localStorage.getItem("anansi-machine-id")||"";}catch(e){return "";}}
+function engineProfileStatus(profile){
+  var machine=engineProfileMachineId();
+  return profile&&machine&&profile.confirmedOn&&profile.confirmedOn[machine]
+    ?"confirmed":"assumed";}
+function engineProfileLabel(profile){
+  return engineProfileEmoji(profile.capability)+" "+profile.name+
+    " v"+(Number(profile.version)||1)+" · "+
+    (engineProfileStatus(profile)==="confirmed"
+      ?"✓ Confirmed working":"⚠ Assumed working");}
+function engineProfilePickerHtml(selectedId,attrHtml,label){
+  var profiles=engineProfiles();
+  var selected=selectedId?engineProfileById(selectedId):null;
+  var h='<div class="field"><label>'+esc(label||"🧪 Engine Profile (recipe)")+
+    '</label><select '+attrHtml+'>'+
+    '<option value=""'+(!selectedId?" selected":"")+'>🎨 Krea 2 Turbo — Local ComfyUI (default lane)</option>'+
+    profiles.map(function(pr){
+      return '<option value="'+esc(pr.id)+'"'+(pr.id===selectedId?" selected":"")+'>'+
+        esc(engineProfileLabel(pr))+'</option>';}).join("")+
+    (selectedId&&!selected
+      ?'<option value="'+esc(selectedId)+'" selected>⚠ Missing profile ('+esc(selectedId)+')</option>':"")+
+    '</select>';
+  if(!profiles.length)
+    h+='<p class="muted small-text">○ No Engine Profiles yet — add one in '+
+      'Dashboard Settings → Engine Profiles. Default Krea lane applies.</p>';
+  else if(selected&&engineProfileStatus(selected)!=="confirmed")
+    h+='<p class="small-text">⚠ <strong>Assumed working</strong> on this machine — '+
+      'not test-confirmed here yet. Generation will run the profile graph; '+
+      'a failure stays a plain failure, nothing is substituted.</p>';
+  else if(selectedId&&!selected)
+    h+='<p class="small-text">⚠ This queue item names a profile that is no '+
+      'longer in the registry. Pick another profile or the default lane — '+
+      'generation will not substitute silently.</p>';
+  return h+'</div>';}
+function stampEngineProfile(rec,profileId){
+  var profile=profileId?engineProfileById(profileId):null;
+  if(profile){rec.engineProfileId=profile.id;
+    rec.engineProfileName=profile.name;
+    rec.engineProfileVersion=Number(profile.version)||1;}
+  return rec;}
+function setQueueItemEngineProfile(itemId,profileId){
+  var item=queueItemById(itemId);
+  if(!item)return Promise.resolve(null);
+  return mutate(function(){
+    cat().plannedGenerations=normalizePlannedGenerations(
+      (cat().plannedGenerations||[]).map(function(r){
+        if(r.id!==itemId)return r;
+        var next=Object.assign({},r);
+        delete next.engineProfileId;delete next.engineProfileName;
+        delete next.engineProfileVersion;
+        return stampEngineProfile(next,profileId);}));
+  }).then(function(){renderAll();return queueItemById(itemId);});}
+function applyEngineProfileSlots(profile,values){
+  var graph=JSON.parse(JSON.stringify(profile.graph||{}));
+  (profile.slots||[]).forEach(function(slot){
+    if(!slot.input||!(slot.key in (values||{})))return;
+    if(graph[slot.nodeId]&&graph[slot.nodeId].inputs)
+      graph[slot.nodeId].inputs[slot.input]=values[slot.key];});
+  return graph;}
+function engineProfileOutputNodeId(profile){
+  var out=(profile.slots||[]).filter(function(s){return s.key==="output";})[0];
+  return out?out.nodeId:null;}
 function openBuilderHtml(){
   var ui=artDeptState();
   var stub=ui.openStubId?artStubById(ui.openStubId):null;
@@ -4327,6 +4418,7 @@ function openBuilderHtml(){
     esc(ui.openPrompt||"")+'</textarea></div>'+
     '<div class="field"><label for="open-builder-notes">Notes</label>'+
     '<input id="open-builder-notes" value="'+esc(ui.openNotes||"")+'" placeholder="Where it will be used, references…"></div>'+
+    engineProfilePickerHtml(ui.openEngineProfileId||"",'id="open-builder-engine-profile"')+
     '<div class="btn-row"><button type="button" class="secondary" data-action="open-builder-queue">📋 Send to Build Queue</button>'+
     '<button type="button" class="ghost" data-action="open-builder-clear">✕ Clear canvas</button></div></section>';}
 function syncOpenBuilderFromDom(){
@@ -4336,6 +4428,7 @@ function syncOpenBuilderFromDom(){
   if((v=val("open-builder-title"))!=null)ui.openTitle=v;
   if((v=val("open-builder-prompt"))!=null)ui.openPrompt=v;
   if((v=val("open-builder-notes"))!=null)ui.openNotes=v;
+  if((v=val("open-builder-engine-profile"))!=null)ui.openEngineProfileId=v;
   return ui;}
 function saveOpenBuilder(){
   var ui=syncOpenBuilderFromDom();
@@ -4346,6 +4439,7 @@ function saveOpenBuilder(){
     prompt:prompt,notes:String(ui.openNotes||"").trim(),status:"planned",
     createdAt:nowIso(),sortOrder:queueItems().length};
   if(ui.openStubId&&artStubById(ui.openStubId))rec.stubId=ui.openStubId;
+  stampEngineProfile(rec,ui.openEngineProfileId||"");
   return mutate(function(){
     cat().plannedGenerations=normalizePlannedGenerations(
       (cat().plannedGenerations||[]).concat([rec]));
@@ -7070,6 +7164,7 @@ function syncBuilderFromDom(){
   if((v=val("builder-character"))!=null)b.characterId=v;
   if((v=val("builder-form"))!=null)b.formId=v;
   if((v=val("builder-recipe"))!=null)b.recipeId=v;
+  if((v=val("builder-engine-profile"))!=null)b.engineProfileId=v;
   if((v=val("builder-outfit"))!=null)b.outfitKey=v;
   if((v=val("builder-custom-outfit"))!=null)b.customOutfit=v;
   if((v=val("builder-ensemble"))!=null)b.ensembleId=v;
@@ -7231,6 +7326,7 @@ function savePlannedGeneration(){
   else{
     rec.projectId=b.propProjectId||undefined;
     rec.subject=b.propSubject;rec.details=b.propDetails;rec.text=b.propText;rec.setting=b.propSetting;}
+  stampEngineProfile(rec,b.engineProfileId||"");
   Object.keys(rec).forEach(function(k){if(rec[k]===undefined)delete rec[k];});
   rec.sortOrder=normalizePlannedGenerations(cat().plannedGenerations).length;
   return mutate(function(){
@@ -7775,7 +7871,9 @@ function promptBuilderHtml(){
     return h+'<div class="empty-state"><p>○ No characters yet — add one from the '+
       'roster, give it a prompt profile, then build prompts here.</p></div>';
   h+='<div class="builder-layout"><section class="panel" style="margin-top:0">'+
-    '<h2>Components</h2>'+builderRecipeHtml(sel)+builderPresetUniverseHtml();
+    '<h2>Components</h2>'+builderRecipeHtml(sel)+
+    engineProfilePickerHtml(b.engineProfileId||"",'id="builder-engine-profile"')+
+    builderPresetUniverseHtml();
   h+=b.mode==="ensemble"?builderEnsembleHtml():
      b.mode==="prop"?builderPropHtml():builderSingleHtml(sel);
   h+=builderPresetFieldHtml("compositions");
@@ -8205,9 +8303,11 @@ function normalizeGenerationProvenance(v){
   var out={};
   ["registryEntryId","provider","engine","model","modelVersion","workflowId",
    "workflowVersion","adapterId","adapterVersion","contractVersion",
-   "sourceQueueItemId","sourceHash","jobId","takeId","acceptedAt"]
+   "sourceQueueItemId","sourceHash","jobId","takeId","acceptedAt",
+   "engineProfileId","engineProfileName","engineProfileCapability"]
    .forEach(function(k){if(typeof v[k]==="string"&&v[k])out[k]=v[k];});
   if(typeof v.seed==="number"&&isFinite(v.seed))out.seed=v.seed;
+  if(typeof v.engineProfileVersion==="number"&&isFinite(v.engineProfileVersion))out.engineProfileVersion=v.engineProfileVersion;
   if(typeof v.durationMs==="number"&&isFinite(v.durationMs))out.durationMs=v.durationMs;
   if(generationAspectRatioEntry(v.aspectRatio))out.aspectRatio=v.aspectRatio;
   ["megapixels","width","height","requestedWidth","requestedHeight"].forEach(function(k){
@@ -8232,7 +8332,9 @@ function normalizeGenerationProvenance(v){
      "acceptedAt","seed","durationMs","aspectRatio","megapixels","width",
      "height","requestedWidth","requestedHeight","promptEnhance",
      "loraEnabled","mock","intentPrompt","enhancedPrompt","executedPrompt",
-     "comfyPromptId","modelStack","warnings"]))return null;
+     "comfyPromptId","modelStack","warnings",
+     "engineProfileId","engineProfileName","engineProfileCapability",
+     "engineProfileVersion"]))return null;
   return preserveUnknownFields(out,v,
     ["registryEntryId","provider","engine","model","modelVersion",
      "workflowId","workflowVersion","adapterId","adapterVersion",
@@ -8240,11 +8342,18 @@ function normalizeGenerationProvenance(v){
      "acceptedAt","seed","durationMs","aspectRatio","megapixels","width",
      "height","requestedWidth","requestedHeight","promptEnhance",
      "loraEnabled","mock","intentPrompt","enhancedPrompt","executedPrompt",
-     "comfyPromptId","modelStack","warnings"]);}
+     "comfyPromptId","modelStack","warnings",
+     "engineProfileId","engineProfileName","engineProfileCapability",
+     "engineProfileVersion"]);}
 function generationProvenanceSummary(prov,take){
   var p=normalizeGenerationProvenance(prov)||{};
-  var parts=["🎨 "+(p.model==="krea-2-turbo"?"Krea 2 Turbo":(p.model||"Unknown model")),
-    (p.provider==="local"?"Local ":"")+(p.engine==="comfyui"?"ComfyUI":(p.engine||"unknown engine"))];
+  var parts=p.engineProfileId
+    ?[engineProfileEmoji(p.engineProfileCapability||"image")+" "+
+       (p.engineProfileName||p.engineProfileId)+
+       (p.engineProfileVersion?" v"+p.engineProfileVersion:""),
+      (p.provider==="local"?"Local ":"")+(p.engine==="comfyui"?"ComfyUI":(p.engine||"unknown engine"))]
+    :["🎨 "+(p.model==="krea-2-turbo"?"Krea 2 Turbo":(p.model||"Unknown model")),
+      (p.provider==="local"?"Local ":"")+(p.engine==="comfyui"?"ComfyUI":(p.engine||"unknown engine"))];
   if(p.mock)parts.push("🧪 Mock adapter");
   if(p.aspectRatio)parts.push("▭ "+generationAspectLabel(p.aspectRatio)+
     (p.requestedWidth&&p.requestedHeight?
@@ -8379,7 +8488,7 @@ function buildGenerationPackage(item,options){
   var aspectRatio=normalizeGenerationAspectRatio(
     opts.aspectRatio||item.aspectRatio,cfg.defaultAspectRatio);
   var dims=generationAspectDimensions(aspectRatio,opts.megapixels||1);
-  return {
+  var pkg={
     intent:{prompt:item.prompt,mode:item.mode,characterId:item.characterId||null,
       ensembleId:item.ensembleId||null,projectId:item.projectId||null,
       text:item.text||"",cast:deepClone(item.cast||[])},
@@ -8390,7 +8499,19 @@ function buildGenerationPackage(item,options){
     engineOptions:{comfyui:{workflowId:GENERATION_REGISTRY_ENTRY.workflowId,
       workflowVersion:GENERATION_REGISTRY_ENTRY.workflowVersion,
       promptEnhance:enhance,loraEnabled:false,loraName:null,
-      loraStrength:0,loraTrigger:""}} };}
+      loraStrength:0,loraTrigger:""}} };
+  var profile=opts.engineProfile||null;
+  if(profile){
+    pkg.engineOptions.comfyui={promptEnhance:false,loraEnabled:false,
+      loraName:null,loraStrength:0,loraTrigger:"",
+      profile:{id:profile.id,name:profile.name,
+        version:Number(profile.version)||1,
+        capability:String(profile.capability||"image").toLowerCase(),
+        graph:applyEngineProfileSlots(profile,{prompt:item.prompt,
+          seed:pkg.render.seed,width:dims.width,height:dims.height}),
+        outputNodeId:engineProfileOutputNodeId(profile),
+        manifest:deepClone(profile.manifest||[])}};}
+  return pkg;}
 function generationFetch(url,options){
   var fn=state.generation.fetchImpl||
     (typeof fetch==="function"?fetch:null);
@@ -8436,17 +8557,28 @@ function createGenerationJob(queueItemId,options){
   var item=queueItemById(queueItemId);
   if(!item)return Promise.reject(new Error("Queue item no longer exists."));
   if(item.status!=="planned")return Promise.reject(new Error("Only planned queue items can generate."));
-  var selection=resolveGenerationSelection({
-    jobSelection:(options&&options.registryEntryId)||null,
-    projectPin:null,taskDefault:GENERATION_REGISTRY_ENTRY.id,suiteDefault:null});
-  if(!selection||selection.registryEntryId!==GENERATION_REGISTRY_ENTRY.id){
+  var profile=item.engineProfileId?engineProfileById(item.engineProfileId):null;
+  if(item.engineProfileId&&!profile){
+    return Promise.reject(new Error("Engine Profile "+item.engineProfileId+
+      " is no longer in the registry; no substitution was made. "+
+      "Pick another profile or the default Krea lane on the queue item."));}
+  var selection=profile
+    ?{registryEntryId:profile.id,selectionSource:"engine-profile"}
+    :resolveGenerationSelection({
+      jobSelection:(options&&options.registryEntryId)||null,
+      projectPin:null,taskDefault:GENERATION_REGISTRY_ENTRY.id,suiteDefault:null});
+  if(!selection||(!profile&&selection.registryEntryId!==GENERATION_REGISTRY_ENTRY.id)){
     return Promise.reject(new Error("Unknown exact registry entry; no substitution was made."));}
   return generationSourceHash(item).then(function(hash){
     var job={id:uid(),queueItemId:item.id,sourceHash:hash,
       sourceSnapshot:generationSourceSnapshot(item),
       capability:"image.generate",registryEntryId:selection.registryEntryId,
       selectionSource:selection.selectionSource,
-      package:buildGenerationPackage(item,options||{}),
+      engineProfileId:profile?profile.id:null,
+      engineProfileName:profile?profile.name:null,
+      engineProfileVersion:profile?(Number(profile.version)||1):null,
+      package:buildGenerationPackage(item,
+        Object.assign({},options||{},{engineProfile:profile})),
       state:"queued",attempts:[],warnings:[],error:null,
       createdAt:nowIso(),submittedAt:null,finishedAt:null};
     return mutateGenerationLedger(function(ledger){
@@ -8482,6 +8614,10 @@ function stageGenerationTake(job,result){
       return writeFileAt(state.root,relParts,blob).then(function(){
         return verifyWrittenFile(relParts,blob.size,hash);}).then(function(){
         var prov=normalizeGenerationProvenance(Object.assign({},result.provenance||{},{
+          engineProfileId:job.engineProfileId||undefined,
+          engineProfileName:job.engineProfileName||undefined,
+          engineProfileVersion:job.engineProfileVersion||undefined,
+          engineProfileCapability:job.engineProfileId?"image":undefined,
           sourceQueueItemId:job.queueItemId,sourceHash:job.sourceHash,
           jobId:job.id,takeId:takeId,durationMs:result.durationMs,
           warnings:(result.warnings||[]).concat(take.warnings||[])}));
@@ -8582,7 +8718,10 @@ function generateQueueItemLocally(queueItemId,options){
     loadGenerationLedger();
   return ensure.then(function(){
     return createGenerationJob(queueItemId,options||{});}).then(function(job){
-    state.generation.feedback="● Generation queued · "+generationRegistryDisplayName()+" · "+generationAdapterLabel();
+    state.generation.feedback="● Generation queued · "+
+      (job.engineProfileId?engineProfileEmoji("image")+" "+job.engineProfileName+
+        " v"+job.engineProfileVersion:generationRegistryDisplayName())+
+      " · "+generationAdapterLabel();
     renderAll();
     return submitGenerationJob(job.id);}).then(function(take){
     state.generation.feedback=take&&take.provenance&&take.provenance.mock
@@ -9041,13 +9180,20 @@ function generationForQueueItemHtml(item){
   var effectiveAspect=normalizeGenerationAspectRatio(
     item.aspectRatio,generationConfig().defaultAspectRatio);
   var effectiveDims=generationAspectDimensions(effectiveAspect,1);
+  var itemProfile=item.engineProfileId?engineProfileById(item.engineProfileId):null;
   var h='<div class="generation-review"><div class="btn-row">'+
-    '<span class="badge">🎨 '+esc(generationRegistryDisplayName())+'</span>'+
+    '<span class="badge">'+(item.engineProfileId
+      ?esc(itemProfile?engineProfileLabel(itemProfile)
+        :"⚠ Missing profile ("+item.engineProfileId+")")
+      :"🎨 "+esc(generationRegistryDisplayName()))+'</span>'+
     '<span class="badge">'+esc(generationAdapterLabel())+'</span>'+
     '<span class="badge">▭ '+esc(generationAspectLabel(effectiveAspect))+" "+
     effectiveDims.width+"×"+effectiveDims.height+'</span>';
   if(item.status==="planned"){
     var activeJob=generationActiveJobForQueueItem(item.id);
+    h+=engineProfilePickerHtml(item.engineProfileId||"",
+      'data-engine-profile="'+esc(item.id)+'" aria-label="Engine Profile for this queue item"',
+      "🧪 Engine Profile");
     h+='<label class="small-text">▭ Aspect <select data-generation-aspect="'+
       esc(item.id)+'" aria-label="Aspect ratio for this queue item">'+
       generationAspectOptionsHtml(item.aspectRatio||"",true,
@@ -19056,6 +19202,14 @@ document.addEventListener("change",function(ev){
   var genAspectId=ev.target.getAttribute?
     ev.target.getAttribute("data-generation-aspect"):null;
   if(genAspectId){setQueueItemAspectRatio(genAspectId,ev.target.value);return;}
+  var genProfileId=ev.target.getAttribute?
+    ev.target.getAttribute("data-engine-profile"):null;
+  if(genProfileId){setQueueItemEngineProfile(genProfileId,ev.target.value);return;}
+  if(ev.target.id==="builder-engine-profile"){
+    syncBuilderFromDom();state.builder.engineProfileId=ev.target.value;
+    state.builder.feedback="";renderAll();return;}
+  if(ev.target.id==="open-builder-engine-profile"){
+    syncOpenBuilderFromDom();renderAll();return;}
   if(ev.target.id==="queue-list-filter"){
     state.queue.buildListId=ev.target.value;renderAll();return;}
   var gsKey=ev.target.getAttribute?ev.target.getAttribute("data-grid-sort"):null;
@@ -19520,6 +19674,18 @@ window.AnansiGallery={state:state,renderAll:renderAll,newCatalogue:newCatalogue,
   normalizeBuildLists:normalizeBuildLists,buildListById:buildListById,
   queueItems:queueItems,queuePlannedCount:queuePlannedCount,queueItemArchived:queueItemArchived,queueItemArchivable:queueItemArchivable,queueArchiveCounts:queueArchiveCounts,archiveQueueItems:archiveQueueItems,archiveAllCompletedQueueItems:archiveAllCompletedQueueItems,restoreQueueItems:restoreQueueItems,
   queueItemById:queueItemById,queueLabel:queueLabel,queueHtml:queueHtml,
+  engineProfiles:engineProfiles,engineProfileById:engineProfileById,
+  engineProfileStatus:engineProfileStatus,engineProfileLabel:engineProfileLabel,
+  engineProfilePickerHtml:engineProfilePickerHtml,
+  stampEngineProfile:stampEngineProfile,
+  setQueueItemEngineProfile:setQueueItemEngineProfile,
+  applyEngineProfileSlots:applyEngineProfileSlots,
+  openBuilderHtml:openBuilderHtml,saveOpenBuilder:saveOpenBuilder,
+  generationForQueueItemHtml:generationForQueueItemHtml,
+  buildGenerationPackage:buildGenerationPackage,
+  createGenerationJob:createGenerationJob,
+  normalizeGenerationProvenance:normalizeGenerationProvenance,
+  generationProvenanceSummary:generationProvenanceSummary,
   setQueueStatus:setQueueStatus,moveQueueItem:moveQueueItem,
   editQueueItem:editQueueItem,deleteQueueItems:deleteQueueItems,
   queueEditDraftFor:queueEditDraftFor,syncQueueEditDraftFromDom:syncQueueEditDraftFromDom,
