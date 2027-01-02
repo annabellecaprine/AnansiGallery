@@ -237,7 +237,7 @@ function seedRegistry() {
       "generation history still shown");
   });
 
-  await test("default Krea lane: no profile stamp, provenance shows Krea", async () => {
+  await test("default Krea lane accept stamps lane; dropdown selects it, not None", async () => {
     seedRegistry();
     const root = await setup();
     const take = await stageTake(root, {
@@ -249,12 +249,89 @@ function seedRegistry() {
         registryEntryId: "krea2-turbo-local-comfyui-gallery-krea-v1", seed: 7 } });
     const asset = await AG.acceptGenerationTake(take.id);
     assert(!asset.engineProfileId, "no profile stamped on default lane");
-    assert.strictEqual(AG.assetRecipeValue(asset), "");
+    assert.strictEqual(asset.generationLaneId,
+      "krea2-turbo-local-comfyui-gallery-krea-v1",
+      "default lane stamped on asset record, not only provenance");
+    assert.strictEqual(asset.generationLaneName, "Krea 2 Turbo — Local ComfyUI");
+    assert.strictEqual(asset.recipeId, null);
+    assert.strictEqual(AG.assetRecipeValue(asset),
+      "lane:krea2-turbo-local-comfyui-gallery-krea-v1");
     const opts = AG.assetRecipeOptionsHtml(asset);
-    assert(/<option value="" selected>None</.test(opts), "None selected: " + opts);
+    assert(/value="lane:krea2-turbo-local-comfyui-gallery-krea-v1" selected>🎨 Krea 2 Turbo — Local ComfyUI \(default lane\)</.test(opts),
+      "default lane option selected: " + opts);
+    assert(!/<option value="" selected>None</.test(opts), "None not selected");
     assert(!/profile:ACS-PROFILE-APPLE" selected/.test(opts));
     assert(/🎨 Krea 2 Turbo/.test(AG.assetProvenanceHtml(asset)),
       "provenance names the default lane");
+    const saved = JSON.parse(await readPath(root, ".anansigallery/catalogue.json"));
+    assert.strictEqual(saved.assets[0].generationLaneName,
+      "Krea 2 Turbo — Local ComfyUI", "lane stamp survives catalogue save");
+    const reloaded = JSON.parse(JSON.stringify(saved));
+    AG.normalizeCatalogue(reloaded);
+    assert.strictEqual(AG.assetRecipeValue(reloaded.assets[0]),
+      "lane:krea2-turbo-local-comfyui-gallery-krea-v1",
+      "reload preserves lane display");
+    // Saving unchanged (inspector Save with the derived value) preserves.
+    AG.applyAssetRecipeValue(reloaded.assets[0],
+      AG.assetRecipeValue(reloaded.assets[0]));
+    assert.strictEqual(reloaded.assets[0].generationLaneId,
+      "krea2-turbo-local-comfyui-gallery-krea-v1");
+    assert.strictEqual(AG.assetRecipeValue(reloaded.assets[0]),
+      "lane:krea2-turbo-local-comfyui-gallery-krea-v1");
+  });
+
+  await test("legacy Krea provenance-only asset (Two wombats) displays default lane", async () => {
+    seedRegistry();
+    await setup();
+    const legacy = { id: "a-two-wombats", title: "Two wombats", recipeId: null,
+      generationProvenance: { provider: "local", engine: "comfyui",
+        model: "krea-2-turbo",
+        registryEntryId: "krea2-turbo-local-comfyui-gallery-krea-v1",
+        workflowId: "gallery-krea-v1", durationMs: 18000,
+        acceptedAt: "2027-01-01T22:11:15Z" } };
+    assert(!("generationLaneId" in legacy) && !("engineProfileId" in legacy),
+      "pre-stamp shape");
+    assert.strictEqual(AG.assetRecipeValue(legacy),
+      "lane:krea2-turbo-local-comfyui-gallery-krea-v1",
+      "derives lane from provenance, no migration");
+    const opts = AG.assetRecipeOptionsHtml(legacy);
+    assert(/value="lane:krea2-turbo-local-comfyui-gallery-krea-v1" selected>🎨 Krea 2 Turbo — Local ComfyUI \(default lane\)</.test(opts),
+      "lane selected for legacy asset: " + opts);
+    assert(/🎨 Krea 2 Turbo/.test(AG.assetProvenanceHtml(legacy)));
+    // Saving unchanged stamps top-level, provenance untouched.
+    AG.applyAssetRecipeValue(legacy, AG.assetRecipeValue(legacy));
+    assert.strictEqual(legacy.generationLaneName, "Krea 2 Turbo — Local ComfyUI");
+    assert.strictEqual(legacy.generationProvenance.acceptedAt,
+      "2027-01-01T22:11:15Z");
+    // Manual None sticks over provenance; history remains visible.
+    AG.applyAssetRecipeValue(legacy, "");
+    assert.strictEqual(AG.assetRecipeValue(legacy), "",
+      "manual None stays None after save");
+    assert(/<option value="" selected>None</.test(AG.assetRecipeOptionsHtml(legacy)));
+    assert(/🎨 Krea 2 Turbo/.test(AG.assetProvenanceHtml(legacy)),
+      "generation history still shown");
+    // Explicit-null shape saved by the pre-lane build also stays None.
+    const savedNone = { id: "a-none", title: "X", recipeId: null,
+      engineProfileId: null, engineProfileName: null,
+      generationProvenance: { model: "krea-2-turbo" } };
+    assert.strictEqual(AG.assetRecipeValue(savedNone), "",
+      "explicit manual None from older build wins over provenance");
+  });
+
+  await test("truly none/manual asset stays None; lane option still offered", async () => {
+    seedRegistry();
+    await setup();
+    const manual = { id: "a-manual", title: "Imported", recipeId: null };
+    assert.strictEqual(AG.assetRecipeValue(manual), "");
+    const opts = AG.assetRecipeOptionsHtml(manual);
+    assert(/<option value="" selected>None</.test(opts), "None selected: " + opts);
+    assert(/value="lane:krea2-turbo-local-comfyui-gallery-krea-v1">🎨 Krea 2 Turbo — Local ComfyUI \(default lane\)</.test(opts),
+      "lane represented unselected: " + opts);
+    const unknown = { id: "a-unknown", title: "Y", recipeId: null,
+      generationProvenance: { provider: "local", engine: "comfyui",
+        model: "some-other-model" } };
+    assert.strictEqual(AG.assetRecipeValue(unknown), "",
+      "unknown-model provenance does not invent the Krea lane");
   });
 
   await test("old recipe selection round-trips and clears profile stamp", async () => {
@@ -271,7 +348,21 @@ function seedRegistry() {
     AG.applyAssetRecipeValue(a, "profile:ACS-PROFILE-APPLE");
     assert.strictEqual(a.recipeId, null);
     assert.strictEqual(a.engineProfileName, "NSFW");
+    assert.strictEqual(a.generationLaneId, null, "profile clears lane stamp");
     assert.strictEqual(AG.assetRecipeValue(a), "profile:ACS-PROFILE-APPLE");
+    // Lane round-trips against profile and old recipe without residue.
+    AG.applyAssetRecipeValue(a,
+      "lane:krea2-turbo-local-comfyui-gallery-krea-v1");
+    assert.strictEqual(a.recipeId, null);
+    assert.strictEqual(a.engineProfileId, null, "lane clears profile stamp");
+    assert.strictEqual(a.generationLaneName, "Krea 2 Turbo — Local ComfyUI");
+    assert.strictEqual(AG.assetRecipeValue(a),
+      "lane:krea2-turbo-local-comfyui-gallery-krea-v1");
+    assert(/value="lane:krea2-turbo-local-comfyui-gallery-krea-v1" selected>🎨 Krea 2 Turbo/.test(
+      AG.assetRecipeOptionsHtml(a)));
+    AG.applyAssetRecipeValue(a, "recipe-old");
+    assert.strictEqual(a.generationLaneId, null, "old recipe clears lane stamp");
+    assert.strictEqual(AG.assetRecipeValue(a), "recipe-old");
   });
 
   await test("inspector wires dropdown + provenance section", async () => {

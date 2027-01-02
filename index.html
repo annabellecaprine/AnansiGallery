@@ -3304,7 +3304,9 @@ function buildSearchIndex(){
     idx.assets[a.id]=[a.title,a.originalFilename,a.prompt,a.notes,(a.tags||[]).join(" "),
       a.hostedUrl,a.localRelativePath,recipeSearchText(a.recipeId?recipeById(a.recipeId):null),
       (function(){var st=assetEngineProfileStamp(a);
-        return st?st.name+" v"+st.version+" engine profile":"";})(),
+        var lane=assetDefaultLaneStamp(a);
+        return [st?st.name+" v"+st.version+" engine profile":"",
+          lane?lane.name+" default lane":""].filter(Boolean).join(" ");})(),
       castText[a.id]||"",assetBreadcrumb(a)].filter(Boolean).join("\n").toLowerCase();});
   searchIndex=idx;
 }
@@ -4391,17 +4393,43 @@ function stampEngineProfile(rec,profileId){
     rec.engineProfileName=profile.name;
     rec.engineProfileVersion=Number(profile.version)||1;}
   return rec;}
-/* Asset Recipe classification: old catalogue recipes and Engine
-   Profiles share one dropdown. Value encoding: "" = None, a bare id =
-   old recipe, "profile:<id>" = Engine Profile. Accept stamps the
-   profile on the asset record itself (engineProfileId/Name/Version/
-   Capability) so it is visible and saved with the asset, not only
-   buried in generationProvenance. Assets accepted before this stamp
-   existed (e.g. the NSFW wombat) have no top-level key: derivation
-   falls back to provenance, so they display their profile with no
-   data migration. An explicit engineProfileId:null (user chose None
-   or an old recipe and saved) wins over the provenance fallback —
-   provenance stays as generation history either way. */
+/* Asset Recipe classification: old catalogue recipes, Engine
+   Profiles, and the default Krea lane share one dropdown. Value
+   encoding: "" = None, a bare id = old recipe, "profile:<id>" =
+   Engine Profile, "lane:<id>" = generation lane (the default
+   🎨 Krea 2 Turbo — Local ComfyUI lane is a known recipe too, not
+   None). Accept stamps the profile — or the default lane
+   (generationLaneId/Name) — on the asset record itself so it is
+   visible and saved with the asset, not only buried in
+   generationProvenance. Assets accepted before these stamps existed
+   (e.g. the NSFW wombat, the Two wombats) have no top-level key:
+   derivation falls back to provenance, so they display their
+   profile/lane with no data migration. An explicit
+   engineProfileId:null / generationLaneId:null (user chose None or
+   another classification and saved) wins over the provenance
+   fallback — None means truly none/manual, and provenance stays as
+   generation history either way. */
+var DEFAULT_LANE_ID="krea2-turbo-local-comfyui-gallery-krea-v1";
+var DEFAULT_LANE_NAME="Krea 2 Turbo — Local ComfyUI";
+var DEFAULT_LANE_VALUE="lane:"+DEFAULT_LANE_ID;
+var DEFAULT_LANE_LABEL="🎨 "+DEFAULT_LANE_NAME+" (default lane)";
+function isDefaultLaneProvenance(prov){
+  if(!prov||prov.engineProfileId)return false;
+  return prov.model==="krea-2-turbo"||
+    prov.registryEntryId===DEFAULT_LANE_ID||
+    prov.workflowId==="gallery-krea-v1";}
+function assetDefaultLaneStamp(a){
+  if(!a)return null;
+  if(a.generationLaneId)
+    return {id:a.generationLaneId,
+      name:a.generationLaneName||(a.generationLaneId===DEFAULT_LANE_ID
+        ?DEFAULT_LANE_NAME:a.generationLaneId)};
+  /* Explicit classification keys (even null) mean the user/accept
+     already decided — provenance must not resurrect a lane over a
+     manual None, an old recipe, or a profile. */
+  if("generationLaneId" in a||"engineProfileId" in a)return null;
+  return isDefaultLaneProvenance(a.generationProvenance)
+    ?{id:DEFAULT_LANE_ID,name:DEFAULT_LANE_NAME}:null;}
 function assetEngineProfileStamp(a){
   if(!a)return null;
   if("engineProfileId" in a){
@@ -4419,10 +4447,20 @@ function assetRecipeValue(a){
   if(!a)return "";
   if(a.recipeId)return a.recipeId;
   var stamp=assetEngineProfileStamp(a);
-  return stamp?"profile:"+stamp.id:"";}
+  if(stamp)return "profile:"+stamp.id;
+  var lane=assetDefaultLaneStamp(a);
+  return lane?"lane:"+lane.id:"";}
 function assetRecipeOptionsHtml(a,selectedValue){
   var sel=selectedValue==null?assetRecipeValue(a):selectedValue;
-  var h='<option value=""'+(!sel?" selected":"")+'>None</option>';
+  var h='<option value=""'+(!sel?" selected":"")+'>None</option>'+
+    '<option value="'+esc(DEFAULT_LANE_VALUE)+'"'+
+    (sel===DEFAULT_LANE_VALUE?" selected":"")+'>'+
+    esc(DEFAULT_LANE_LABEL)+'</option>';
+  var laneStamp=assetDefaultLaneStamp(a);
+  if(sel.indexOf("lane:")===0&&sel!==DEFAULT_LANE_VALUE)
+    h+='<option value="'+esc(sel)+'" selected>🎨 '+
+      esc((laneStamp&&"lane:"+laneStamp.id===sel)?laneStamp.name:sel.slice(5))+
+      ' · from provenance</option>';
   if(cat().recipes.length)
     h+='<optgroup label="Recipes">'+cat().recipes.map(function(r){
       return '<option value="'+esc(r.id)+'"'+(r.id===sel?" selected":"")+'>'+
@@ -4455,10 +4493,20 @@ function applyAssetRecipeValue(a,value){
       :((stamp&&stamp.id===id)?stamp.version:1);
     a.engineProfileCapability=pr?(pr.capability||"image")
       :((stamp&&stamp.id===id)?stamp.capability:"image");
+    a.generationLaneId=null;a.generationLaneName=null;
+  }else if(v.indexOf("lane:")===0){
+    var laneId=v.slice(5),laneStamp=assetDefaultLaneStamp(a);
+    a.recipeId=null;
+    a.engineProfileId=null;a.engineProfileName=null;
+    a.engineProfileVersion=null;a.engineProfileCapability=null;
+    a.generationLaneId=laneId;
+    a.generationLaneName=laneId===DEFAULT_LANE_ID?DEFAULT_LANE_NAME
+      :((laneStamp&&laneStamp.id===laneId)?laneStamp.name:laneId);
   }else{
     a.recipeId=v||null;
     a.engineProfileId=null;a.engineProfileName=null;
-    a.engineProfileVersion=null;a.engineProfileCapability=null;}
+    a.engineProfileVersion=null;a.engineProfileCapability=null;
+    a.generationLaneId=null;a.generationLaneName=null;}
   return a;}
 function assetProvenanceHtml(a){
   var prov=a&&a.generationProvenance;
@@ -8315,9 +8363,11 @@ function applyQueueMatch(itemId,assetId,generationProvenance){
     if(parts)a.promptParts=parts;
     var prov=normalizeGenerationProvenance(generationProvenance);
     if(prov)a.generationProvenance=prov;
-    /* Stamp the profile on the asset record visibly (Recipe dropdown),
-       not only inside provenance. Item stamp is the fallback when a
-       manual match carries no provenance. */
+    /* Stamp the profile — or the default Krea lane — on the asset
+       record visibly (Recipe dropdown), not only inside provenance.
+       Item stamp is the fallback when a manual match carries no
+       provenance; a manual match with neither stamps nothing, so
+       None stays truly none/manual. */
     var profId=(prov&&prov.engineProfileId)||item.engineProfileId||null;
     if(profId){
       a.engineProfileId=profId;
@@ -8326,6 +8376,13 @@ function applyQueueMatch(itemId,assetId,generationProvenance){
       a.engineProfileVersion=(prov&&prov.engineProfileVersion)||
         item.engineProfileVersion||1;
       a.engineProfileCapability=(prov&&prov.engineProfileCapability)||"image";
+      a.generationLaneId=null;a.generationLaneName=null;
+      if(!item.recipeId)a.recipeId=null;
+    }else if(isDefaultLaneProvenance(prov)){
+      a.generationLaneId=DEFAULT_LANE_ID;
+      a.generationLaneName=DEFAULT_LANE_NAME;
+      a.engineProfileId=null;a.engineProfileName=null;
+      a.engineProfileVersion=null;a.engineProfileCapability=null;
       if(!item.recipeId)a.recipeId=null;}
     var castIds=item.mode==="ensemble"
       ?(item.cast||[]).map(function(m){return m.characterId;})
@@ -19794,6 +19851,8 @@ window.AnansiGallery={state:state,renderAll:renderAll,newCatalogue:newCatalogue,
   engineProfilePickerHtml:engineProfilePickerHtml,
   stampEngineProfile:stampEngineProfile,
   assetEngineProfileStamp:assetEngineProfileStamp,
+  assetDefaultLaneStamp:assetDefaultLaneStamp,
+  isDefaultLaneProvenance:isDefaultLaneProvenance,
   assetRecipeValue:assetRecipeValue,
   assetRecipeOptionsHtml:assetRecipeOptionsHtml,
   applyAssetRecipeValue:applyAssetRecipeValue,
