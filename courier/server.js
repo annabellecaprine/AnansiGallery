@@ -54,13 +54,15 @@ function errorBody(code, message, retryable, engineStateKnown) {
   return { error: { code, message, retryable: !!retryable,
     engineStateKnown: engineStateKnown !== false } };
 }
-function readJson(req) {
+function readJson(req, maxBytes) {
+  const cap = maxBytes || 1024 * 1024;
   return new Promise((resolve, reject) => {
     let size = 0;
     const chunks = [];
     req.on("data", chunk => {
       size += chunk.length;
-      if (size > 1024 * 1024) reject(new Error("request too large"));
+      if (size > cap) reject(Object.assign(new Error("request too large"),
+        { status: 413, code: "invalid-package" }));
       else chunks.push(chunk);
     });
     req.on("end", () => {
@@ -106,6 +108,60 @@ function validateJob(job) {
     errors.push("unknown workflowId/workflowVersion");
   }
   return errors;
+}
+/* Engine Profile test envelope (Studio slice 2 contract). Arbitrary graph
+   = owner pairing token only; the global auth check above every route is
+   that gate. Guests must never reach this through Transport. */
+const PROFILE_TEST_MAX_NODES = 500;
+const PROFILE_TEST_MAX_GRAPH_BYTES = 2 * 1024 * 1024;
+function validateProfileTest(body) {
+  const errors = [];
+  if (!body || typeof body !== "object" || Array.isArray(body)) {
+    return ["profile test envelope is not an object"];
+  }
+  if (body.contractVersion !== CONTRACT_VERSION) errors.push("unsupported contractVersion");
+  const graph = body.graph;
+  if (!graph || typeof graph !== "object" || Array.isArray(graph)) {
+    errors.push("graph must be a ComfyUI API graph object");
+    return errors;
+  }
+  const entries = Object.entries(graph);
+  if (!entries.length) errors.push("graph has no nodes");
+  if (entries.length > PROFILE_TEST_MAX_NODES) {
+    errors.push("graph exceeds " + PROFILE_TEST_MAX_NODES + " nodes");
+  }
+  if (Buffer.byteLength(JSON.stringify(graph)) > PROFILE_TEST_MAX_GRAPH_BYTES) {
+    errors.push("graph exceeds " + PROFILE_TEST_MAX_GRAPH_BYTES + " bytes");
+  }
+  for (const [nodeId, node] of entries) {
+    if (!node || typeof node !== "object" || Array.isArray(node) ||
+        typeof node.class_type !== "string" || !node.class_type.trim()) {
+      errors.push("node " + nodeId + " has no class_type");
+      break;
+    }
+    if (node.inputs != null &&
+        (typeof node.inputs !== "object" || Array.isArray(node.inputs))) {
+      errors.push("node " + nodeId + " inputs must be an object");
+      break;
+    }
+  }
+  if (body.outputNodeId != null && !graph[String(body.outputNodeId)]) {
+    errors.push("outputNodeId is not a node in the graph");
+  }
+  return errors;
+}
+function publicProfileTest(record) {
+  return {
+    contractVersion: CONTRACT_VERSION,
+    id: record.id,
+    profileId: record.profileId || null,
+    state: record.state,
+    startedAt: record.startedAt,
+    finishedAt: record.finishedAt || null,
+    durationMs: record.durationMs || null,
+    result: record.state === "succeeded" ? record.result : null,
+    error: record.error || null
+  };
 }
 function refreshMock(record) {
   const elapsed = Date.now() - record.startedMs;
@@ -177,6 +233,7 @@ function createCourierServer(options) {
       }))
     : null;
   const jobs = new Map();
+  const profileTests = new Map();
 
   async function refreshRecord(record) {
     if (adapterName === "comfy") return comfy.refresh(record);
@@ -272,7 +329,7 @@ function createCourierServer(options) {
             adapter: { adapterId: registryEntry.adapterId,
               adapterVersion: registryEntry.adapterVersion, mock: false,
               contractVersions: [CONTRACT_VERSION],
-              capabilities: registryEntry.capabilities },
+              capabilities: registryEntry.capabilities, profileTests: true },
             registryEntry,
             workflow: health.workflow,
             comfy: { url: health.comfyUrl, state: health.state,
@@ -288,7 +345,8 @@ function createCourierServer(options) {
           contractVersion: CONTRACT_VERSION,
           adapter: { adapterId: registryEntry.adapterId,
             adapterVersion: registryEntry.adapterVersion, mock: true,
-            contractVersions: [CONTRACT_VERSION], capabilities: registryEntry.capabilities },
+            contractVersions: [CONTRACT_VERSION], capabilities: registryEntry.capabilities,
+            profileTests: false },
           registryEntry,
           workflow: { id: workflow.WORKFLOW_ID, version: workflow.WORKFLOW_VERSION,
             valid: !templateErrors.length, errors: templateErrors },
@@ -371,6 +429,80 @@ function createCourierServer(options) {
         res.end(record.content);
         return;
       }
+      if (req.method === "POST" && url.pathname === "/v1/profile-tests") {
+        const body = await readJson(req, 4 * 1024 * 1024);
+        const errors = validateProfileTest(body);
+        if (errors.length) {
+          sendJson(res, 400, errorBody("invalid-package", errors.join("; "), false));
+          return;
+        }
+        if (adapterName !== "comfy") {
+          /* Never fake a test image: mock cannot prove a profile works. */
+          sendJson(res, 503, errorBody("profile-tests-require-comfy",
+            "Profile tests require the comfy adapter — restart the courier " +
+            "with --adapter comfy. The mock adapter will not fake a result. " +
+            "Profile stays assumed working.", true));
+          return;
+        }
+        const record = {
+          id: "profile-test-" + crypto.randomBytes(8).toString("hex"),
+          profileId: typeof body.profileId === "string" ? body.profileId : null,
+          outputNodeId: body.outputNodeId != null ? String(body.outputNodeId) : null,
+          promptId: null,
+          state: "running",
+          startedAt: nowIso(),
+          startedMs: Date.now(),
+          finishedAt: null,
+          durationMs: null,
+          content: null,
+          result: null,
+          error: null
+        };
+        try {
+          const submitted = await comfy.submitProfileTest(
+            { id: record.id, graph: body.graph });
+          record.promptId = submitted.promptId;
+        } catch (err) {
+          sendJson(res, err.status || 503, errorBody(
+            err.code || "engine-offline", err.message,
+            err.retryable !== false, err.engineStateKnown));
+          return;
+        }
+        profileTests.set(record.id, record);
+        while (profileTests.size > 100) {
+          profileTests.delete(profileTests.keys().next().value);
+        }
+        sendJson(res, 202, publicProfileTest(await comfy.refreshProfileTest(record)));
+        return;
+      }
+      const profileContentMatch =
+        url.pathname.match(/^\/v1\/profile-tests\/([^/]+)\/content$/);
+      if (req.method === "GET" && profileContentMatch) {
+        const record = profileTests.get(decodeURIComponent(profileContentMatch[1]));
+        if (record && adapterName === "comfy") await comfy.refreshProfileTest(record);
+        if (!record || record.state !== "succeeded" || !record.content) {
+          sendJson(res, 404, errorBody("output-missing",
+            "Profile test content is not available.", false));
+          return;
+        }
+        res.writeHead(200, {
+          "Content-Type": (record.result && record.result.mimeType) ||
+            "application/octet-stream",
+          "Content-Length": record.content.length, "Cache-Control": "no-store" });
+        res.end(record.content);
+        return;
+      }
+      const profileStatusMatch = url.pathname.match(/^\/v1\/profile-tests\/([^/]+)$/);
+      if (req.method === "GET" && profileStatusMatch) {
+        const record = profileTests.get(decodeURIComponent(profileStatusMatch[1]));
+        if (!record) {
+          sendJson(res, 404, errorBody("unknown", "Unknown profile test.", false));
+          return;
+        }
+        if (adapterName === "comfy") await comfy.refreshProfileTest(record);
+        sendJson(res, 200, publicProfileTest(record));
+        return;
+      }
       sendJson(res, 404, errorBody("unknown", "Unknown courier route.", false));
     } catch (err) {
       sendJson(res, err.status || 500, errorBody(
@@ -379,6 +511,7 @@ function createCourierServer(options) {
     }
   });
   server.anansiJobs = jobs;
+  server.anansiProfileTests = profileTests;
   server.anansiAdapterName = adapterName;
   server.anansiRegistryEntry = registryEntry;
   return server;
@@ -402,5 +535,6 @@ if (require.main === module) {
     console.log("Pairing token: set ANANSI_COURIER_TOKEN, or use the documented mock-local test token.");
   });
 }
-module.exports = { createCourierServer, validateJob, registryEntryFor,
+module.exports = { createCourierServer, validateJob, validateProfileTest,
+  publicProfileTest, registryEntryFor,
   REGISTRY_ENTRY, CONTRACT_VERSION, MOCK_PNG };

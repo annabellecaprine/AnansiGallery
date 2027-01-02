@@ -52,14 +52,41 @@ function optionList(objectInfo, nodeClass, field) {
 }
 function classifyComfyError(message) {
   const text = String(message || "").toLowerCase();
-  if (/not found|no such file|missing|does not exist/.test(text) &&
-      /model|checkpoint|unet|clip|vae|lora|safetensors/.test(text)) {
+  if (/not in list|not found|no such file|missing|does not exist/.test(text) &&
+      /model|checkpoint|unet|clip|vae|lora|safetensors|ckpt/.test(text)) {
     return "missing-model";
   }
   if (/node|class_type|object_info|incompatible|version/.test(text)) {
     return "incompatible-version";
   }
   return "engine-error";
+}
+
+/* Turn ComfyUI validation/execution detail into one plain sentence.
+   Missing model files get named with the file ComfyUI could not find,
+   never a raw node_errors dump as the headline. */
+function plainComfyDetail(detail) {
+  const text = typeof detail === "string" ? detail : JSON.stringify(detail || "");
+  const missingFile = text.match(/['"]([^'"]+\.(?:safetensors|ckpt|pt|pth|bin|gguf))['"][^'"]*(?:not in|not found|missing)/i) ||
+    text.match(/(?:not in list|missing|not found)[^'"]*['"]([^'"]+\.(?:safetensors|ckpt|pt|pth|bin|gguf))['"]/i) ||
+    text.match(/([\w.\-]+\.(?:safetensors|ckpt|pt|pth|bin|gguf))\s+(?:not found|missing|does not exist)/i);
+  if (missingFile || classifyComfyError(text) === "missing-model") {
+    return "ComfyUI is missing a required model file" +
+      (missingFile ? ": " + missingFile[1].split(/[\\/]/).pop() : "") +
+      ". Install it in the folder the profile manifest names, then test again. No substitution was made.";
+  }
+  const messages = [];
+  collectStrings(detail, messages);
+  const useful = messages.filter(m => m.length > 3 && !/^\d+$/.test(m)).slice(0, 3);
+  return useful.length ? useful.join("; ").slice(0, 500) : text.slice(0, 500);
+}
+function mimeForFile(name) {
+  const ext = String(name || "").toLowerCase().split(".").pop();
+  return { png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg",
+    webp: "image/webp", gif: "image/gif", mp4: "video/mp4",
+    webm: "video/webm", mp3: "audio/mpeg", wav: "audio/wav",
+    flac: "audio/flac", pdf: "application/pdf", stl: "model/stl"
+  }[ext] || "application/octet-stream";
 }
 
 function createComfyAdapter(options) {
@@ -433,6 +460,135 @@ function createComfyAdapter(options) {
     return record;
   }
 
+  /* Engine Profile test: submit the supplied graph directly. No Krea
+     template health gate — an arbitrary profile (Flux, FrankFlux, cheese)
+     must not fail because Krea models are absent. ComfyUI's own validation
+     is the authority; its errors surface plain. */
+  async function submitProfileTest(test) {
+    const res = await requestJson("/prompt", {
+      method: "POST",
+      body: { prompt: test.graph, client_id: "anansi-profile-test-" + test.id },
+      timeoutMs: 15000
+    });
+    const nodeErrors = res.body && res.body.node_errors;
+    if (res.status !== 200 || !res.body || !res.body.prompt_id ||
+        (nodeErrors && Object.keys(nodeErrors).length)) {
+      const detail = nodeErrors && Object.keys(nodeErrors).length
+        ? nodeErrors : (res.body && res.body.error) || ("HTTP " + res.status);
+      const err = new Error("ComfyUI rejected the profile workflow: " +
+        plainComfyDetail(detail));
+      err.code = classifyComfyError(JSON.stringify(detail));
+      if (err.code === "engine-error") err.code = "invalid-package";
+      err.retryable = false;
+      err.engineStateKnown = true;
+      err.status = 502;
+      throw err;
+    }
+    return { promptId: String(res.body.prompt_id), queueNumber: res.body.number || null };
+  }
+  function profileOutputFiles(entry, outputNodeId) {
+    const outputs = (entry && entry.outputs) || {};
+    const collect = nodeOut => {
+      const files = [];
+      ["images", "audio", "video", "gifs", "files"].forEach(kind => {
+        (Array.isArray(nodeOut && nodeOut[kind]) ? nodeOut[kind] : [])
+          .forEach(f => { if (f && f.filename) files.push(f); });
+      });
+      return files;
+    };
+    if (outputNodeId != null && outputs[String(outputNodeId)]) {
+      const named = collect(outputs[String(outputNodeId)]);
+      if (named.length) return named;
+    }
+    for (const nodeOut of Object.values(outputs)) {
+      const files = collect(nodeOut);
+      if (files.length) return files;
+    }
+    return [];
+  }
+  async function refreshProfileTest(record) {
+    if (isTerminal(record.state) || record.state === "timed-out") return record;
+    let entry = null;
+    try {
+      const res = await requestJson("/history/" + encodeURIComponent(record.promptId));
+      if (res.status === 200 && res.body && typeof res.body === "object") {
+        entry = res.body[record.promptId] || null;
+      }
+    } catch (err) {
+      if (Date.now() - record.startedMs >= timeoutMs) {
+        record.state = "timed-out";
+        record.finishedAt = nowIso();
+        record.durationMs = Date.now() - record.startedMs;
+        record.error = { code: "timeout",
+          message: "Profile test timed out; engine state is unknown.",
+          retryable: true, engineStateKnown: false };
+      }
+      return record;
+    }
+    if (entry) {
+      const files = profileOutputFiles(entry, record.outputNodeId);
+      if (files.length) {
+        try {
+          const bytes = await fetchImage(files[0]);
+          record.content = bytes;
+          record.state = "succeeded";
+          record.finishedAt = nowIso();
+          record.durationMs = Date.now() - record.startedMs;
+          record.error = null;
+          record.result = {
+            contentUrl: "/v1/profile-tests/" + encodeURIComponent(record.id) + "/content",
+            fileName: files[0].filename,
+            mimeType: mimeForFile(files[0].filename),
+            fileSize: bytes.length,
+            durationMs: record.durationMs,
+            comfyPromptId: record.promptId
+          };
+          return record;
+        } catch (err) {
+          record.state = "failed";
+          record.finishedAt = nowIso();
+          record.durationMs = Date.now() - record.startedMs;
+          record.error = { code: err.code || "output-missing", message: err.message,
+            retryable: true, engineStateKnown: true };
+          return record;
+        }
+      }
+      const failure = historyFailure(entry);
+      if (failure) {
+        record.state = failure.code === "cancelled" ? "cancelled" : "failed";
+        record.finishedAt = nowIso();
+        record.durationMs = Date.now() - record.startedMs;
+        record.error = { code: failure.code,
+          message: "ComfyUI execution failed: " +
+            plainComfyDetail(failure.message.replace(/^ComfyUI execution failed: /, "")),
+          retryable: true, engineStateKnown: true };
+        return record;
+      }
+      const status = entry.status || {};
+      if (status.completed === true || status.status_str === "success") {
+        record.state = "failed";
+        record.finishedAt = nowIso();
+        record.durationMs = Date.now() - record.startedMs;
+        record.error = { code: "output-missing",
+          message: "ComfyUI completed without an output file from the profile's output node.",
+          retryable: true, engineStateKnown: true };
+        return record;
+      }
+    }
+    const queued = await queueState(record.promptId);
+    if (Date.now() - record.startedMs >= timeoutMs) {
+      record.state = "timed-out";
+      record.finishedAt = nowIso();
+      record.durationMs = Date.now() - record.startedMs;
+      record.error = { code: "timeout",
+        message: "Profile test timed out; engine state is unknown.",
+        retryable: true, engineStateKnown: false };
+      return record;
+    }
+    record.state = queued === "queued" ? "queued" : "running";
+    return record;
+  }
+
   async function cancel(record) {
     await refresh(record);
     if (isTerminal(record.state)) return record;
@@ -457,8 +613,9 @@ function createComfyAdapter(options) {
   }
 
   return { adapterId: ADAPTER_ID, adapterVersion: ADAPTER_VERSION,
-    baseUrl, timeoutMs, health, submit, refresh, cancel };
+    baseUrl, timeoutMs, health, submit, refresh, cancel,
+    submitProfileTest, refreshProfileTest };
 }
 
 module.exports = { createComfyAdapter, pngDimensions, classifyComfyError,
-  ADAPTER_ID, ADAPTER_VERSION };
+  plainComfyDetail, mimeForFile, ADAPTER_ID, ADAPTER_VERSION };

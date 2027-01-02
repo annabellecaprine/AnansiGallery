@@ -9,6 +9,11 @@ Adapter selection is explicit:
   `ANANSI_COURIER_ADAPTER=comfy`. Submits the templated Krea workflow to
   ComfyUI, polls history/queue, fetches the SaveImage output, and captures
   enhanced-prompt evidence from history when ComfyUI exposes it.
+- **Engine Profile tests:** `POST /v1/profile-tests` submits an arbitrary
+  profile graph directly to ComfyUI (owner pairing token only — guests must
+  never reach it through Transport); `GET /v1/profile-tests/:id` polls,
+  `GET /v1/profile-tests/:id/content` serves the output file. Mock adapter
+  answers 503 and never fakes a result.
 
 ## Bridge setup / rebuild checklist
 
