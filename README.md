@@ -299,12 +299,12 @@ from this checklist.
 
 ### Prerequisites
 
-- Node.js installed on the Titan (the machine with the GPU).
-- ComfyUI installed on the Titan with the Krea 2 Turbo model stack available.
-- Keep ComfyUI private on the Titan at `127.0.0.1:8188`. Do not port-forward
+- Node.js installed on your Comfy/GPU computer.
+- ComfyUI installed on your Comfy/GPU computer with the Krea 2 Turbo model stack available.
+- Keep ComfyUI private on your Comfy/GPU computer at `127.0.0.1:8188`. Do not port-forward
   ComfyUI; expose only the courier on your LAN when needed.
 
-### 1. Get or update AnansiGallery on the Titan
+### 1. Get or update AnansiGallery on your Comfy/GPU computer
 
 ```powershell
 git clone https://github.com/annabellecaprine/AnansiGallery.git
@@ -331,7 +331,7 @@ node courier/server.js --serve-gallery --adapter comfy
 Open `http://127.0.0.1:8765/`. Courier URL is `http://127.0.0.1:8765`; the
 test token `mock-local` is acceptable only on localhost.
 
-Desktop Gallery → Titan generation (LAN), run on the Titan:
+Desktop Gallery → GPU-computer generation (LAN), run on your GPU computer:
 
 ```powershell
 $env:ANANSI_COURIER_HOST = "0.0.0.0"
@@ -342,15 +342,15 @@ node courier/server.js --serve-gallery --adapter comfy
 Never use `mock-local` on the LAN. Replace `choose-a-real-token` with a real
 token and use that same token in desktop Gallery.
 
-Find the Titan LAN IP:
+Find your GPU computer LAN IP:
 
 ```powershell
 ipconfig
 ```
 
-Use the Titan IPv4 address, for example `192.168.1.50`. If Windows Firewall
+Use your GPU computer IPv4 address, for example `192.168.1.50`. If Windows Firewall
 asks, allow Node on **Private** networks only. On the desktop, set Courier
-URL to `http://<Titan-IP>:8765` (for example `http://192.168.1.50:8765`) and
+URL to `http://<GPU-computer-IP>:8765` (for example `http://192.168.1.50:8765`) and
 enter the real token.
 
 Mock adapter, for contract testing without ComfyUI:
@@ -403,7 +403,7 @@ Copy prompt, generate manually, then import/match the image in Build queue.
 ### Troubleshooting
 
 - **Unauthorized / missing or incorrect pairing token:** token in Gallery
-  must exactly match `ANANSI_COURIER_TOKEN` on the Titan. Save bridge
+  must exactly match `ANANSI_COURIER_TOKEN` on your GPU computer. Save bridge
   config, then health-check again.
 - **Cannot find module ... courier\server.js:** you are in the outer
   extracted folder. `cd` into the inner repo folder containing
@@ -411,7 +411,7 @@ Copy prompt, generate manually, then import/match the image in Build queue.
 - **Courier offline/unreachable:** confirm the courier PowerShell window is
   still running, the URL/IP is current, and Windows Firewall allows Node on
   Private networks.
-- **ComfyUI offline or missing model:** start ComfyUI on the Titan and
+- **ComfyUI offline or missing model:** start ComfyUI on your GPU computer and
   confirm the exact Krea model stack loads. The bridge fails explicitly; it
   does not substitute another model.
 - **Head cropped:** switch the item or bridge default to 3:4 Portrait, or
@@ -420,5 +420,5 @@ Copy prompt, generate manually, then import/match the image in Build queue.
 - **Stale take:** the queue item changed after generation. Review the
   source, then regenerate or accept only if the old take is still intended.
 - **Gallery page looks old after a push:** wait for GitHub Pages to refresh,
-  then hard-refresh the browser. Restart the Titan courier from updated code
+  then hard-refresh the browser. Restart the courier on your GPU computer from updated code
   when courier files changed.

@@ -446,7 +446,7 @@ function envelope(jobId, prompt, aspectRatio) {
         'ANANSI_COURIER_TOKEN = &quot;choose-a-real-token&quot;',
         "Never use <code>mock-local</code> on the LAN",
         "ipconfig", "Windows Firewall", "Private",
-        "http://&lt;Titan-IP&gt;:8765", "Save bridge config",
+        "http://&lt;GPU-computer-IP&gt;:8765", "your Comfy/GPU computer", "Save bridge config",
         "Check courier health", "3:4 Portrait", "Generate locally",
         "Generate selected locally", "Generate all visible planned locally", "batch send",
         "Accept or Reject", "Manual fallback", "Unauthorized",
@@ -462,6 +462,7 @@ function envelope(jobId, prompt, aspectRatio) {
         assert(doc.includes("🧭 Bridge setup / rebuild instructions"), rel);
         assert(doc.includes("Never use `mock-local` on the LAN"), rel);
         assert(doc.includes("ANANSI_COURIER_HOST"), rel);
+        assert(!/the Titan|Titan-IP/.test(doc), rel+" instructions generic");
       }
     });
     console.log("\n" + passed + " tests passed");

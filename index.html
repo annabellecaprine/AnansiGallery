@@ -4218,7 +4218,7 @@ function artDeptState(){
   return state.artDept;}
 function artDeptTab(){
   var t=artDeptState().tab;
-  return ["intake","builder","queue","review"].indexOf(t)>=0?t:"intake";}
+  return ["intake","builder","queue","review","profiles"].indexOf(t)>=0?t:"intake";}
 function artDeptCounts(){
   var jobs=(state.generation.ledger&&state.generation.ledger.generationJobs)||[];
   var takes=(state.generation.ledger&&state.generation.ledger.generationTakes)||[];
@@ -4240,7 +4240,8 @@ function artDeptTabsHtml(tab){
     ["builder","🧩 Prompt Builder / Open Builder",""],
     ["queue","📋 Build Queue","● "+n.planned+" planned"],
     ["review","✓ Generation Review",n.pendingTakes===null
-      ?"— unavailable (ledger not loaded)":"● "+n.pendingTakes+" pending"]];
+      ?"— unavailable (ledger not loaded)":"● "+n.pendingTakes+" pending"],
+    ["profiles","🧪 Engine Profiles","● "+engineProfiles().length+" image profile(s)"]];
   return '<h1>🎨 Art Department</h1>'+
     '<div class="entity-tabs" role="tablist" aria-label="Art Department sections">'+
     tabs.map(function(t){
@@ -4377,6 +4378,7 @@ function engineProfilePickerHtml(selectedId,attrHtml,label){
     '</select>';
   if(!profiles.length)
     h+='<p class="muted small-text">○ No Engine Profiles yet — add one in '+
+      'Art Department → 🧪 Engine Profiles (no need to leave Gallery), or '+
       'Dashboard Settings → Engine Profiles. Default Krea lane applies.</p>';
   else if(selected&&engineProfileStatus(selected)!=="confirmed")
     h+='<p class="small-text">⚠ <strong>Assumed working</strong> on this machine — '+
@@ -4387,6 +4389,337 @@ function engineProfilePickerHtml(selectedId,attrHtml,label){
       'longer in the registry. Pick another profile or the default lane — '+
       'generation will not substitute silently.</p>';
   return h+'</div>';}
+
+/* ===== Engine Profiles in-place setup (Bradley Jan 1, 2027) =====
+   Same shared-origin registry as Dashboard Settings
+   (anansi-engine-profiles) — one registry, two doors, no duplication.
+   Add/upload/map/save/test here in Art Department; the picker above
+   is usable immediately after save. Test runs through the courier
+   profile-tests route; confirmed only on returned image evidence. */
+var ENGINE_PROFILE_LAYOUT={checkpoint:"models/checkpoints/",lora:"models/loras/",
+  embed:"models/embeddings/",vae:"models/vae/",clip:"models/clip/",
+  unet:"models/unet/",controlnet:"models/controlnet/",
+  upscale:"models/upscale_models/",input:"input/",output:"output/"};
+var ENGINE_PROFILE_TEST_PROMPT="a red apple on a wooden table, studio light, simple test image";
+function engineProfilesRaw(){
+  var raw=null,parsed=null;
+  try{raw=localStorage.getItem(ENGINE_PROFILES_KEY);}catch(e){}
+  try{parsed=raw?JSON.parse(raw):null;}catch(e){parsed=null;}
+  return Array.isArray(parsed)?parsed:[];}
+function saveEngineProfilesRaw(list){
+  try{localStorage.setItem(ENGINE_PROFILES_KEY,JSON.stringify(list));return true;}
+  catch(e){return false;}}
+function engineProfileEnsureMachineId(){
+  var id=engineProfileMachineId();
+  if(!id){id="machine-"+Math.random().toString(36).slice(2,10);
+    try{localStorage.setItem("anansi-machine-id",id);}catch(e){}}
+  return id;}
+function engineProfileParseWorkflow(text){
+  var data;
+  try{data=JSON.parse(text);}catch(e){throw new Error("Not valid JSON: "+e.message);}
+  var graph=data&&typeof data==="object"&&
+    !Object.keys(data).some(function(k){return data[k]&&data[k].class_type;})
+    ?(data.prompt||data.workflow||data):data;
+  if(!graph||typeof graph!=="object"||Array.isArray(graph))
+    throw new Error("Workflow must be a ComfyUI API graph object.");
+  var nodes=Object.keys(graph).filter(function(id){
+    var n=graph[id];return n&&typeof n==="object"&&typeof n.class_type==="string";})
+    .map(function(id){var n=graph[id];
+      return {id:String(id),classType:n.class_type,inputs:n.inputs||{},
+        title:(n._meta&&n._meta.title)||""};});
+  if(!nodes.length)throw new Error(
+    'No ComfyUI nodes found — export with "Save (API Format)", not the visual workflow.');
+  return {graph:graph,nodes:nodes};}
+function engineProfileDetectSlots(nodes){
+  var slots=[];
+  function byClass(re){return nodes.filter(function(n){return re.test(n.classType);});}
+  function isLink(v){return Array.isArray(v)&&v.length===2&&typeof v[1]==="number";}
+  var textNodes=byClass(/CLIPTextEncode/i).filter(function(n){
+    return typeof n.inputs.text==="string";});
+  var positive=null,negative=null;
+  byClass(/KSampler/i).forEach(function(smp){
+    function find(link){return isLink(link)?textNodes.filter(function(n){
+      return n.id===String(link[0]);})[0]||null:null;}
+    positive=positive||find(smp.inputs.positive);
+    negative=negative||find(smp.inputs.negative);});
+  positive=positive||textNodes[0]||null;
+  negative=negative||textNodes.filter(function(n){return n!==positive;})[0]||null;
+  if(positive)slots.push({key:"prompt",label:"Positive prompt",nodeId:positive.id,
+    input:"text",classType:positive.classType,auto:true});
+  if(negative)slots.push({key:"negativePrompt",label:"Negative prompt",
+    nodeId:negative.id,input:"text",classType:negative.classType,auto:true});
+  var sampler=byClass(/KSampler/i)[0];
+  if(sampler&&"seed" in sampler.inputs)slots.push({key:"seed",label:"Seed",
+    nodeId:sampler.id,input:"seed",classType:sampler.classType,auto:true});
+  var latent=byClass(/EmptyLatentImage|Empty.*Latent/i)[0];
+  if(latent){
+    if("width" in latent.inputs)slots.push({key:"width",label:"Width",
+      nodeId:latent.id,input:"width",classType:latent.classType,auto:true});
+    if("height" in latent.inputs)slots.push({key:"height",label:"Height",
+      nodeId:latent.id,input:"height",classType:latent.classType,auto:true});}
+  byClass(/LoraLoader/i).forEach(function(n,i){
+    if("strength_model" in n.inputs)slots.push({
+      key:"loraStrength"+(i?i+1:""),label:"LoRA strength"+(i?" "+(i+1):""),
+      nodeId:n.id,input:"strength_model",classType:n.classType,auto:true});});
+  var out=byClass(/SaveImage|SaveAudio|SaveVideo|PreviewImage/i)[0];
+  if(out)slots.push({key:"output",label:"Output",nodeId:out.id,input:null,
+    classType:out.classType,auto:true});
+  return slots;}
+function engineProfileDeriveManifest(nodes){
+  var kinds=[[/ckpt_name|checkpoint/i,"checkpoint"],[/lora_name/i,"lora"],
+    [/vae_name/i,"vae"],[/clip_name/i,"clip"],[/unet_name/i,"unet"],
+    [/control_net_name/i,"controlnet"],[/model_name/i,"upscale"],
+    [/image$/i,"input"]];
+  var seen={},out=[];
+  nodes.forEach(function(n){Object.keys(n.inputs).forEach(function(input){
+    var value=n.inputs[input];
+    if(typeof value!=="string"||
+      !/\.(safetensors|ckpt|pt|pth|bin|gguf|png|jpg|jpeg|webp)$/i.test(value))return;
+    var kind="checkpoint";
+    kinds.forEach(function(k){if(k[0].test(input))kind=k[1];});
+    var file=value.split(/[\\/]/).pop();
+    if(!seen[file]){seen[file]=true;out.push({file:file,kind:kind,
+      path:ENGINE_PROFILE_LAYOUT[kind]||"",nodeId:n.id,classType:n.classType});}});});
+  return out;}
+function engineProfileApplySlots(profile,values){
+  var graph=JSON.parse(JSON.stringify(profile.graph));
+  (profile.slots||[]).forEach(function(slot){
+    if(!slot.input||!(slot.key in (values||{})))return;
+    if(graph[slot.nodeId]&&graph[slot.nodeId].inputs)
+      graph[slot.nodeId].inputs[slot.input]=values[slot.key];});
+  return graph;}
+function engineProfileBuildTestRequest(profile){
+  var values={prompt:ENGINE_PROFILE_TEST_PROMPT,seed:123456789};
+  var keys={};(profile.slots||[]).forEach(function(s){keys[s.key]=true;});
+  if(keys.width&&keys.height){
+    var cur={};
+    profile.slots.forEach(function(s){
+      if(s.key==="width"||s.key==="height")
+        cur[s.key]=profile.graph[s.nodeId]&&
+          profile.graph[s.nodeId].inputs[s.input];});
+    var w=Number(cur.width)||512,h=Number(cur.height)||512;
+    var scale=Math.min(1,384/Math.max(w,h));
+    values.width=Math.max(64,Math.round(w*scale/8)*8);
+    values.height=Math.max(64,Math.round(h*scale/8)*8);}
+  var output=(profile.slots||[]).filter(function(s){return s.key==="output";})[0];
+  return {contractVersion:"0.1",profileId:profile.id,profileName:profile.name,
+    capability:profile.capability,graph:engineProfileApplySlots(profile,values),
+    outputNodeId:output?output.nodeId:null,manifest:profile.manifest||[],
+    test:{prompt:values.prompt,seed:values.seed}};}
+function engineProfileDraftState(){
+  var ui=artDeptState();
+  if(!ui.profileDraft)ui.profileDraft={name:"",capability:"image",graph:null,
+    nodes:[],slots:[],manifest:[],visualMapName:null,feedback:"",testingId:""};
+  return ui.profileDraft;}
+function engineProfilesPanelHtml(){
+  var draft=engineProfileDraftState();
+  var machine=engineProfileEnsureMachineId();
+  var profiles=engineProfilesRaw();
+  var cards=profiles.map(function(pr){
+    var status=engineProfileStatus(pr);
+    var thumb=(pr.lastTest&&pr.lastTest.thumbnail)||
+      (draft.thumbs&&draft.thumbs[pr.id]);
+    return '<article class="card"><strong>'+esc(engineProfileEmoji(pr.capability))+
+      ' '+esc(pr.name||"Untitled")+'</strong> <span class="muted">'+
+      esc(pr.capability||"image")+' · v'+(Number(pr.version)||1)+'</span><br>'+
+      (status==="confirmed"?"✓ Confirmed working":"○ Assumed working")+
+      (pr.confirmedOn&&pr.confirmedOn[machine]
+        ?' <span class="muted">· '+esc(new Date(pr.confirmedOn[machine]).toLocaleString())+'</span>':"")+
+      '<br><span class="muted">'+((pr.manifest||[]).map(function(m){
+        return esc(m.file)+" → "+esc(m.path);}).join("<br>")||
+        "No file requirements derived")+'</span>'+
+      (pr.visualMapName?'<br><span class="muted">🗺 Visual map: '+
+        esc(pr.visualMapName)+'</span>':"")+
+      (pr.lastTest?'<br><span class="muted">'+
+        (pr.lastTest.state==="succeeded"?"✓":"⚠")+" Last test "+
+        esc(new Date(pr.lastTest.at).toLocaleString())+": "+
+        esc(pr.lastTest.note||pr.lastTest.state)+'</span>':"")+
+      (thumb?'<br><img alt="Test generation result" src="'+esc(thumb)+
+        '" style="max-width:160px;border-radius:8px">':"")+
+      '<div class="btn-row"><button type="button" class="secondary small" '+
+      'data-action="engine-profile-test" data-id="'+esc(pr.id)+'"'+
+      (draft.testingId===pr.id?" disabled":"")+'>▶ Test generation</button>'+
+      (String(pr.capability||"image").toLowerCase()==="image"
+        ?'<button type="button" class="ghost small" data-action="engine-profile-use" '+
+         'data-id="'+esc(pr.id)+'">🖌 Use in Open Builder</button>':"")+
+      '<button type="button" class="ghost small" data-action="engine-profile-delete" '+
+      'data-id="'+esc(pr.id)+'">Delete</button></div></article>';}).join("");
+  var slotRows=draft.slots.map(function(slot){
+    var candidates=draft.nodes.filter(function(n){
+      return slot.input?slot.input in n.inputs:
+        /SaveImage|SaveAudio|SaveVideo|PreviewImage/i.test(n.classType);});
+    return '<div class="field"><label>'+esc(slot.label)+' → </label>'+
+      '<select data-profile-slot="'+esc(slot.key)+'">'+candidates.map(function(n){
+        return '<option value="'+esc(n.id)+'"'+
+          (n.id===slot.nodeId?" selected":"")+'>'+esc(n.classType)+" #"+esc(n.id)+
+          (n.title?" ("+esc(n.title)+")":"")+'</option>';}).join("")+
+      '</select> <span class="muted">✓ auto — reassign if wrong; '+
+      'unmapped values stay frozen</span></div>';}).join("");
+  return '<section class="panel"><h2>🧪 Engine Profiles</h2>'+
+    '<p class="muted" style="margin-top:0">Set up a recipe without leaving '+
+    'Gallery: upload a ComfyUI Workflow API export, confirm the mapped slots, '+
+    'save, run the short test, then generate — same shared registry as '+
+    'Dashboard Settings → Engine Profiles, no duplication. Setup guide: '+
+    '<a href="https://github.com/annabellecaprine/AnansiGallery/blob/main/docs/ENGINE-PROFILES-SETUP.md" '+
+    'target="_blank" rel="noopener">ENGINE-PROFILES-SETUP.md</a> (one canonical '+
+    'checklist for your Comfy/GPU computer).</p>'+
+    '<p class="small-text" role="status">'+esc(draft.feedback||"")+'</p>'+
+    '<div class="grid">'+cards+
+    '<article class="card"><strong>+ Add profile</strong>'+
+    '<div class="field"><label for="ep-name">Name</label>'+
+    '<input id="ep-name" value="'+esc(draft.name)+'" placeholder="e.g. Frank Flux"></div>'+
+    '<div class="field"><label for="ep-capability">Type</label>'+
+    '<select id="ep-capability">'+Object.keys(ENGINE_PROFILE_EMOJI).map(function(c){
+      return '<option value="'+c+'"'+(draft.capability===c?" selected":"")+'>'+
+        ENGINE_PROFILE_EMOJI[c]+" "+c+'</option>';}).join("")+'</select></div>'+
+    '<div class="field"><label for="ep-graph">ComfyUI Workflow API JSON</label>'+
+    '<input type="file" id="ep-graph" accept=".json"></div>'+
+    '<div class="field"><label for="ep-visual">Visual map image (optional)</label>'+
+    '<input type="file" id="ep-visual" accept="image/*"></div>'+
+    (draft.graph
+      ?'<h3>Map slots</h3>'+(slotRows||'<p class="muted">No slots detected.</p>')+
+       '<h3>Requirements</h3><p class="muted small-text">'+
+       (draft.manifest.map(function(m){return esc(m.file)+" → "+esc(m.path);})
+         .join("<br>")||"None derived")+'</p>'
+      :'<p class="muted small-text">Upload a workflow to map its slots. '+
+       'In ComfyUI: prove the workflow first, then Save (API Format).</p>')+
+    '<div class="btn-row"><button type="button" class="secondary" '+
+    'data-action="engine-profile-save"'+(draft.graph?"":" disabled")+
+    '>Save profile</button></div></article></div></section>';}
+function syncEngineProfileDraftFromDom(){
+  var draft=engineProfileDraftState();
+  var n=$("ep-name"),c=$("ep-capability");
+  if(n)draft.name=n.value; if(c)draft.capability=c.value;
+  return draft;}
+function handleEngineProfileWorkflowFile(file){
+  var draft=syncEngineProfileDraftFromDom();
+  if(!file)return Promise.resolve(null);
+  return file.text().then(function(text){
+    var parsed=engineProfileParseWorkflow(text);
+    draft.graph=parsed.graph;draft.nodes=parsed.nodes;
+    draft.slots=engineProfileDetectSlots(parsed.nodes);
+    draft.manifest=engineProfileDeriveManifest(parsed.nodes);
+    draft.feedback="✓ Workflow parsed — confirm the mapped slots, then Save profile.";
+    renderAll();return draft;
+  }).catch(function(err){
+    draft.graph=null;draft.nodes=[];draft.slots=[];draft.manifest=[];
+    draft.feedback="⚠ "+err.message;renderAll();return null;});}
+function saveEngineProfileFromDraft(){
+  var draft=syncEngineProfileDraftFromDom();
+  if(!draft.graph){draft.feedback="○ Upload a workflow first.";renderAll();return null;}
+  var visual=$("ep-visual");
+  var profile={id:"ACS-PROFILE-"+Math.random().toString(36).slice(2,10).toUpperCase(),
+    name:String(draft.name||"").trim()||"Untitled profile",
+    capability:String(draft.capability||"image").toLowerCase(),version:1,
+    graph:draft.graph,slots:draft.slots,manifest:draft.manifest,
+    visualMapName:(visual&&visual.files&&visual.files[0])
+      ?visual.files[0].name:(draft.visualMapName||null),
+    confirmedOn:{},createdAt:nowIso()};
+  var list=engineProfilesRaw();list.push(profile);
+  if(!saveEngineProfilesRaw(list)){
+    draft.feedback="✕ Could not save the profile registry (storage full?).";
+    renderAll();return null;}
+  var ui=artDeptState();
+  if(profile.capability==="image"){
+    ui.openEngineProfileId=profile.id;
+    if(state.builder)state.builder.engineProfileId=profile.id;}
+  draft.graph=null;draft.nodes=[];draft.slots=[];draft.manifest=[];
+  draft.name="";draft.visualMapName=null;
+  draft.feedback="✓ "+engineProfileEmoji(profile.capability)+" "+profile.name+
+    " saved — ○ Assumed working. Run ▶ Test generation here; the picker "+
+    "already has it selected.";
+  renderAll();return profile;}
+function deleteEngineProfile(id){
+  var list=engineProfilesRaw().filter(function(pr){return pr.id!==id;});
+  saveEngineProfilesRaw(list);
+  engineProfileDraftState().feedback="✓ Profile deleted from the shared registry.";
+  renderAll();}
+function markEngineProfileTest(profile,machine,outcome){
+  var next=JSON.parse(JSON.stringify(profile));
+  next.confirmedOn=next.confirmedOn||{};
+  var at=nowIso();
+  if(outcome&&outcome.ok){
+    next.confirmedOn[machine]=at;
+    var r=outcome.result||{};
+    next.lastTest={at:at,state:"succeeded",machine:machine,
+      fileName:r.fileName||null,
+      durationMs:typeof r.durationMs==="number"?r.durationMs:null,
+      note:"Test image returned by courier"+(r.fileName?": "+r.fileName:"")+"."};
+    if(typeof r.imageDataUrl==="string"&&r.imageDataUrl.length<150000)
+      next.lastTest.thumbnail=r.imageDataUrl;
+  }else{
+    next.lastTest={at:at,state:(outcome&&outcome.state)||"failed",machine:machine,
+      note:(outcome&&outcome.error&&outcome.error.message)||"Test failed."};}
+  return next;}
+function runEngineProfileTest(id,opts){
+  var o=opts||{};
+  var profile=engineProfilesRaw().filter(function(pr){return pr.id===id;})[0];
+  var draft=engineProfileDraftState();
+  if(!profile){draft.feedback="⚠ Profile no longer in the registry.";
+    renderAll();return Promise.resolve(null);}
+  var machine=engineProfileEnsureMachineId();
+  draft.testingId=id;
+  draft.feedback="● Sending short test graph to the courier…";
+  renderAll();
+  var deadline=Date.now()+(o.timeoutMs||180000);
+  function poll(testId){
+    return courierRequest("/v1/profile-tests/"+encodeURIComponent(testId))
+      .then(function(body){
+        var stateName=body&&body.state;
+        if(["succeeded","failed","cancelled","timed-out"].indexOf(stateName)>=0)
+          return body;
+        if(Date.now()>=deadline)return {state:"timed-out",
+          error:{code:"timed-out",message:"Test timed out waiting on the courier. Profile stays assumed working."}};
+        draft.feedback="● Test "+stateName+" — waiting on courier…";renderAll();
+        return new Promise(function(r){setTimeout(r,o.pollMs||2000);})
+          .then(function(){return poll(testId);});});}
+  return courierRequest("/v1/profile-tests",
+      {method:"POST",body:engineProfileBuildTestRequest(profile)})
+    .then(function(body){
+      if(!body||!body.id)throw new Error("Courier returned no test id.");
+      return ["succeeded","failed","cancelled","timed-out"].indexOf(body.state)>=0
+        ?body:poll(body.id);})
+    .then(function(body){
+      var outcome;
+      if(body.state==="succeeded"){
+        var r=body.result||{};
+        if(!(r.imageDataUrl||r.contentUrl||r.fileName))
+          outcome={ok:false,state:"failed",error:{code:"no-evidence",
+            message:"Courier reported success but returned no image/file — not counting that as confirmed."}};
+        else outcome={ok:true,state:"succeeded",result:r};
+      }else outcome={ok:false,state:body.state||"failed",
+        error:body.error||{code:body.state,message:"Test generation "+body.state+"."}};
+      var updated=markEngineProfileTest(profile,machine,outcome);
+      saveEngineProfilesRaw(engineProfilesRaw().map(function(pr){
+        return pr.id===id?updated:pr;}));
+      draft.testingId="";
+      draft.feedback=outcome.ok
+        ?"✓ Confirmed working on this machine — pick it in Open Builder and generate."
+        :"⚠ "+outcome.error.message;
+      renderAll();
+      if(outcome.ok&&outcome.result.contentUrl&&
+         !outcome.result.imageDataUrl&&typeof URL!=="undefined"&&URL.createObjectURL){
+        var path=outcome.result.contentUrl.replace(/^https?:\/\/[^/]+/,"");
+        courierRequest(path,{responseType:"blob"}).then(function(blob){
+          draft.thumbs=draft.thumbs||{};
+          draft.thumbs[id]=URL.createObjectURL(blob);renderAll();
+        }).catch(function(){});}
+      return outcome;})
+    .catch(function(err){
+      var message=err&&err.status===404
+        ?"Courier does not support profile tests yet — it needs the Gallery courier update. Profile stays assumed working."
+        :err&&err.status===401
+        ?"Courier rejected the pairing token — check the bridge token. Profile stays assumed working."
+        :"Courier unreachable or test failed: "+(err&&err.message||err)+
+          " Profile stays assumed working.";
+      var outcome={ok:false,state:"failed",
+        error:{code:(err&&err.code)||"courier-offline",message:message}};
+      var updated=markEngineProfileTest(profile,machine,outcome);
+      saveEngineProfilesRaw(engineProfilesRaw().map(function(pr){
+        return pr.id===id?updated:pr;}));
+      draft.testingId="";draft.feedback="⚠ "+message;renderAll();
+      return outcome;});}
+
 function stampEngineProfile(rec,profileId){
   var profile=profileId?engineProfileById(profileId):null;
   if(profile){rec.engineProfileId=profile.id;
@@ -4630,12 +4963,13 @@ function generationReviewHtml(){
       'Nothing is estimated in the meantime.</p></div>';
   return h+generationCompareHtml()+generationReviewTabsHtml()+generationReviewListHtml();}
 function artDepartmentHtml(tab){
-  tab=["intake","builder","queue","review"].indexOf(tab)>=0?tab:artDeptTab();
+  tab=["intake","builder","queue","review","profiles"].indexOf(tab)>=0?tab:artDeptTab();
   artDeptState().tab=tab;
   var h=artDeptTabsHtml(tab);
   if(tab==="intake")return h+intakeStubsHtml()+inboxHtml();
   if(tab==="builder")return h+openBuilderHtml()+promptBuilderHtml();
   if(tab==="queue")return h+queueStateSummaryHtml()+queueHtml({hideReview:true});
+  if(tab==="profiles")return h+engineProfilesPanelHtml();
   return h+generationReviewHtml();}
 /* ===== G5 Audit / Overview shelves (Bradley approved brief Jan 1, 2027) =====
    Two shelves: Creative Readiness (work that makes art better) and
@@ -9243,10 +9577,10 @@ function generationBridgeSetupHtml(){
     '<p class="small-text">Canonical checklist: <strong>Build queue → Local generation bridge → 🧭 Bridge setup / rebuild instructions</strong>. '+
     'The same checklist is in <code>README.md</code> and <code>courier/README.md</code> under “Bridge setup / rebuild checklist.”</p>'+
     '<h3>✓ Prerequisites</h3><ul>'+
-    '<li>🟢 <strong>Node.js</strong> installed on the Titan (the machine with the GPU).</li>'+
-    '<li>🟢 <strong>ComfyUI</strong> installed on the Titan with the Krea 2 Turbo model stack available.</li>'+
-    '<li>🔒 Keep ComfyUI private on the Titan at <code>127.0.0.1:8188</code>. Do not port-forward ComfyUI; expose only the courier on your LAN when needed.</li></ul>'+
-    '<h3>1. ⬇ Get or update AnansiGallery on the Titan</h3>'+
+    '<li>🟢 <strong>Node.js</strong> installed on your Comfy/GPU computer.</li>'+
+    '<li>🟢 <strong>ComfyUI</strong> installed on your Comfy/GPU computer with the Krea 2 Turbo model stack available.</li>'+
+    '<li>🔒 Keep ComfyUI private on your Comfy/GPU computer at <code>127.0.0.1:8188</code>. Do not port-forward ComfyUI; expose only the courier on your LAN when needed.</li></ul>'+
+    '<h3>1. ⬇ Get or update AnansiGallery on your Comfy/GPU computer</h3>'+
     generationSetupSnippetHtml("updateRepo","PowerShell — clone or update")+
     '<p class="small-text">⚠ <strong>Zip warning:</strong> extracted zips often create a nested folder such as '+
     '<code>AnansiGallery-main-aspect\\AnansiGallery-main-aspect\\courier\\server.js</code>. Run commands from the inner folder that contains '+
@@ -9257,13 +9591,13 @@ function generationBridgeSetupHtml(){
     generationSetupSnippetHtml("sameMachine","PowerShell — same-machine courier")+
     '<p class="small-text">Open <code>http://127.0.0.1:8765/</code>. Courier URL is <code>http://127.0.0.1:8765</code>; '+
     'the test token <code>mock-local</code> is acceptable only on localhost.</p>'+
-    '<h4>🌐 Desktop Gallery → Titan generation (LAN)</h4>'+
-    generationSetupSnippetHtml("lan","PowerShell — LAN courier on Titan")+
+    '<h4>🌐 Desktop Gallery → GPU-computer generation (LAN)</h4>'+
+    generationSetupSnippetHtml("lan","PowerShell — LAN courier on your GPU computer")+
     '<p class="small-text">⚠ <strong>Never use <code>mock-local</code> on the LAN.</strong> Replace '+
     '<code>choose-a-real-token</code> with a real token and use that same token in desktop Gallery.</p>'+
-    generationSetupSnippetHtml("ipconfig","PowerShell — find Titan LAN IP")+
-    '<p class="small-text">Find the Titan IPv4 address, for example <code>192.168.1.50</code>. If Windows Firewall asks, allow Node on '+
-    '<strong>Private</strong> networks only. On the desktop, set Courier URL to <code>http://&lt;Titan-IP&gt;:8765</code> '+
+    generationSetupSnippetHtml("ipconfig","PowerShell — find your GPU computer LAN IP")+
+    '<p class="small-text">Find your GPU computer IPv4 address, for example <code>192.168.1.50</code>. If Windows Firewall asks, allow Node on '+
+    '<strong>Private</strong> networks only. On the desktop, set Courier URL to <code>http://&lt;GPU-computer-IP&gt;:8765</code> '+
     '(for example <code>http://192.168.1.50:8765</code>) and enter the real token.</p>'+
     '<h3>3. ✓ Connect Gallery and generate</h3><ol>'+
     '<li>Open <strong>Build queue → Local generation bridge</strong>.</li>'+
@@ -9273,13 +9607,13 @@ function generationBridgeSetupHtml(){
      '<li>On a planned item, click <strong>🎨 Generate locally</strong>, or use <strong>🎨 Generate selected locally</strong> / <strong>🎨 Generate all visible planned locally</strong> for batch send. Batch submissions go one by one; ComfyUI serializes the work and each item keeps its own job, take, and provenance. Review staged takes, inspect provenance, then Accept or Reject. Rejected takes go to generation trash for 30 days.</li></ol>'+
     '<p class="small-text">↩ <strong>Manual fallback:</strong> if the courier or ComfyUI is down, Gallery still works. Use Copy prompt, generate manually, then import/match the image in Build queue.</p>'+
     '<h3>🛠 Troubleshooting</h3><ul>'+
-    '<li>✕ <strong>Unauthorized / missing or incorrect pairing token:</strong> token in Gallery must exactly match <code>ANANSI_COURIER_TOKEN</code> on the Titan. Save bridge config, then health-check again.</li>'+
+    '<li>✕ <strong>Unauthorized / missing or incorrect pairing token:</strong> token in Gallery must exactly match <code>ANANSI_COURIER_TOKEN</code> on your GPU computer. Save bridge config, then health-check again.</li>'+
     '<li>✕ <strong>Cannot find module ... courier\\server.js:</strong> you are in the outer extracted folder. <code>cd</code> into the inner repo folder containing <code>courier\\server.js</code>.</li>'+
     '<li>✕ <strong>Courier offline/unreachable:</strong> confirm the courier PowerShell window is still running, the URL/IP is current, and Windows Firewall allows Node on Private networks.</li>'+
-    '<li>✕ <strong>ComfyUI offline or missing model:</strong> start ComfyUI on the Titan and confirm the exact Krea model stack loads. The bridge fails explicitly; it does not substitute another model.</li>'+
+    '<li>✕ <strong>ComfyUI offline or missing model:</strong> start ComfyUI on your GPU computer and confirm the exact Krea model stack loads. The bridge fails explicitly; it does not substitute another model.</li>'+
     '<li>⚠ <strong>Head cropped:</strong> switch the item or bridge default to 3:4 Portrait, or 2:3 for more headroom. Square framing can crop heads even with “full body” wording.</li>'+
     '<li>⚠ <strong>Stale take:</strong> the queue item changed after generation. Review the diff/source, then regenerate or accept only if the old take is still intended.</li>'+
-    '<li>↻ <strong>Gallery page looks old after a push:</strong> wait for GitHub Pages to refresh, then hard-refresh the browser. Restart the Titan courier from updated code when courier files changed.</li></ul>'+
+    '<li>↻ <strong>Gallery page looks old after a push:</strong> wait for GitHub Pages to refresh, then hard-refresh the browser. Restart the courier on your GPU computer from updated code when courier files changed.</li></ul>'+
     '</details>';}
 function generationBridgePanelHtml(){
   var cfg=generationConfig();
@@ -17108,6 +17442,19 @@ var actions={
     patchArtStub(el.getAttribute("data-id"),
       {status:"open",closedAt:""},"↩ Stub reopened.");},
   "open-builder-queue":function(){saveOpenBuilder();},
+  "engine-profile-save":function(){saveEngineProfileFromDraft();},
+  "engine-profile-test":function(el){runEngineProfileTest(el.getAttribute("data-id"));},
+  "engine-profile-delete":function(el){
+    var pr=engineProfilesRaw().filter(function(x){
+      return x.id===el.getAttribute("data-id");})[0];
+    if(pr&&typeof confirm==="function"&&
+       !confirm("Delete profile "+pr.name+"?"))return;
+    deleteEngineProfile(el.getAttribute("data-id"));},
+  "engine-profile-use":function(el){
+    var ui=artDeptState();ui.openEngineProfileId=el.getAttribute("data-id");
+    if(state.builder)state.builder.engineProfileId=el.getAttribute("data-id");
+    ui.tab="builder";ui.feedback="✓ Profile selected in Open Builder.";
+    renderAll();window.scrollTo(0,0);},
   "open-builder-clear":function(){
     var ui=artDeptState();ui.openTitle="";ui.openPrompt="";ui.openNotes="";
     ui.openStubId="";ui.feedback="○ Canvas cleared.";renderAll();},
@@ -19323,6 +19670,25 @@ document.addEventListener("input",function(ev){
   if(ev.target.id==="new-universe-name")dialogUniverse.name=ev.target.value;
 });
 document.addEventListener("change",function(ev){
+  if(ev.target.id==="ep-graph"){
+    handleEngineProfileWorkflowFile(ev.target.files&&ev.target.files[0]);return;}
+  if(ev.target.id==="ep-visual"){
+    var epd=syncEngineProfileDraftFromDom();
+    epd.visualMapName=ev.target.files&&ev.target.files[0]
+      ?ev.target.files[0].name:null;return;}
+  if(ev.target.id==="ep-name"||ev.target.id==="ep-capability"){
+    syncEngineProfileDraftFromDom();return;}
+  var epSlot=ev.target.getAttribute?
+    ev.target.getAttribute("data-profile-slot"):null;
+  if(epSlot){
+    var draft2=engineProfileDraftState();
+    draft2.slots.forEach(function(slot){
+      if(slot.key===epSlot){slot.nodeId=ev.target.value;slot.auto=false;
+        var node=draft2.nodes.filter(function(n){
+          return n.id===ev.target.value;})[0];
+        if(node)slot.classType=node.classType;}});
+    draft2.feedback="✓ Slot reassigned — Save profile when the map looks right.";
+    renderAll();return;}
   if(ev.target.id==="profile-proposal-file"){
     handleProfileProposalFile(ev.target.files&&ev.target.files[0]);return;}
   if(ev.target.id==="profile-proposal-include-set-aside"){
@@ -19945,7 +20311,13 @@ window.AnansiGallery={state:state,renderAll:renderAll,newCatalogue:newCatalogue,
   generationTakesForQueueItem:generationTakesForQueueItem,
   generationTakeIsStale:generationTakeIsStale,buildGenerationPackage:buildGenerationPackage,
   checkGenerationCourierHealth:checkGenerationCourierHealth,
-  generationBridgePanelHtml:generationBridgePanelHtml,generationBridgeSetupHtml:generationBridgeSetupHtml,
+  generationBridgePanelHtml:generationBridgePanelHtml,
+  engineProfilesPanelHtml:engineProfilesPanelHtml,engineProfilesRaw:engineProfilesRaw,
+  saveEngineProfilesRaw:saveEngineProfilesRaw,engineProfileParseWorkflow:engineProfileParseWorkflow,
+  engineProfileDetectSlots:engineProfileDetectSlots,engineProfileDeriveManifest:engineProfileDeriveManifest,
+  engineProfileBuildTestRequest:engineProfileBuildTestRequest,runEngineProfileTest:runEngineProfileTest,
+  saveEngineProfileFromDraft:saveEngineProfileFromDraft,engineProfileDraftState:engineProfileDraftState,
+  handleEngineProfileWorkflowFile:handleEngineProfileWorkflowFile,artDepartmentHtml:artDepartmentHtml,generationBridgeSetupHtml:generationBridgeSetupHtml,
   GENERATION_SETUP_SNIPPETS:GENERATION_SETUP_SNIPPETS,
   generationForQueueItemHtml:generationForQueueItemHtml,
   confirmDialog:confirmDialog,openModal:openModal,closeModal:closeModal};
