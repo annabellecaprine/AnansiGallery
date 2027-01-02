@@ -9663,7 +9663,8 @@ function generationBridgePanelHtml(){
     (cfg.guestTerms?'<p class="muted small-text">🎟 Guest pass accepted for '+
       esc(cfg.guestTerms.label||"guest")+' · terms '+esc(cfg.guestTerms.hash.slice(0,8))+
       ' ('+esc(cfg.guestTerms.version)+')</p>':"")+
-    '<div id="generation-guest-pass-slot"></div>'+
+    '<div id="generation-guest-pass-slot">'+
+    (pendingGuestPass?guestPassSummaryHtml(pendingGuestPass):"")+'</div>'+
     '<p class="muted small-text" role="status">'+
     esc(state.generation.health||state.generation.feedback||"")+'</p></section>';}
 
@@ -9697,6 +9698,7 @@ function decryptGuestPass(envelope,passphrase){
       if(e&&/missing/.test(e.message))throw e;
       throw new Error("Could not open that pass — wrong passphrase or damaged file. Nothing was changed.");});}
 var pendingGuestPass=null;
+var pendingGuestPassAgree=false;
 function guestPassSummaryHtml(p){
   var until=p.expiresAt?new Date(p.expiresAt).toLocaleDateString():"revoked";
   var jobs=p.allowance==null?"unlimited jobs":("up to "+p.allowance+" jobs");
@@ -9704,7 +9706,8 @@ function guestPassSummaryHtml(p){
     '<p><strong>You are invited to '+(p.lane==="song"?"generate music":"generate images")+
     '</strong> on the operator\'s computer, until '+esc(until)+', '+esc(jobs)+'.</p>'+
     '<p class="small-text" style="white-space:pre-wrap">'+esc(p.terms.text)+'</p>'+
-    '<label><input type="checkbox" id="generation-guest-pass-agree"> I understand and agree</label>'+
+    '<label><input type="checkbox" id="generation-guest-pass-agree"'+
+    (pendingGuestPassAgree?" checked":"")+'> I understand and agree</label>'+
     '<div class="btn-row"><button type="button" class="secondary small" '+
     'data-action="generation-guest-pass-accept">✓ Accept + configure automatically</button>'+
     '<button type="button" class="ghost small" data-action="generation-guest-pass-decline">Decline</button></div>'+
@@ -9715,27 +9718,27 @@ function importGuestPassFile(file){
   if(phrase==null)return;
   file.text().then(function(text){return decryptGuestPass(text,phrase);})
     .then(function(payload){
-      pendingGuestPass=payload;
-      var slot=$("generation-guest-pass-slot");
-      if(slot)slot.innerHTML=guestPassSummaryHtml(payload);
+      pendingGuestPass=payload;pendingGuestPassAgree=false;
+      state.generation.feedback="";renderAll();
     }).catch(function(err){
-      pendingGuestPass=null;
+      pendingGuestPass=null;pendingGuestPassAgree=false;
       state.generation.feedback="✕ "+errText(err);renderAll();});}
 function acceptGuestPass(){
   var p=pendingGuestPass;if(!p)return;
   var agree=$("generation-guest-pass-agree");
-  if(!agree||!agree.checked){
+  if(agree)pendingGuestPassAgree=!!agree.checked;
+  if(!pendingGuestPassAgree){
     state.generation.feedback="Tick \u201CI understand and agree\u201D to accept the guest pass.";
     renderAll();return;}
   saveGenerationConfig({courierUrl:p.transportUrl,token:p.guestSecret,
     guestTerms:{version:p.terms.version||"",hash:p.terms.hash||"",
       acceptedAt:new Date().toISOString(),label:p.label||""}});
-  pendingGuestPass=null;
+  pendingGuestPass=null;pendingGuestPassAgree=false;
   state.generation.feedback="✓ Guest pass accepted — bridge configured for "+
     (p.label||"guest")+". Terms "+String(p.terms.hash||"").slice(0,8)+" recorded.";
   renderAll();}
 function declineGuestPass(){
-  pendingGuestPass=null;
+  pendingGuestPass=null;pendingGuestPassAgree=false;
   state.generation.feedback="Guest pass declined — nothing configured, nothing stored.";
   renderAll();}
 function generationTakeThumbPath(take){
@@ -19764,6 +19767,8 @@ document.addEventListener("input",function(ev){
 document.addEventListener("change",function(ev){
   if(ev.target.id==="generation-guest-pass-file"){
     importGuestPassFile(ev.target.files&&ev.target.files[0]);return;}
+  if(ev.target.id==="generation-guest-pass-agree"){
+    pendingGuestPassAgree=!!ev.target.checked;return;}
   if(ev.target.id==="ep-graph"){
     handleEngineProfileWorkflowFile(ev.target.files&&ev.target.files[0]);return;}
   if(ev.target.id==="ep-visual"){

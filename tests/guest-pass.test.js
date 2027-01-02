@@ -38,5 +38,47 @@ vm.runInContext(html.slice(start,end),sandbox);
   await assert.rejects(()=>sandbox.decryptGuestPass(env,"nope"),
     /wrong passphrase or damaged file\. Nothing was changed/);
   await assert.rejects(()=>sandbox.decryptGuestPass("junk","x"),/not a guest pass/);
+  // Accept/decline logic: pending card is state-rendered, survives re-render.
+  assert.ok(html.includes("(pendingGuestPass?guestPassSummaryHtml(pendingGuestPass)"),
+    "panel renders pending pass from state, not one-off innerHTML");
+  assert.ok(!html.includes('slot.innerHTML=guestPassSummaryHtml'),
+    "no one-off slot injection remains");
+  const ls=html.indexOf("function guestPassUnb64");
+  const le=html.indexOf("function generationTakeThumbPath");
+  assert.ok(ls>0&&le>ls);
+  let saved=null,renders=0,agreeEl=null;
+  const box={crypto:require("crypto").webcrypto,atob,btoa,TextEncoder,TextDecoder,console,
+    esc:x=>String(x==null?"":x),errText:e=>e.message,
+    $:id=>id==="generation-guest-pass-agree"?agreeEl:null,
+    state:{generation:{feedback:""}},
+    renderAll:()=>{renders++;},
+    saveGenerationConfig:patch=>{saved=patch;return{stored:true};}};
+  vm.createContext(box);
+  vm.runInContext(html.slice(ls,le),box);
+  box.pendingGuestPass=payload;box.pendingGuestPassAgree=false;
+  // Card re-renders from state with checkbox state preserved.
+  assert.ok(box.guestPassSummaryHtml(payload).includes("Guest pass for frank"));
+  assert.ok(!box.guestPassSummaryHtml(payload).includes(" checked"));
+  box.pendingGuestPassAgree=true;
+  assert.ok(box.guestPassSummaryHtml(payload).includes(" checked"));
+  // Unticked accept: warns, keeps pending card, saves nothing.
+  box.pendingGuestPassAgree=false;agreeEl={checked:false};saved=null;
+  box.acceptGuestPass();
+  assert.equal(saved,null);assert.equal(box.pendingGuestPass,payload);
+  assert.match(box.state.generation.feedback,/I understand and agree/);
+  // Ticked accept: persists url/token/guestTerms, clears pending.
+  agreeEl={checked:true};
+  box.acceptGuestPass();
+  assert.equal(saved.courierUrl,payload.transportUrl);
+  assert.equal(saved.token,payload.guestSecret);
+  assert.equal(saved.guestTerms.hash,payload.terms.hash);
+  assert.equal(saved.guestTerms.version,"guest-terms-v1");
+  assert.equal(box.pendingGuestPass,null);
+  assert.match(box.state.generation.feedback,/Guest pass accepted/);
+  // Decline: clears pending, stores nothing.
+  box.pendingGuestPass=payload;saved=null;
+  box.declineGuestPass();
+  assert.equal(saved,null);assert.equal(box.pendingGuestPass,null);
+  assert.ok(renders>0);
   console.log("gallery guest-pass tests ok");
 })().catch(e=>{console.error(e);process.exit(1);});
