@@ -3182,8 +3182,17 @@ function placementLabel(p){
    (project without a universe: _Projects/{Name}/ at the root; ensemble without
    one: _Unassigned/_Ensembles/{Name}/). Underscore folders cannot collide
    with a character folder under the same universe. */
-function destDescriptor(collectionType,collectionId,categoryId){
+function destDescriptor(collectionType,collectionId,categoryId,titleHint){
   function pad(n){return ("00"+n).slice(-3);}
+  if(collectionType==="inbox"){
+    /* Unassigned filing (open-canvas takes): same _Inbox folder and
+       inbox placement bulk staging uses; assign to a collection later. */
+    var hint=String(titleHint||"").trim();
+    return {collectionType:"inbox",collectionId:"inbox",categoryId:null,
+      dirParts:["_Inbox"],prefix:hint?nameSlug(hint):"open-canvas",
+      label:"📥 Inbox (unassigned)",castIds:[],
+      titleFor:function(n){return hint?hint+(n>1?" "+pad(n):"")
+        :"Open canvas — "+pad(n);}};}
   if(collectionType==="character"){
     var ch=characterById(collectionId),cd=categoryById(categoryId);
     if(!ch||!cd)return null;
@@ -8936,6 +8945,8 @@ function generationDestinationForItem(item){
   if(item.mode==="ensemble"&&item.ensembleId)
     return destDescriptor("ensemble",item.ensembleId,null);
   if(item.projectId)return destDescriptor("project",item.projectId,null);
+  if(item.mode==="open")
+    return destDescriptor("inbox","inbox",null,item.title);
   return null;}
 function markGenerationTakeAccepted(take,assetId){
   return mutateGenerationLedger(function(ledger){
@@ -8943,15 +8954,23 @@ function markGenerationTakeAccepted(take,assetId){
     if(t){t.state="accepted";t.acceptedAssetId=assetId;t.decidedAt=nowIso();}});}
 function acceptGenerationTake(takeId){
   var take=generationTakeById(takeId);
-  if(!take)return Promise.reject(new Error("Generation take no longer exists."));
+  function fail(message){
+    /* Durable, visible failure: queue feedback renders on the Build
+       Queue card list, generation feedback in the bridge panel. An
+       accept click must never be a silent no-op. */
+    state.generation.feedback="✕ Accept failed — staged take remains pending review. "+message;
+    state.queue.feedback=state.generation.feedback;
+    renderAll();
+    return Promise.reject(new Error(message));}
+  if(!take)return fail("Generation take no longer exists.");
   if(take.state==="accepted")return Promise.resolve(assetById(take.acceptedAssetId));
   var item=queueItemById(take.queueItemId);
-  if(!item)return Promise.reject(new Error("Queue item no longer exists."));
+  if(!item)return fail("Queue item no longer exists.");
   var dest=generationDestinationForItem(item);
-  if(!dest)return Promise.reject(new Error(
-    "No unambiguous Gallery destination for this queue item; manual import remains available."));
+  if(!dest)return fail(
+    "No unambiguous Gallery destination for this queue item; manual import remains available.");
   var rel=take.stagedRelativePath||take.trashRelativePath;
-  if(!rel)return Promise.reject(new Error("Staged take file is missing from the ledger."));
+  if(!rel)return fail("Staged take file is missing from the ledger.");
   return readFileAt(state.root,pathParts(rel)).then(function(blob){
     return sha256Hex(blob).then(function(hash){
       var existing=cat().assets.filter(function(a){return a.contentHash===hash;})[0];
@@ -8975,11 +8994,14 @@ function acceptGenerationTake(takeId){
         var assetId=results.imported[0].assetId;
         return applyQueueMatch(item.id,assetId,prov).then(function(){
           return markGenerationTakeAccepted(take,assetId);}).then(function(){
-          state.generation.feedback="✓ Take accepted into Gallery with provenance; queue item done.";
+          state.generation.feedback="✓ Take accepted into Gallery ("+dest.label+
+            ") with provenance; queue item done.";
+          state.queue.feedback=state.generation.feedback;
           renderAll();return assetById(assetId);});});});})
   .catch(function(err){
     state.generation.feedback="✕ Accept failed — staged take remains pending review. "+
-      errText(err);renderAll();throw err;});}
+      errText(err);state.queue.feedback=state.generation.feedback;
+    renderAll();throw err;});}
 function moveGenerationFile(fromRel,toParts){
   return readFileAt(state.root,pathParts(fromRel)).then(function(blob){
     return sha256Hex(blob).then(function(hash){
@@ -11893,6 +11915,7 @@ function decodeThumbnail(file,results){
     return {blob:null,width:null,height:null,decodeError:!unavailable};});}
 function destStillExists(dest){
   if(!dest)return false;
+  if(dest.collectionType==="inbox")return true;
   if(dest.collectionType==="character")
     return !!characterById(dest.collectionId)&&!!categoryById(dest.categoryId);
   return !!collectionById(dest.collectionType,dest.collectionId);}
