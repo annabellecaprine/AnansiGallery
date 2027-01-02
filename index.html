@@ -2148,6 +2148,12 @@ function profileProposalPreview(candidateData,catalogue,includeSetAside){
       c&&c.categoryDefs):null;
     return {id:entry.id,name:promptStr(entry.name)||(ch?ch.name:entry.id),
       matched:!!ch,setAside:setAside,
+      forgeUuid:(entry.forgeIdentity&&entry.forgeIdentity.uuid)||"",
+      identityState:!ch?"unmatched":
+        (entry.forgeIdentity&&entry.forgeIdentity.uuid
+          ?(characterForgeUuid(ch)===entry.forgeIdentity.uuid?"linked"
+            :characterForgeUuid(ch)?"conflict":"will-link")
+          :(characterForgeUuid(ch)?"linked":"unlinked")),
       classification:entry.classification||
         (entry.mergeMetadata&&entry.mergeMetadata.ocClassification)||"",
       foundTraits:profileProposalFoundTraits(entry),
@@ -2185,16 +2191,24 @@ function applyProfileProposalImport(candidateData,selectedIds,catalogue){
   var byId={},byName={};(c.characters||[]).forEach(function(ch){byId[ch.id]=ch;var k=ch.name.trim().toLowerCase();byName[k]=byName[k]?null:ch;});
   var totals={rowsFilled:0,rowsReplaced:0,rowsSkipped:0,outfitsAdded:0,
     outfitsUpdated:0,outfitsSkipped:0,formsAdded:0,conflicts:0};
-  var applied=0,unmatched=0;
+  var applied=0,unmatched=0,identityLinked=0;
   checked.characters.forEach(function(entry){
     if(!selected[entry.id])return;
     var ch=((c.characters)||[]).find(function(x){return entry.forgeIdentity&&x.forgeIdentity&&x.forgeIdentity.uuid===entry.forgeIdentity.uuid;})||byId[entry.id]||byName[String(entry.name||"").trim().toLowerCase()];
     if(!ch){unmatched++;return;}
     var merged=mergePromptProfileProposal(ch.promptProfile,entry,c.categoryDefs);
     ch.promptProfile=merged.profile;applied++;
+    /* G6: bee proposal carries forgeIdentity UUID — link it onto an
+       unlinked character; never overwrite a different existing link. */
+    var entryUuid=entry.forgeIdentity&&entry.forgeIdentity.uuid;
+    if(entryUuid&&!characterForgeUuid(ch)){
+      ch.forgeIdentity={uuid:entryUuid,
+        slug:(entry.forgeIdentity&&entry.forgeIdentity.slug)||""};
+      delete ch.forgeIdentityId;identityLinked++;}
     Object.keys(totals).forEach(function(k){
       totals[k]+=merged.stats[k]||0;});});
-  return {applied:applied,unmatched:unmatched,stats:totals};}
+  return {applied:applied,unmatched:unmatched,
+    identityLinked:identityLinked,stats:totals};}
 function crossPollinatorInbox(){try{var v=JSON.parse(localStorage.getItem("anansi-cross-pollinator-inbox")||"[]");return Array.isArray(v)?v:[];}catch(e){return[];}}
 function profileImportHtml(){
   var ui=profileImportState(),p=ui.preview;
@@ -3539,33 +3553,112 @@ function applyIdentityLinkInbox(){
     var applied=0;
     inbox.forEach(function(item){
       var ch=(state.cat.characters||[]).find(function(c){if(c.name!==item.galleryName)return false;if(!item.universe)return true;var u=(state.cat.universes||[]).find(function(x){return x.id===c.universeId;});return (u?u.name:"")===item.universe;});
-      if(ch&&item.forgeUuid){ch.forgeIdentity={uuid:item.forgeUuid};applied++;}
+      if(ch&&item.forgeUuid){var cur=characterForgeUuid(ch);
+        if(!cur){ch.forgeIdentity={uuid:item.forgeUuid};applied++;}
+        else if(cur===item.forgeUuid)applied++;}
     });
     if(applied){localStorage.removeItem("anansi-identity-link-inbox");}
   }catch(e){}
 }
+function characterForgeUuid(ch){
+  return (ch&&ch.forgeIdentity&&ch.forgeIdentity.uuid)||
+    (ch&&ch.forgeIdentityId)||"";}
+/* G6: pure envelope builder matching the Dashboard Metrics consumer
+   (Studio metrics.js summaryTab: generatedAt, sourceVersion, counts{},
+   gaps[{name,kind}], attachments[{kind,count}], health{}). Receipts
+   only — no prompt/art bodies, no notes. */
+function metricsSummary(c){
+  c=c||state.cat;if(!c)return null;
+  var chars=c.characters||[],assets=c.assets||[];
+  var linked=chars.filter(function(ch){return !!characterForgeUuid(ch);}).length;
+  var noCover=chars.filter(function(ch){return !coverAsset(ch);});
+  var stubs=normalizeArtStubs(c.artStubs);
+  var gaps=noCover.map(function(ch){return {kind:"missing-cover",name:ch.name};});
+  try{promptNeedsRecords(c).forEach(function(r){
+    gaps.push({kind:"missing-prompt",name:r.name});});}catch(e){}
+  gaps=gaps.slice(0,100);
+  var assetIds={};assets.forEach(function(a){assetIds[a.id]=1;});
+  var orphans=(c.assetCharacters||[]).filter(function(r){
+    return !assetIds[r.assetId];}).length;
+  var covers=0;try{covers=coverShelfItems(c).length;}catch(e){}
+  return {tool:"gallery",generatedAt:nowIso(),
+    sourceVersion:"catalogue-r"+(c.revision||0),
+    counts:{characters:chars.length,assets:assets.length,
+      ensembles:(c.ensembles||[]).length,
+      institutions:(c.institutions||[]).length,covers:covers,
+      projects:(c.projects||[]).length,identityLinked:linked,
+      identityUnlinked:chars.length-linked,missingCover:noCover.length,
+      openStubs:stubs.filter(function(x){return x.status==="open";}).length,
+      builtStubs:stubs.filter(function(x){return x.status==="built";}).length,
+      queuedBuilds:(c.plannedGenerations||[]).filter(function(x){
+        return x.status==="planned"&&!x.archivedAt;}).length,
+      inbox:(c.placements||[]).filter(function(pl){
+        return pl.collectionType==="inbox";}).length,
+      trashed:(c.trashedAssets||[]).length,
+      plannedGenerations:(c.plannedGenerations||[]).length},
+    gaps:gaps,
+    attachments:[{kind:"project",count:(c.projects||[]).length},
+      {kind:"ensemble",count:(c.ensembles||[]).length},
+      {kind:"institution",count:(c.institutions||[]).length},
+      {kind:"cover-shelf",count:covers}],
+    health:{orphanAssetLinks:orphans,revision:c.revision||0}};}
+/* G6 stub receipts: ticket-stub lifecycle receipts for federation
+   consumers. Link-back ids only; stub notes bodies stay in Gallery. */
+function stubReceipts(c){
+  c=c||state.cat;if(!c)return null;
+  var stubs=normalizeArtStubs(c.artStubs);
+  function n(st){return stubs.filter(function(x){return x.status===st;}).length;}
+  return {tool:"gallery",generatedAt:nowIso(),revision:c.revision||0,
+    counts:{open:n("open"),built:n("built"),closed:n("closed"),
+      total:stubs.length},
+    receipts:stubs.map(function(st){
+      var r={id:st.id,title:st.title,status:st.status,
+        createdAt:st.createdAt||"",closedAt:st.closedAt||""};
+      ["builtAssetId","builtQueueItemId","queuedQueueItemId","source"]
+        .forEach(function(k){if(st[k])r[k]=st[k];});
+      return r;})};}
 function publishMetricsSummary(){
   try{
     if(!state.cat)return;
-    var c=state.cat,chars=c.characters||[],assets=c.assets||[];
-    var linked=chars.filter(function(ch){return ch.forgeIdentity&&ch.forgeIdentity.uuid;}).length;
-    var noCover=chars.filter(function(ch){return !coverAsset(ch);});
-    var gaps=noCover.slice(0,100).map(function(ch){return {kind:"missing-cover",name:ch.name};});
-    var assetIds={};assets.forEach(function(a){assetIds[a.id]=1;});
-    var orphans=(c.assetCharacters||[]).filter(function(r){return !assetIds[r.assetId];}).length;
-    var summary={tool:"gallery",generatedAt:nowIso(),sourceVersion:"catalogue-r"+(c.revision||0),
-      counts:{characters:chars.length,assets:assets.length,ensembles:(c.ensembles||[]).length,
-        projects:(c.projects||[]).length,identityLinked:linked,
-        identityUnlinked:chars.length-linked,missingCover:noCover.length,
-        trashed:(c.trashedAssets||[]).length,plannedGenerations:(c.plannedGenerations||[]).length},
-      gaps:gaps,
-      attachments:[{kind:"project",count:(c.projects||[]).length},{kind:"ensemble",count:(c.ensembles||[]).length}],
-      health:{orphanAssetLinks:orphans,revision:c.revision||0}};
-    localStorage.setItem("anansi-metrics-summary-gallery",JSON.stringify(summary));
-    var links=chars.map(function(ch){return {name:ch.name,universe:(function(){var u=(c.universes||[]).find(function(x){return x.id===ch.universeId;});return u?u.name:"";})(),alias:ch.alias||"",forgeUuid:(ch.forgeIdentity&&ch.forgeIdentity.uuid)||null,cover:!!coverAsset(ch),coverUrl:(function(){var a=coverAsset(ch);return a?(a.hostedUrl||""):"";})(),coverPath:(function(){var a=coverAsset(ch);return a?(a.localRelativePath||""):"";})()};});
-    localStorage.setItem("anansi-gallery-identity-links",JSON.stringify({generatedAt:nowIso(),revision:c.revision||0,links:links}));
-  }catch(e){}
-}
+    var c=state.cat,chars=c.characters||[];
+    localStorage.setItem("anansi-metrics-summary-gallery",
+      JSON.stringify(metricsSummary(c)));
+    localStorage.setItem("anansi-gallery-stub-receipts",
+      JSON.stringify(stubReceipts(c)));
+    var links=chars.map(function(ch){return {name:ch.name,
+      universe:(function(){var u=(c.universes||[]).find(function(x){
+        return x.id===ch.universeId;});return u?u.name:"";})(),
+      alias:ch.alias||"",forgeUuid:characterForgeUuid(ch)||null,
+      cover:!!coverAsset(ch),
+      coverUrl:(function(){var a=coverAsset(ch);
+        return a?(a.hostedUrl||""):"";})(),
+      coverPath:(function(){var a=coverAsset(ch);
+        return a?(a.localRelativePath||""):"";})()};});
+    localStorage.setItem("anansi-gallery-identity-links",
+      JSON.stringify({generatedAt:nowIso(),revision:c.revision||0,
+        links:links}));
+  }catch(e){}}
+/* G6 config pointers: read-only view of Dashboard-owned settings on
+   the shared origin (Studio settings.js keys). Counts/names only —
+   API keys and guest secrets are never read into Gallery UI. */
+function federationPointers(){
+  var out={documentRoot:"",llmModels:null,llmGalleryModels:null,
+    guestKeys:null,metricsReceiptAt:"",stubReceiptsAt:""};
+  try{out.documentRoot=localStorage.getItem("anansi-document-root")||"";}catch(e){}
+  try{var pool=JSON.parse(localStorage.getItem("anansi-llm-pool")||"null");
+    if(Array.isArray(pool)){out.llmModels=pool.length;
+      out.llmGalleryModels=pool.filter(function(m){
+        return (m.tools||[]).indexOf("Gallery")>=0;}).length;}}catch(e){}
+  try{var guests=JSON.parse(localStorage.getItem("anansi-guest-keys")||"null");
+    if(Array.isArray(guests))out.guestKeys=guests.filter(function(g){
+      return !g.revoked;}).length;}catch(e){}
+  try{var m=JSON.parse(localStorage.getItem(
+      "anansi-metrics-summary-gallery")||"null");
+    if(m)out.metricsReceiptAt=m.generatedAt||"";}catch(e){}
+  try{var sr=JSON.parse(localStorage.getItem(
+      "anansi-gallery-stub-receipts")||"null");
+    if(sr)out.stubReceiptsAt=sr.generatedAt||"";}catch(e){}
+  return out;}
 function saveCatalogue(){return saveQueue.enqueue(doSaveCatalogue);}
 function doSaveCatalogue(){
   if(!state.root||!state.cat)return Promise.reject(new Error("No library folder connected."));
@@ -3865,7 +3958,9 @@ function syncToolbarHeight(){
   var t=document.querySelector(".toolbar");
   if(t)document.documentElement.style.setProperty("--toolbar-h",t.offsetHeight+"px");
 }
-function renderAll(){renderToolbar();renderBanners();setSaveStatus();syncToolbarHeight();
+function renderAll(){
+  try{var dl=document.getElementById("dashboard-fixed-link");
+    if(dl)dl.href=dashboardUrl("");}catch(e){}renderToolbar();renderBanners();setSaveStatus();syncToolbarHeight();
   var app=$("app");
   if(!state.cat){app.innerHTML=connectHtml();return;}
   app.innerHTML=shellTopbarHtml()+'<div class="layout"><aside class="sidebar">'+libraryRailHtml()+'</aside><main'+
@@ -3995,6 +4090,25 @@ function overviewCounts(c){
     missingPrompts:promptNeedsRecordCount(c),
     profileReview:profile};}
 function countText(v){return v===null||v===undefined?"— unavailable":String(v);}
+/* G6 federation: Dashboard routes verified against Studio origin/main
+   (7d68b3b): dashboard is Studio root, screens splash|stories|projects|
+   launchpad|metrics|utilities|settings via ?screen=. Domain layout:
+   Gallery /gallery/, Dashboard /. Pages layout: Gallery
+   /AnansiGallery/, Dashboard /AnansiCreationStudio/ (same host swap the
+   Studio splash itself uses). No invented routes. */
+var DASHBOARD_SCREENS=["stories","projects","launchpad","metrics",
+  "utilities","settings"];
+function dashboardUrl(screen,hostname){
+  var host=hostname;
+  if(host===undefined){try{host=location.hostname;}catch(e){host="";}}
+  var base=host==="annabellecaprine.github.io"
+    ?"/AnansiCreationStudio/":"../";
+  return base+(DASHBOARD_SCREENS.indexOf(screen)>=0
+    ?"?screen="+screen:"");}
+function dashboardLinkHtml(screen,label){
+  return '<a href="'+esc(dashboardUrl(screen))+'" '+
+    'style="padding:5px 11px;border:1px solid var(--border);'+
+    'border-radius:9px;text-decoration:none">'+esc(label)+'</a>';}
 function shellTopbarHtml(){
   var sec=shellSectionForView(state.view);
   var tabs=[["shell-overview","🏠 Overview","overview"],
@@ -4007,7 +4121,7 @@ function shellTopbarHtml(){
     tabs.map(function(t){return '<button type="button" class="ghost small" data-action="'+t[0]+
       '" aria-pressed="'+(sec===t[2]?"true":"false")+'">'+t[1]+'</button>';}).join("")+
     '<span class="spacer"></span>'+
-    '<a href="../" style="padding:5px 11px;border:1px solid var(--border);border-radius:9px;text-decoration:none">← Dashboard</a></nav>';}
+    dashboardLinkHtml("","← Dashboard")+'</nav>';}
 function overviewCard(action,title,lines,dataId){
   return '<button type="button" class="overview-card" data-action="'+action+'"'+
     (dataId?' data-id="'+esc(dataId)+'"':"")+'><h2>'+title+'</h2>'+
@@ -4131,7 +4245,13 @@ function intakeStubsHtml(){
       (builtItem?'<p class="small-text">🔗 Built queue item: '+esc(queueLabel(builtItem))+
         ' ('+esc(builtItem.status)+')</p>':"")+
       (queuedItem&&st.status==="open"?'<p class="small-text">📋 Queued: '+esc(queueLabel(queuedItem))+
-        ' ('+esc(queuedItem.status)+')</p>':"");
+        ' ('+esc(queuedItem.status)+')</p>':"")+
+      (st.source?'<p class="small-text">🌐 Source: '+esc(st.source)+'</p>':"")+
+      (st.status==="built"?'<p class="small-text">🧾 Receipt: Built'+
+        (st.closedAt?" "+esc(st.closedAt):"")+' · link-back '+
+        esc(st.builtAssetId?"asset "+st.builtAssetId
+          :st.builtQueueItemId?"queue item "+st.builtQueueItemId
+          :"⚠ missing")+'</p>':"");
     if(st.status==="open"){
       h+='<div class="btn-row">'+
         '<button type="button" class="secondary small" data-action="stub-open-builder" data-id="'+esc(st.id)+'">🖌 Open Builder</button>'+
@@ -4730,12 +4850,48 @@ function auditSettingsHtml(){
     (courierHealth?esc(courierHealth)
       :"— unavailable (not checked this session)")+'</p>'+
     '<div class="btn-row">'+
-    '<a href="../" style="padding:5px 11px;border:1px solid var(--border);'+
-    'border-radius:9px;text-decoration:none">← Dashboard — open Settings</a>'+
+    dashboardLinkHtml("settings","← Dashboard — open Settings")+
     '<button type="button" class="ghost small" data-action="nav-queue">'+
     '📋 Build Queue (courier bridge)</button>'+
     '<button type="button" class="ghost small" data-action="nav-builder">'+
     '🧩 Prompt Builder (LLM polish)</button></div></section>';
+
+  /* ---- G6 Federation: receipts + Dashboard pointers ---- */
+  var fed=federationPointers(),sr=stubReceipts(cat());
+  var builtReceipts=sr?sr.receipts.filter(function(r){
+    return r.status==="built";}).slice(-10).reverse():[];
+  h+='<section class="panel audit-shelf" aria-label="Federation">'+
+    '<h2>🌐 Federation — Dashboard wiring</h2>'+
+    '<p class="small-text">📁 Document Root: <strong>'+
+    esc(fed.documentRoot||"— unavailable (set in Dashboard Settings)")+
+    '</strong></p>'+
+    '<p class="small-text">🤖 Shared LLM pool: '+
+    (fed.llmModels===null?"— unavailable (no pool published on this origin)"
+      :fed.llmModels+" model(s), "+fed.llmGalleryModels+
+       " enabled for Gallery")+
+    ' · 🔑 Active guest keys: '+
+    (fed.guestKeys===null?"— unavailable":fed.guestKeys)+
+    ' <span class="muted">(counts only; keys/secrets never shown here)</span></p>'+
+    '<p class="small-text">📊 Metrics summary receipt: '+
+    (fed.metricsReceiptAt?"✓ published "+esc(fed.metricsReceiptAt)
+      :"○ not published yet — save the catalogue once")+
+    ' · 🎟 Stub receipts: '+
+    (sr?sr.counts.open+" open · "+sr.counts.built+" built · "+
+      sr.counts.closed+" closed":"— unavailable")+
+    (fed.stubReceiptsAt?" · published "+esc(fed.stubReceiptsAt):"")+'</p>'+
+    (builtReceipts.length?'<p class="small-text">🔗 Recent Built link-backs:</p><ul>'+
+      builtReceipts.map(function(r){return '<li>🎟 '+esc(r.title)+
+        ' <span class="muted">('+esc(r.id)+')</span> → '+
+        esc(r.builtAssetId?"asset "+r.builtAssetId
+          :r.builtQueueItemId?"queue item "+r.builtQueueItemId
+          :"no link recorded")+'</li>';}).join("")+'</ul>'
+      :'<p class="muted small-text">○ No Built stub receipts yet.</p>')+
+    '<div class="btn-row">'+
+    dashboardLinkHtml("settings","⚙ Dashboard Settings")+
+    dashboardLinkHtml("utilities","🛠 Dashboard Utilities")+
+    dashboardLinkHtml("metrics","📊 Dashboard Metrics")+
+    dashboardLinkHtml("stories","💡 Dashboard Stories")+
+    '</div></section>';
 
   /* ---- Migration tools: discoverable, not primary nav ---- */
   h+='<section class="panel audit-shelf" aria-label="Migration tools">'+
@@ -4745,8 +4901,7 @@ function auditSettingsHtml(){
     '<strong>Dashboard Utilities</strong> and rotates out of Gallery '+
     'once the stability cycle completes.</p>'+
     '<div class="btn-row">'+
-    '<a href="../" style="padding:5px 11px;border:1px solid var(--border);'+
-    'border-radius:9px;text-decoration:none">← Dashboard — open Utilities</a>'+
+    dashboardLinkHtml("utilities","← Dashboard — open Utilities")+
     '<button type="button" class="ghost small" data-action="nav-migration">'+
     '🔀 Prompt migration review</button>'+
     '<button type="button" class="ghost small" data-action="forge-open">'+
@@ -19209,7 +19364,7 @@ window.AnansiGallery={state:state,renderAll:renderAll,newCatalogue:newCatalogue,
   changeAssetCategory:changeAssetCategory,changeReferenceCategory:changeReferenceCategory,
   trashSummary:trashSummary,clearDeletedRecords:clearDeletedRecords,
   clearDeletedProjects:clearDeletedProjects,assetPromptLightHtml:assetPromptLightHtml,
-  sidebarHtml:sidebarHtml,overviewCounts:overviewCounts,artDepartmentHtml:artDepartmentHtml,artDeptTab:artDeptTab,artDeptState:artDeptState,artDeptCounts:artDeptCounts,intakeStubsHtml:intakeStubsHtml,openBuilderHtml:openBuilderHtml,generationReviewHtml:generationReviewHtml,queueStateSummaryHtml:queueStateSummaryHtml,normalizeArtStubs:normalizeArtStubs,artStubs:artStubs,artStubById:artStubById,createArtStub:createArtStub,patchArtStub:patchArtStub,saveOpenBuilder:saveOpenBuilder,syncOpenBuilderFromDom:syncOpenBuilderFromDom,promptNeedsRecordCount:promptNeedsRecordCount,promptNeedsRecords:promptNeedsRecords,auditSettingsHtml:auditSettingsHtml,auditG5State:auditG5State,creativeReadinessRows:creativeReadinessRows,coverageGapRows:coverageGapRows,frozenCreativeReadiness:frozenCreativeReadiness,refreshCreativeReadiness:refreshCreativeReadiness,libraryHealthFindings:libraryHealthFindings,identityLinkPreviewRows:identityLinkPreviewRows,applyIdentityLinks:applyIdentityLinks,previewIdentityLinksFromForge:previewIdentityLinksFromForge,overviewHtml:overviewHtml,shellTopbarHtml:shellTopbarHtml,libraryRailHtml:libraryRailHtml,entitiesHtml:entitiesHtml,shellNavigate:shellNavigate,sortedUniverses:sortedUniverses,
+  sidebarHtml:sidebarHtml,overviewCounts:overviewCounts,artDepartmentHtml:artDepartmentHtml,artDeptTab:artDeptTab,artDeptState:artDeptState,artDeptCounts:artDeptCounts,intakeStubsHtml:intakeStubsHtml,openBuilderHtml:openBuilderHtml,generationReviewHtml:generationReviewHtml,queueStateSummaryHtml:queueStateSummaryHtml,normalizeArtStubs:normalizeArtStubs,artStubs:artStubs,artStubById:artStubById,createArtStub:createArtStub,patchArtStub:patchArtStub,saveOpenBuilder:saveOpenBuilder,syncOpenBuilderFromDom:syncOpenBuilderFromDom,promptNeedsRecordCount:promptNeedsRecordCount,promptNeedsRecords:promptNeedsRecords,auditSettingsHtml:auditSettingsHtml,auditG5State:auditG5State,creativeReadinessRows:creativeReadinessRows,coverageGapRows:coverageGapRows,frozenCreativeReadiness:frozenCreativeReadiness,refreshCreativeReadiness:refreshCreativeReadiness,libraryHealthFindings:libraryHealthFindings,identityLinkPreviewRows:identityLinkPreviewRows,applyIdentityLinks:applyIdentityLinks,previewIdentityLinksFromForge:previewIdentityLinksFromForge,overviewHtml:overviewHtml,shellTopbarHtml:shellTopbarHtml,dashboardUrl:dashboardUrl,dashboardLinkHtml:dashboardLinkHtml,metricsSummary:metricsSummary,stubReceipts:stubReceipts,federationPointers:federationPointers,publishMetricsSummary:publishMetricsSummary,characterForgeUuid:characterForgeUuid,applyProfileProposalImport:applyProfileProposalImport,profileProposalPreview:profileProposalPreview,libraryRailHtml:libraryRailHtml,entitiesHtml:entitiesHtml,shellNavigate:shellNavigate,sortedUniverses:sortedUniverses,
   ensembleHtml:ensembleHtml,ensembleUiFor:ensembleUiFor,memberRecordsOf:memberRecordsOf,
   institutionById:institutionById,institutionsHtml:institutionsHtml,
   institutionHtml:institutionHtml,institutionUiFor:institutionUiFor,
@@ -19425,5 +19580,5 @@ window.addEventListener("resize",syncToolbarHeight);
 renderAll();
 tryAutoReconnect();
 </script>
-<a href="../" style="position:fixed;top:10px;left:10px;z-index:9999;padding:6px 12px;border-radius:999px;background:rgba(20,16,32,.85);color:#f2eef8;text-decoration:none;border:1px solid #3d3552;font:14px system-ui">← Dashboard</a></body>
+<a id="dashboard-fixed-link" href="../" style="position:fixed;top:10px;left:10px;z-index:9999;padding:6px 12px;border-radius:999px;background:rgba(20,16,32,.85);color:#f2eef8;text-decoration:none;border:1px solid #3d3552;font:14px system-ui">← Dashboard</a></body>
 </html>
