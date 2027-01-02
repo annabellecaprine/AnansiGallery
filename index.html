@@ -496,6 +496,10 @@ table.roster-coverage select{width:auto;margin-top:4px}
 .rail-thumb img{width:100%;height:100%;object-fit:cover}
 .entity-tabs{display:flex;gap:6px;flex-wrap:wrap;margin:0 0 14px}
 .entity-tabs button[aria-pressed="true"]{font-weight:800;text-decoration:underline;box-shadow:inset 0 -3px 0 var(--gold)}
+.audit-shelf{margin:0 0 18px}.audit-shelf>h2{margin-top:0}
+.audit-row{display:flex;flex-wrap:wrap;gap:10px;align-items:center;border:1px solid var(--line);
+  border-radius:10px;padding:10px 12px;margin:0 0 8px;background:var(--panel2)}
+.audit-row .grow{flex:1 1 240px;min-width:0;overflow-wrap:anywhere}
 
 </style>
 </head>
@@ -922,6 +926,7 @@ var state={
     polishBrief:"",polishStatus:"",polishProposal:null,polishBusy:false},
   wardrobeUi:{query:"",scope:"all",categoryId:"all",layout:"list"},
   profileAudit:{search:"",filter:"all",feedback:""},
+  auditG5:{frozenReadiness:null,identityPreview:null,feedback:""},
   profileFormByCharacter:{},traitProposalDismissed:{},profileDrafts:{},wardrobeDraft:null,
   characterUi:{characterId:null,tab:"artwork",wardrobeScope:"personal",editPrompts:false,importOpen:false,editRecordOpen:false},
   inbox:{selected:{},lastClickedId:null,sort:"date",mode:"grid",seqIndex:0,
@@ -3780,6 +3785,8 @@ function exportCorruptManifest(){
       esc(errText(friendlyError(err)))+"</p>");renderAll();});}
 function afterConnect(){
   state.connected=true;state.needsReconnect=false;state.permissionLost=false;
+  if(state.auditG5){state.auditG5.frozenReadiness=null;
+    state.auditG5.frozenScope=null;state.auditG5.identityPreview=null;}
   if(state.cat)state.corruptManifest=null;
   if(state.cat&&state.cat.recipes.length&&!state.importPanel.recipeId)
     state.importPanel.recipeId=state.cat.recipes[0].id;
@@ -3940,21 +3947,26 @@ function shellSectionForView(view){
    text; manual override wins; no-art and reference-only records excluded.
    NOT every blank-prompt asset (inbox/unplaced/reference assets inflated
    the Overview count to 245). */
-function promptNeedsRecordCount(c){
+function promptNeedsRecords(c){
   c=c||cat();
   var byId={};(c.assets||[]).forEach(function(a){byId[a.id]=a;});
-  var total=0;
+  var rows=[];
   [["character",c.characters||[]],["project",c.projects||[]]].forEach(function(pair){
     pair[1].forEach(function(rec){
       var primaries=(c.placements||[]).filter(function(pl){
         return pl.collectionType===pair[0]&&pl.collectionId===rec.id&&pl.isPrimary;});
       if(!primaries.length)return;
-      var derived=primaries.every(function(pl){var a=byId[pl.assetId];
-        return a&&String(a.prompt||"").trim();})?"done":"needs";
+      var filled=primaries.filter(function(pl){var a=byId[pl.assetId];
+        return a&&String(a.prompt||"").trim();}).length;
+      var derived=filled===primaries.length?"done":"needs";
       var status=(rec.promptStatusOverride==="done"||rec.promptStatusOverride==="needs")
         ?rec.promptStatusOverride:derived;
-      if(status==="needs")total++;});});
-  return total;}
+      if(status==="needs")rows.push({kind:pair[0],id:rec.id,
+        name:rec.name||rec.id,filled:filled,total:primaries.length,
+        manual:status!==derived});});});
+  return rows.sort(function(a,b){
+    return a.name.localeCompare(b.name)||a.kind.localeCompare(b.kind);});}
+function promptNeedsRecordCount(c){return promptNeedsRecords(c).length;}
 function overviewCounts(c){
   c=c||cat();
   var chars=c.characters||[],placements=c.placements||[],assets=c.assets||[];
@@ -3996,26 +4008,39 @@ function shellTopbarHtml(){
       '" aria-pressed="'+(sec===t[2]?"true":"false")+'">'+t[1]+'</button>';}).join("")+
     '<span class="spacer"></span>'+
     '<a href="../" style="padding:5px 11px;border:1px solid var(--border);border-radius:9px;text-decoration:none">← Dashboard</a></nav>';}
-function overviewCard(action,title,lines){
-  return '<button type="button" class="overview-card" data-action="'+action+'"><h2>'+title+'</h2>'+
+function overviewCard(action,title,lines,dataId){
+  return '<button type="button" class="overview-card" data-action="'+action+'"'+
+    (dataId?' data-id="'+esc(dataId)+'"':"")+'><h2>'+title+'</h2>'+
     lines.map(function(l){return '<div>'+l+'</div>';}).join("")+'</button>';}
+/* G5 Overview (Bradley approved brief Jan 1, 2027): every card is a
+   drilldown button to the workspace that fixes its count. Real
+   catalogue counts only; untracked reads "— unavailable", never a
+   simulated zero. Icon + text on every card, never color alone. */
 function overviewHtml(){
   var n=overviewCounts();
-  return '<h1>🏠 Overview</h1><p class="muted">Where everything stands. Counts are real catalogue counts; unavailable means not tracked yet, never estimated.</p>'+
+  return '<h1>🏠 Overview</h1><p class="muted">Where everything stands. Counts are real catalogue counts; unavailable means not tracked yet, never estimated. Each card opens the workspace that fixes it.</p>'+
   '<div class="overview-grid">'+
-  overviewCard("open-inbox","📥 Intake",['Open stubs <span class="big">'+countText(n.openStubs)+'</span>',
-    'Inbox unassigned <b>'+n.inbox+'</b>','<span class="muted">Import → Inbox for processing</span>'])+
-  overviewCard("nav-characters","👤 Characters",['Total <span class="big">'+n.characters+'</span>',
-    'with Costume <b>'+n.withCostume+'</b>','with Civilian <b>'+n.withCivilian+'</b>'])+
-  overviewCard("nav-ensembles","👥 Ensembles",['Total <span class="big">'+n.ensembles+'</span>',
-    'with group art <b>'+n.ensemblesWithArt+'</b>'])+
-  overviewCard("shell-entities","🏛 Institutions",['Total <span class="big">'+countText(n.institutions)+'</span>',
-    'Covers / Bio Art <b>'+countText(n.covers)+'</b>'])+
-  overviewCard("nav-queue","🎨 Art Department",['Queued builds <span class="big">'+n.queued+'</span>',
-    'Takes to review <b>'+countText(n.review)+'</b>'])+
-  overviewCard("nav-issues","⚠ Attention",['Known generation issues <b>'+n.knownIssues+'</b>',
-    '● Records needing prompt <b>'+n.missingPrompts+'</b> <span class="muted">(characters/projects)</span>',
-    'Profile readiness review <b>'+countText(n.profileReview)+'</b>'])+
+  overviewCard("open-inbox","📥 Intake",['🎟 Open stubs <span class="big">'+countText(n.openStubs)+'</span>',
+    '📥 Inbox unassigned <b>'+n.inbox+'</b>','<span class="muted">Import → Inbox for processing</span>'])+
+  overviewCard("nav-coverage","👤 Characters",['👤 Total <span class="big">'+n.characters+'</span>',
+    '🦸 with Costume <b>'+n.withCostume+'</b>','👕 with Civilian <b>'+n.withCivilian+'</b>',
+    '<span class="muted">▦ Open Coverage</span>'])+
+  overviewCard("entity-tab","👥 Ensembles",['👥 Total <span class="big">'+n.ensembles+'</span>',
+    '🖼 with group art <b>'+n.ensemblesWithArt+'</b>'],"ensembles")+
+  overviewCard("entity-tab","🏛 Institutions",['🏛 Total <span class="big">'+countText(n.institutions)+'</span>',
+    '<span class="muted">Places + props</span>'],"institutions")+
+  overviewCard("entity-tab","🖼 Covers / Bio Art",['🖼 Shelf items <span class="big">'+countText(n.covers)+'</span>',
+    '<span class="muted">Reusable cover elements</span>'],"covers")+
+  overviewCard("nav-queue","📋 Build Queue",['📋 Queued builds <span class="big">'+n.queued+'</span>',
+    '<span class="muted">🎨 Art Department queue</span>'])+
+  overviewCard("nav-review","✓ Generation Review",['✓ Takes to review <span class="big">'+countText(n.review)+'</span>',
+    n.review===null?'<span class="muted">○ Ledger not loaded yet</span>'
+      :'<span class="muted">Accept / Reject / Reroll</span>'])+
+  overviewCard("nav-issues","⚠ Known generation issues",['⚠ Flagged characters <span class="big">'+n.knownIssues+'</span>'])+
+  overviewCard("shell-audit","● Records needing prompt",['● Records needing prompt <span class="big">'+n.missingPrompts+'</span> <span class="muted">(characters/projects)</span>',
+    '<span class="muted">🩺 Creative Readiness rows</span>'])+
+  overviewCard("nav-profile-audit","🩺 Profile readiness",['🩺 Profiles to review <span class="big">'+countText(n.profileReview)+'</span>',
+    '<span class="muted">Needs anchors + missing</span>'])+
   '</div>';}
 function entitiesHtml(){
   var tab=state.shell.entityTab||"characters";
@@ -4238,16 +4263,500 @@ function artDepartmentHtml(tab){
   if(tab==="builder")return h+openBuilderHtml()+promptBuilderHtml();
   if(tab==="queue")return h+queueStateSummaryHtml()+queueHtml({hideReview:true});
   return h+generationReviewHtml();}
+/* ===== G5 Audit / Overview shelves (Bradley approved brief Jan 1, 2027) =====
+   Two shelves: Creative Readiness (work that makes art better) and
+   Library Health (work that keeps the catalogue sound), then
+   Gallery-local Settings and discoverable migration tools.
+   Rendering is read-only: findings are computed from the catalogue
+   and no render path writes records or bumps revision. Repairs are
+   explicit, previewed actions with backup-first warnings — never
+   silent rewrites. Every pre-G5 Audit operation stays discoverable:
+   Coverage, Profile readiness, Known issues, Duplicate names,
+   Prompt migration, Maintenance, and Search keep their views. */
+function auditG5State(){
+  if(!state.auditG5)state.auditG5={frozenReadiness:null,
+    identityPreview:null,feedback:""};
+  return state.auditG5;}
+function coverageGapRows(c){
+  c=c||cat();
+  var defaults=(c.categoryDefs||[]).filter(function(d){return d.isDefault;})
+    .sort(function(a,b){return (a.sortOrder||0)-(b.sortOrder||0);});
+  var present={};
+  (c.placements||[]).forEach(function(pl){
+    if(pl.collectionType==="character"&&pl.categoryId)
+      present[pl.collectionId+"|"+pl.categoryId]=true;});
+  return (c.characters||[]).map(function(ch){
+    var missing=defaults.filter(function(d){
+      return !present[ch.id+"|"+d.id];});
+    return {kind:"character",id:ch.id,name:ch.name||ch.id,
+      missing:missing.map(function(d){return d.label;})};})
+    .filter(function(r){return r.missing.length;})
+    .sort(function(a,b){return b.missing.length-a.missing.length||
+      a.name.localeCompare(b.name);});}
+function creativeReadinessRows(c){
+  c=c||cat();
+  var missingPrompts=promptNeedsRecords(c).map(function(r){
+    return {key:"prompt:"+r.kind+":"+r.id,section:"missingPrompts",
+      kind:r.kind,id:r.id,name:r.name,
+      detail:"● "+r.filled+"/"+r.total+" primary asset(s) have prompt text"+
+        (r.manual?" · manual needs-work override":"")};});
+  var profile=profileReadinessAudit(c).rows
+    .filter(function(r){return r.status!=="ready";})
+    .map(function(r){
+      return {key:"profile:character:"+r.characterId,section:"profile",
+        kind:"character",id:r.characterId,name:r.name,
+        detail:r.label+" ("+r.score+"/"+r.total+")"+
+          (r.gaps.length?" · gaps: "+r.gaps.join(", "):"")};});
+  var issues=(c.characters||[])
+    .filter(function(ch){return ch.knownGenerationIssues;})
+    .sort(function(a,b){return String(a.name||"").localeCompare(String(b.name||""));})
+    .map(function(ch){
+      return {key:"issue:character:"+ch.id,section:"issues",
+        kind:"character",id:ch.id,name:ch.name||ch.id,
+        detail:"⚠ "+(ch.generationIssueNotes
+          ?String(ch.generationIssueNotes).slice(0,140)
+          :"No issue notes recorded yet")};});
+  var coverage=coverageGapRows(c).map(function(r){
+    return {key:"coverage:character:"+r.id,section:"coverage",
+      kind:"character",id:r.id,name:r.name,
+      detail:"○ Missing default categories: "+r.missing.join(", ")};});
+  return {missingPrompts:missingPrompts,profile:profile,
+    issues:issues,coverage:coverage};}
+/* Frozen editing rule: readiness order AND membership freeze on
+   first render. Editing a record (here or on its page) updates the
+   row in place on return — it never moves or vanishes mid-work.
+   Only the explicit ↻ Refresh button recomputes the lists. */
+function frozenCreativeReadiness(){
+  var ui=auditG5State(),live=creativeReadinessRows();
+  /* A different library (folder switch / restore) is a re-enter,
+     not an edit: never show another catalogue's frozen rows. */
+  var scope=(state.root?state.root.name:"")+"|"+
+    (cat()&&cat().createdAt||"");
+  if(!ui.frozenReadiness||ui.frozenScope!==scope){
+    ui.frozenReadiness=JSON.parse(JSON.stringify(live));
+    ui.frozenScope=scope;}
+  return {shown:ui.frozenReadiness,live:live};}
+function refreshCreativeReadiness(){
+  var ui=auditG5State();ui.frozenReadiness=null;ui.frozenScope=null;}
+function libraryHealthFindings(c){
+  c=c||cat();
+  var dup=duplicateNameData(c);
+  var integrity=integrityIssuesFor(c);
+  var placementsByAsset={},placementsByRecord={};
+  (c.placements||[]).forEach(function(pl){
+    (placementsByAsset[pl.assetId]=placementsByAsset[pl.assetId]||[]).push(pl);
+    if(pl.collectionType==="character"||pl.collectionType==="project"){
+      var k=pl.collectionType+":"+pl.collectionId;
+      (placementsByRecord[k]=placementsByRecord[k]||[]).push(pl);}});
+  var shelfIds={};
+  coverShelfItems(c).forEach(function(item){shelfIds[item.asset.id]=true;});
+  var orphanAssets=[],referenceOnlyAssets=[];
+  (c.assets||[]).forEach(function(a){
+    var list=placementsByAsset[a.id]||[];
+    /* Cover/Bio shelf items legitimately live without a placement;
+       they are referenced from the shelf, not orphaned. */
+    if(!list.length&&!shelfIds[a.id])
+      orphanAssets.push({id:a.id,title:a.title||a.id});
+    else if(list.length&&!list.some(function(pl){return pl.isPrimary;}))
+      referenceOnlyAssets.push({id:a.id,title:a.title||a.id});});
+  var referenceOnlyRecords=[];
+  [["character",c.characters||[]],["project",c.projects||[]]]
+    .forEach(function(pair){
+      pair[1].forEach(function(rec){
+        var list=placementsByRecord[pair[0]+":"+rec.id]||[];
+        if(list.length&&!list.some(function(pl){return pl.isPrimary;}))
+          referenceOnlyRecords.push({kind:pair[0],id:rec.id,
+            name:rec.name||rec.id});});});
+  var unlinked=(c.characters||[]).filter(function(ch){
+    return !((ch.forgeIdentity&&ch.forgeIdentity.uuid)||ch.forgeIdentityId);})
+    .map(function(ch){return {id:ch.id,name:ch.name||ch.id};})
+    .sort(function(a,b){return a.name.localeCompare(b.name);});
+  return {duplicateGroups:dup.groups,duplicateCounts:dup.counts,
+    exactHashDuplicates:integrity.issues.filter(function(i){
+      return i.kind==="duplicate-hash";}),
+    unlinkedIdentity:unlinked,
+    orphanAssets:orphanAssets,
+    referenceOnlyAssets:referenceOnlyAssets,
+    referenceOnlyRecords:referenceOnlyRecords,
+    integrity:integrity,
+    trash:{bulkTrashed:(c.trashedAssets||[]).length,
+      filesInTrash:(c.assets||[]).filter(function(a){
+        return a.fileTrashed;}).length,
+      deletedRecords:(c.deletedRecords||[]).length,
+      deletedProjects:(c.deletedProjects||[]).length}};}
+/* Identity linking is a repair, so it previews first: read Forge
+   identities read-only, show exactly who would link / is ambiguous /
+   has no match / is already linked, and write nothing until the
+   explicit Apply. Already-linked records are never overwritten. */
+function identityLinkPreviewRows(forgeIdentities,c){
+  c=c||cat();
+  var byName={};
+  (forgeIdentities||[]).forEach(function(i){
+    var k=String((i&&i.name)||"").trim().toLowerCase();
+    if(k)(byName[k]=byName[k]||[]).push(i);});
+  return (c.characters||[]).map(function(ch){
+    var existing=(ch.forgeIdentity&&ch.forgeIdentity.uuid)||
+      ch.forgeIdentityId||"";
+    if(existing)return {id:ch.id,name:ch.name||ch.id,
+      status:"already-linked",uuid:existing,slug:""};
+    var matches=byName[String(ch.name||"").trim().toLowerCase()]||[];
+    if(matches.length===1)return {id:ch.id,name:ch.name||ch.id,
+      status:"would-link",uuid:matches[0].uuid||"",
+      slug:matches[0].slug||""};
+    if(matches.length>1)return {id:ch.id,name:ch.name||ch.id,
+      status:"ambiguous",uuid:"",slug:"",matches:matches.length};
+    return {id:ch.id,name:ch.name||ch.id,status:"no-match",
+      uuid:"",slug:""};});}
+function applyIdentityLinks(c,rows){
+  var byId={};(c.characters||[]).forEach(function(ch){byId[ch.id]=ch;});
+  var linked=0,skipped=0;
+  (rows||[]).forEach(function(r){
+    if(r.status!=="would-link"||!r.uuid)return;
+    var ch=byId[r.id];
+    if(!ch||((ch.forgeIdentity&&ch.forgeIdentity.uuid)||
+        ch.forgeIdentityId)){skipped++;return;}
+    ch.forgeIdentity={uuid:r.uuid,slug:r.slug||""};
+    delete ch.forgeIdentityId;linked++;});
+  return {linked:linked,skipped:skipped};}
+function previewIdentityLinksFromForge(){
+  var ui=auditG5State();
+  function fail(msg){ui.identityPreview=null;ui.feedback=msg;
+    state.view="audit-settings";renderAll();window.scrollTo(0,0);}
+  if(typeof indexedDB==="undefined"||!indexedDB.databases){
+    fail("○ Forge identity preview unavailable in this browser — "+
+      "nothing was written.");return Promise.resolve(null);}
+  return indexedDB.databases().then(function(dbs){
+    if(!dbs.some(function(d){return d.name==="anansi-forge";})){
+      fail("○ Forge DB not found in this browser — open Forge first. "+
+        "Nothing was written.");return null;}
+    return new Promise(function(res,rej){
+      var r=indexedDB.open("anansi-forge");
+      r.onsuccess=function(){res(r.result);};
+      r.onerror=function(){rej(r.error);};}).then(function(db){
+      if(!db.objectStoreNames.contains("identities")){
+        db.close();
+        fail("○ No identities store yet — open the Forge registry "+
+          "first. Nothing was written.");return null;}
+      return new Promise(function(res,rej){
+        var q=db.transaction("identities","readonly")
+          .objectStore("identities").getAll();
+        q.onsuccess=function(){res(q.result||[]);};
+        q.onerror=function(){rej(q.error);};}).then(function(ids){
+        db.close();
+        var rows=identityLinkPreviewRows(ids);
+        ui.identityPreview={rows:rows,forgeCount:ids.length,
+          at:nowIso()};
+        ui.feedback="👁 Identity-link preview ready — nothing written "+
+          "yet. Review below, export a backup, then Apply.";
+        state.view="audit-settings";renderAll();window.scrollTo(0,0);
+        return ui.identityPreview;});});
+  }).catch(function(e){
+    fail("⛔ Identity-link preview failed: "+errText(e)+
+      " — nothing was written.");return null;});}
+function auditOpenAction(kind){
+  return kind==="project"?"open-project":
+    kind==="asset"?"open-asset":"open-character";}
+function auditRowHtml(row,extraHtml){
+  return '<div class="audit-row" data-audit-row="'+esc(row.key||row.id)+'">'+
+    '<span class="grow"><button type="button" class="char-name" '+
+    'data-action="'+auditOpenAction(row.kind)+'" data-id="'+esc(row.id)+'">'+
+    (row.kind==="project"?"🗂 ":row.kind==="asset"?"🖼 ":"👤 ")+
+    esc(row.name)+'</button><br><span class="muted small-text">'+
+    esc(row.detail||"")+'</span></span>'+(extraHtml||"")+'</div>';}
+function auditRowsHtml(rows,emptyText,extraFn){
+  if(!rows.length)
+    return '<p class="muted small-text">✓ '+esc(emptyText)+'</p>';
+  var shown=rows.slice(0,50);
+  return shown.map(function(r){
+    return auditRowHtml(r,extraFn?extraFn(r):"");}).join("")+
+    (rows.length>shown.length
+      ?'<p class="muted small-text">Showing first '+shown.length+' of '+
+       rows.length+' — open the full tool below for the rest.</p>':"");}
+function auditCountNote(shown,live){
+  return shown===live?String(shown)
+    :shown+" shown (frozen) · "+live+" live — ↻ Refresh to recompute";}
 function auditSettingsHtml(){
-  return '<h1>🩺 Audit / Settings</h1><div class="entity-tabs">'+
-    '<button type="button" class="ghost small" data-action="nav-coverage">▦ Coverage</button>'+
-    '<button type="button" class="ghost small" data-action="nav-profile-audit">🩺 Profile readiness</button>'+
-    '<button type="button" class="ghost small" data-action="nav-issues">⚠ Known issues</button>'+
-    '<button type="button" class="ghost small" data-action="nav-duplicates">⧉ Duplicate names</button>'+
-    '<button type="button" class="ghost small" data-action="nav-migration">🔀 Prompt migration</button>'+
-    '<button type="button" class="ghost small" data-action="nav-maintenance">🛠 Maintenance / Settings</button>'+
-    '<button type="button" class="ghost small" data-action="nav-search">🔎 Search</button></div>'+
-    '<p class="muted">Keep-worthy audit tools filed out of the daily path. Migration-specific tools move to Dashboard Utilities in a later slice.</p>';}
+  var ui=auditG5State();
+  var ready=frozenCreativeReadiness(),shown=ready.shown,live=ready.live;
+  var health=libraryHealthFindings();
+  var maint=state.maintenance||{};
+  var h='<h1>🩺 Audit / Settings</h1>'+
+    '<p class="muted">Keep-worthy audit tools filed out of the daily path. '+
+    'Findings below are read-only — rendering this page writes nothing. '+
+    'Repairs are explicit, previewed actions with backup-first warnings.</p>'+
+    '<p class="muted small-text" role="status">'+esc(ui.feedback||"")+'</p>';
+
+  /* ---- Shelf 1: Creative Readiness ---- */
+  h+='<section class="panel audit-shelf" aria-label="Creative Readiness">'+
+    '<h2>🎨 Creative Readiness</h2>'+
+    '<p class="muted small-text" style="margin-top:0">❄ Order and membership '+
+    'are frozen while you work through these rows — edits update a row in '+
+    'place and never move or hide it. '+
+    '<button type="button" class="secondary small" data-action="audit-refresh">'+
+    '↻ Refresh readiness lists</button></p>';
+  h+='<h3>● Records needing prompt ('+
+    auditCountNote(shown.missingPrompts.length,live.missingPrompts.length)+
+    ')</h3><p class="muted small-text" style="margin-top:0">Unit: '+
+    'characters/projects with primary art whose prompts are incomplete '+
+    '(manual override wins; no-art and reference-only records excluded) — '+
+    'not blank-prompt assets.</p>'+
+    auditRowsHtml(shown.missingPrompts,
+      "No records needing prompt — every record with primary art is done.",
+      function(r){return '<button type="button" class="ghost small" '+
+        'data-action="prompt-toggle" data-kind="'+esc(r.kind)+
+        '" data-id="'+esc(r.id)+'">✓ ● Mark prompt done</button>';});
+  h+='<h3>🩺 Profile readiness ('+
+    auditCountNote(shown.profile.length,live.profile.length)+')</h3>'+
+    auditRowsHtml(shown.profile,
+      "Every character profile reads ready.",
+      function(r){return '<button type="button" class="ghost small" '+
+        'data-action="builder-open-character" data-id="'+esc(r.id)+
+        '">✎ Trait fields</button>';})+
+    '<div class="btn-row"><button type="button" class="ghost small" '+
+    'data-action="nav-profile-audit">🩺 Open full Profile readiness audit</button></div>';
+  h+='<h3>⚠ Known generation issues ('+
+    auditCountNote(shown.issues.length,live.issues.length)+')</h3>'+
+    auditRowsHtml(shown.issues,"No flagged characters.",
+      function(r){return '<button type="button" class="ghost small" '+
+        'data-action="open-builder" data-id="'+esc(r.id)+
+        '">🧩 Prompt Builder</button>';})+
+    '<div class="btn-row"><button type="button" class="ghost small" '+
+    'data-action="nav-issues">⚠ Open Known issues</button></div>';
+  h+='<h3>▦ Coverage gaps ('+
+    auditCountNote(shown.coverage.length,live.coverage.length)+')</h3>'+
+    auditRowsHtml(shown.coverage,
+      "Every character covers all default categories.",
+      function(r){return '<button type="button" class="ghost small" '+
+        'data-action="open-builder" data-id="'+esc(r.id)+
+        '">🧩 Build prompt</button>';})+
+    '<div class="btn-row"><button type="button" class="ghost small" '+
+    'data-action="nav-coverage">▦ Open Coverage</button></div>';
+  h+='</section>';
+
+  /* ---- Shelf 2: Library Health ---- */
+  h+='<section class="panel audit-shelf" aria-label="Library Health">'+
+    '<h2>🧾 Library Health</h2>'+
+    '<p class="muted small-text" style="margin-top:0">Read-only findings '+
+    'first. Any repair below previews what it will do and warns '+
+    'backup-first before it writes.</p>';
+  h+='<h3>⧉ Duplicates ('+health.duplicateGroups.length+' name group(s) · '+
+    health.exactHashDuplicates.length+' exact-hash duplicate(s))</h3>';
+  if(!health.duplicateGroups.length&&!health.exactHashDuplicates.length)
+    h+='<p class="muted small-text">✓ No duplicate or similar names, '+
+      'and no exact-hash duplicates.</p>';
+  health.duplicateGroups.slice(0,20).forEach(function(g){
+    h+='<div class="audit-row"><span class="grow"><strong>'+
+      (g.tier==="exact"?"⧉ Exact":g.tier==="likely"?"⧉ Likely":"⧉ Similar")+
+      ' name group</strong> <span class="muted small-text">'+
+      g.members.length+' record(s)'+
+      (g.crossKind?" · ⇄ spans characters and projects":"")+'</span><br>'+
+      g.members.map(function(m){
+        return '<button type="button" class="char-name" data-action="'+
+          auditOpenAction(m.kind)+'" data-id="'+esc(m.id)+'">'+
+          (m.kind==="project"?"🗂 ":"👤 ")+esc(m.name)+'</button>';})
+        .join(" · ")+'</span></div>';});
+  if(health.duplicateGroups.length>20)
+    h+='<p class="muted small-text">Showing first 20 of '+
+      health.duplicateGroups.length+' groups.</p>';
+  health.exactHashDuplicates.slice(0,20).forEach(function(i){
+    h+='<p class="small-text">⧉ '+esc(i.message)+'</p>';});
+  h+='<div class="btn-row"><button type="button" class="ghost small" '+
+    'data-action="nav-duplicates">⧉ Open Duplicate names (merge / '+
+    'not-duplicates, previewed there)</button></div>';
+
+  h+='<h3>🪪 Unlinked Forge identity ('+
+    health.unlinkedIdentity.length+' character(s))</h3>'+
+    '<p class="muted small-text" style="margin-top:0">Forge owns the '+
+    'registry; Gallery borrows it. Ensembles and institutions may stay '+
+    'unlinked — standalone groupings are first-class, so only characters '+
+    'are listed. Linking previews first and never overwrites an '+
+    'existing link.</p>'+
+    auditRowsHtml(health.unlinkedIdentity.map(function(r){
+      return {key:"unlinked:"+r.id,kind:"character",id:r.id,name:r.name,
+        detail:"○ Forge identity unlinked"};}),
+      "Every character is identity-linked.");
+  var preview=ui.identityPreview;
+  if(preview){
+    var would=preview.rows.filter(function(r){
+      return r.status==="would-link";});
+    var amb=preview.rows.filter(function(r){
+      return r.status==="ambiguous";}).length;
+    var none=preview.rows.filter(function(r){
+      return r.status==="no-match";}).length;
+    var already=preview.rows.filter(function(r){
+      return r.status==="already-linked";}).length;
+    h+='<div class="panel" aria-label="Identity link preview">'+
+      '<h3>👁 Identity-link preview — nothing written yet</h3>'+
+      '<p class="small-text">'+preview.forgeCount+' Forge identit(ies) · '+
+      '✓ would link '+would.length+' · ⚠ ambiguous skipped '+amb+
+      ' · ○ no match '+none+' · ✓ already linked '+already+'.</p>'+
+      auditRowsHtml(would.map(function(r){
+        return {key:"would-link:"+r.id,kind:"character",id:r.id,
+          name:r.name,detail:"→ "+r.uuid+(r.slug?" ("+r.slug+")":"")};}),
+        "Nobody new would link.")+
+      '<p class="small-text"><strong>⚠ Backup first:</strong> export a '+
+      'catalogue backup before applying. Apply writes only the '+
+      'previewed links above, through the gated save (which also keeps '+
+      'timestamped backup generations).</p>'+
+      '<div class="btn-row">'+
+      '<button type="button" class="secondary small" '+
+      'data-action="export-catalogue">💾 Export backup first</button>'+
+      (would.length
+        ?'<button type="button" class="small" '+
+         'data-action="audit-identity-apply">🪪 Apply '+
+         would.length+' previewed link(s)</button>':"")+
+      '<button type="button" class="ghost small" '+
+      'data-action="audit-identity-discard">✕ Discard preview</button>'+
+      '</div></div>';
+  }else{
+    h+='<div class="btn-row"><button type="button" class="secondary small" '+
+      'data-action="audit-identity-preview">👁 Preview identity links '+
+      'from Forge…</button></div>';
+  }
+
+  h+='<h3>🧭 Orphan / reference-only ('+health.orphanAssets.length+
+    ' orphan asset(s) · '+health.referenceOnlyAssets.length+
+    ' reference-only asset(s) · '+health.referenceOnlyRecords.length+
+    ' reference-only record(s))</h3>'+
+    '<p class="muted small-text" style="margin-top:0">Catalogue-side '+
+    'findings: orphan assets have no placement at all; reference-only '+
+    'assets/records are visible art whose file lives under another '+
+    'record (prompts tracked there). Disk-side orphan files: '+
+    (maint.orphans==null
+      ?"— unavailable (not scanned yet — scan in Maintenance, never "+
+       "assumed zero)"
+      :maint.orphans.length+" found at last scan")+
+    '. Missing files: '+
+    (maint.missing==null?"— unavailable (not scanned yet)"
+      :maint.missing.length+" at last scan")+'.</p>'+
+    auditRowsHtml(health.orphanAssets.map(function(a){
+      return {key:"orphan-asset:"+a.id,kind:"asset",id:a.id,name:a.title,
+        detail:"○ No placement — not filed anywhere"};}),
+      "No orphan assets.")+
+    auditRowsHtml(health.referenceOnlyAssets.map(function(a){
+      return {key:"ref-asset:"+a.id,kind:"asset",id:a.id,name:a.title,
+        detail:"○ Reference placements only — no primary home"};}),
+      "No reference-only assets.")+
+    auditRowsHtml(health.referenceOnlyRecords.map(function(r){
+      return {key:"ref-record:"+r.kind+":"+r.id,kind:r.kind,id:r.id,
+        name:r.name,detail:"○ Reference art only"};}),
+      "No reference-only records.");
+
+  h+='<h3>🧾 Catalogue integrity ('+health.integrity.issues.length+
+    ' issue(s): '+health.integrity.fixable+' safely fixable · '+
+    health.integrity.unfixable+' manual)</h3>';
+  if(!health.integrity.issues.length)
+    h+='<p class="muted small-text">✓ Catalogue is consistent.</p>';
+  else h+='<ul class="small-text">'+health.integrity.issues.slice(0,20)
+    .map(function(i){
+      return '<li>'+(i.fixable?"":"<strong>[manual]</strong> ")+
+        esc(i.message)+'</li>';}).join("")+'</ul>'+
+    (health.integrity.issues.length>20
+      ?'<p class="muted small-text">Showing first 20 of '+
+       health.integrity.issues.length+' issues.</p>':"");
+  if(health.integrity.fixable)
+    h+='<p class="small-text"><strong>⚠ Backup first:</strong> export a '+
+      'backup, then the fix previews its exact scope in a confirmation '+
+      'before writing. Safe fixes drop dangling references only — never '+
+      'assets or files.</p><div class="btn-row">'+
+      '<button type="button" class="secondary small" '+
+      'data-action="export-catalogue">💾 Export backup first</button>'+
+      '<button type="button" class="small" '+
+      'data-action="maint-integrity-fix">🧾 Preview &amp; fix '+
+      health.integrity.fixable+' safe issue(s)…</button></div>';
+
+  var verify=maint.verify;
+  h+='<h3>💾 Backup / restore status</h3>'+
+    '<p class="small-text">Catalogue revision <strong>'+
+    esc(cat().revision)+'</strong> · updated '+esc(fmtTime(cat().updatedAt))+
+    ' · last save '+(state.lastSaveAt?esc(fmtTime(state.lastSaveAt))
+      :"— unavailable (not saved this session)")+
+    (state.stale?' · <strong>⚠ Stale tab — reload before saving</strong>':"")+
+    (state.saveError?' · <strong>✕ Save failed:</strong> '+
+      esc(state.saveError):"")+
+    (state.backupWarning?' · <strong>⚠ '+esc(state.backupWarning)+
+      '</strong>':"")+'<br>'+
+    'Every save keeps the last '+BACKUP_KEEP+' timestamped generations '+
+    'in <code>.anansigallery/backups/</code> plus '+
+    '<code>catalogue.bak1.json</code>. Restore previews the backup '+
+    '(counts + integrity) and snapshots the current catalogue before '+
+    'replacing anything. Trash: '+health.trash.bulkTrashed+
+    ' bulk-trashed · '+health.trash.filesInTrash+' file(s) in trash · '+
+    health.trash.deletedRecords+' deleted record(s) · '+
+    health.trash.deletedProjects+' deleted-project batch(es).</p>'+
+    (verify?'<p class="small-text">✓ Last verified backup: <code>'+
+      esc(verify.fileName)+'</code> (revision '+verify.backup.revision+
+      ', nothing applied).</p>'
+      :'<p class="muted small-text">○ No backup verified this session — '+
+       'verify parses and integrity-checks a file without applying it.</p>')+
+    '<div class="btn-row">'+
+    '<button type="button" class="secondary small" '+
+    'data-action="export-catalogue">💾 Export backup</button>'+
+    '<button type="button" class="secondary small" '+
+    'data-action="maint-verify-backup">✓ Verify backup file…</button>'+
+    '<button type="button" class="ghost small" '+
+    'data-action="restore-catalogue">↩ Restore… (preview first)</button>'+
+    '<button type="button" class="ghost small" '+
+    'data-action="nav-maintenance">🛠 Open Maintenance</button></div>'+
+    '<p class="muted small-text">🛠 Maintenance also holds: trash &amp; '+
+    'deleted-record cleanup, missing-file relink, orphan-file staging, '+
+    'thumbnail repair, near-duplicate review, custom categories, and '+
+    'Forge cover steal — each explicit, none silent.</p>';
+  h+='</section>';
+
+  /* ---- Settings: Gallery-local only ---- */
+  var courierHealth=(state.generation&&state.generation.health)||"";
+  h+='<section class="panel audit-shelf" aria-label="Settings">'+
+    '<h2>⚙ Settings — Gallery-local</h2>'+
+    '<p class="small-text">Library folder: <strong>'+
+    esc(state.root?state.root.name:"— unavailable (not connected)")+
+    '</strong></p><div class="btn-row">'+
+    '<button type="button" class="secondary small" data-action="pick-root">'+
+    '📁 Change library folder…</button>'+
+    '<button type="button" class="ghost small" data-action="open-recipes">'+
+    '🧪 Recipes</button>'+
+    '<button type="button" class="ghost small" data-action="nav-maintenance">'+
+    '🏷 Custom categories (in Maintenance)</button>'+
+    '<button type="button" class="ghost small" data-action="nav-search">'+
+    '🔎 Search / Guide</button></div>'+
+    '<h3>🌐 Shared settings live in the Dashboard</h3>'+
+    '<p class="small-text">Document Root, the shared LLM model pool, and '+
+    'courier/Transport (incl. guest keys) are federation settings — '+
+    'managed once in <strong>Dashboard Settings</strong>, not duplicated '+
+    'here. Gallery\u2019s current local LLM-polish config stays in the '+
+    'Prompt Builder and its courier bridge config in the Build Queue '+
+    'until they move to the shared pool.</p>'+
+    '<p class="small-text">🚚 Courier status: '+
+    (courierHealth?esc(courierHealth)
+      :"— unavailable (not checked this session)")+'</p>'+
+    '<div class="btn-row">'+
+    '<a href="../" style="padding:5px 11px;border:1px solid var(--border);'+
+    'border-radius:9px;text-decoration:none">← Dashboard — open Settings</a>'+
+    '<button type="button" class="ghost small" data-action="nav-queue">'+
+    '📋 Build Queue (courier bridge)</button>'+
+    '<button type="button" class="ghost small" data-action="nav-builder">'+
+    '🧩 Prompt Builder (LLM polish)</button></div></section>';
+
+  /* ---- Migration tools: discoverable, not primary nav ---- */
+  h+='<section class="panel audit-shelf" aria-label="Migration tools">'+
+    '<h2>🔀 Migration tools</h2>'+
+    '<p class="muted small-text" style="margin-top:0">Filed here, not in '+
+    'primary navigation. Broader migration tooling consolidates in '+
+    '<strong>Dashboard Utilities</strong> and rotates out of Gallery '+
+    'once the stability cycle completes.</p>'+
+    '<div class="btn-row">'+
+    '<a href="../" style="padding:5px 11px;border:1px solid var(--border);'+
+    'border-radius:9px;text-decoration:none">← Dashboard — open Utilities</a>'+
+    '<button type="button" class="ghost small" data-action="nav-migration">'+
+    '🔀 Prompt migration review</button>'+
+    '<button type="button" class="ghost small" data-action="forge-open">'+
+    '⚒ Import from AnansiForge…</button>'+
+    '<button type="button" class="ghost small" '+
+    'data-action="nav-profile-audit">🩺 Profile proposal import '+
+    '(in readiness audit)</button>'+
+    '<button type="button" class="ghost small" data-action="nav-maintenance">'+
+    '🛠 Forge cover steal (in Maintenance)</button></div></section>';
+  return h;}
 function libraryRailHtml(){
   var q=(state.shell.railSearch||"").toLowerCase();
   var chars=(cat().characters||[]).filter(function(c){
@@ -4448,15 +4957,15 @@ function dupNameTier(nameA,nameB){
 function dupPairKey(kindA,idA,kindB,idB){
   var x=kindA+":"+idA,y=kindB+":"+idB;return x<y?x+"|"+y:y+"|"+x;}
 var dupNameCache={key:"",groups:null,index:null,counts:null};
-function duplicateNameData(){
-  var c=cat();if(!c)return {groups:[],index:{},counts:{groups:0,characters:0,projects:0}};
-  var key=c.revision+"|"+c.characters.length+"|"+c.projects.length+"|"+
+function duplicateNameData(catalogue){
+  var c=catalogue||cat();if(!c)return {groups:[],index:{},counts:{groups:0,characters:0,projects:0}};
+  var key=c.revision+"|"+(c.characters||[]).length+"|"+(c.projects||[]).length+"|"+
     (c.dupNameIgnore||[]).length+"|"+
-    c.characters.reduce(function(n,r){return n+r.name.length;},0)+"|"+
-    c.projects.reduce(function(n,r){return n+r.name.length;},0);
-  if(dupNameCache.key===key&&dupNameCache.groups)return dupNameCache;
-  var recs=c.characters.map(function(r){return {kind:"character",id:r.id,name:r.name,universeId:r.universeId||null};})
-    .concat(c.projects.map(function(r){return {kind:"project",id:r.id,name:r.name,universeId:r.universeId||null};}));
+    (c.characters||[]).reduce(function(n,r){return n+String(r.name||"").length;},0)+"|"+
+    (c.projects||[]).reduce(function(n,r){return n+String(r.name||"").length;},0);
+  if(!catalogue&&dupNameCache.key===key&&dupNameCache.groups)return dupNameCache;
+  var recs=(c.characters||[]).map(function(r){return {kind:"character",id:r.id,name:r.name,universeId:r.universeId||null};})
+    .concat((c.projects||[]).map(function(r){return {kind:"project",id:r.id,name:r.name,universeId:r.universeId||null};}));
   var ignore={};(c.dupNameIgnore||[]).forEach(function(k){ignore[k]=true;});
   var parent={};recs.forEach(function(r){parent[r.kind+":"+r.id]=r.kind+":"+r.id;});
   function find(x){while(parent[x]!==x){parent[x]=parent[parent[x]];x=parent[x];}return x;}
@@ -4499,8 +5008,9 @@ function duplicateNameData(){
   groups.forEach(function(g,gi){g.members.forEach(function(m){
     index[m.kind+":"+m.id]={tier:g.tier,group:gi,count:g.members.length,crossKind:g.crossKind};
     if(m.kind==="character")counts.characters++;else counts.projects++;});});
-  dupNameCache={key:key,groups:groups,index:index,counts:counts};
-  return dupNameCache;}
+  var result={key:key,groups:groups,index:index,counts:counts};
+  if(!catalogue)dupNameCache=result;
+  return result;}
 function duplicateNameGroups(){return duplicateNameData().groups;}
 function dupFlagFor(kind,id){return duplicateNameData().index[kind+":"+id]||null;}
 function dupBadgeHtml(kind,id){
@@ -14314,9 +14824,10 @@ function maintenanceHtml(){
 
   h+='<section class="panel"><h2>🪪 Link Forge identities</h2>'
     +'<p class="muted small-text" style="margin-top:0">Forge owns the registry; Gallery borrows it. '
-    +'Reads Forge <code>identities</code> read-only, links Gallery characters by unique exact name '
-    +'(slug+UUID stored on character). Ambiguous names skipped, never auto-merged.</p>'
-    +'<div class="btn-row"><button type="button" class="secondary small" data-action="maint-link-identities">🪪 Link identities from Forge</button></div></section>';
+    +'Reads Forge <code>identities</code> read-only and previews links by unique exact name '
+    +'(slug+UUID stored on character) in Audit / Settings. Ambiguous names skipped, never '
+    +'auto-merged, existing links never overwritten — nothing writes until you Apply the preview.</p>'
+    +'<div class="btn-row"><button type="button" class="secondary small" data-action="maint-link-identities">👁 Preview identity links from Forge…</button></div></section>';
   h+=forgeCoverStealHtml();
 
   /* Trash */
@@ -14937,6 +15448,9 @@ function restoreCatalogue(file){
             state.maintenance.missing=null;state.maintenance.orphans=null;
             state.maintenance.nearGroups=null;state.maintenance.integrity=null;
             state.maintenance.verify=null;state.maintenance.trashFiles=null;
+            if(state.auditG5){state.auditG5.frozenReadiness=null;
+              state.auditG5.frozenScope=null;
+              state.auditG5.identityPreview=null;}
             hydrateLastUndo();
             return saveCatalogue();
           }).then(function(){
@@ -17162,6 +17676,27 @@ var actions={
   "nav-queue":function(){artDeptState().tab="queue";state.view="queue";state.importResults=null;
     renderAll();window.scrollTo(0,0);
     if(state.root&&!state.generation.ledger)loadGenerationLedger().then(renderAll);},
+  "nav-review":function(){artDeptState().tab="review";state.view="art-department";
+    state.importResults=null;renderAll();window.scrollTo(0,0);
+    if(state.root&&!state.generation.ledger)loadGenerationLedger().then(renderAll);},
+  "audit-refresh":function(){refreshCreativeReadiness();
+    auditG5State().feedback="↻ Readiness lists refreshed — order and "+
+      "membership recomputed from the live catalogue.";renderAll();},
+  "audit-identity-preview":function(){previewIdentityLinksFromForge();},
+  "audit-identity-discard":function(){var ui=auditG5State();
+    ui.identityPreview=null;
+    ui.feedback="○ Identity-link preview discarded — nothing was written.";
+    renderAll();},
+  "audit-identity-apply":function(){
+    var ui=auditG5State(),preview=ui.identityPreview;
+    if(!preview){ui.feedback="○ Preview identity links first — "+
+      "apply only writes a previewed set.";renderAll();return;}
+    var rows=preview.rows;
+    mutate(function(){
+      var r=applyIdentityLinks(cat(),rows);
+      ui.feedback="✓ Identity links applied: "+r.linked+" linked · "+
+        r.skipped+" skipped (already linked or gone).";
+    },function(){ui.identityPreview=null;renderAll();});},
   "queue-filter":function(el){state.queue.filter=el.getAttribute("data-filter");
     renderAll();},
   "queue-filter-list":function(el){state.queue.buildListId=el.getAttribute("data-id");
@@ -17998,24 +18533,7 @@ var actions={
     state.relinkReturn="maintenance";
     $("file-relink").click();},
   "maint-forge-steal-preview":function(){previewForgeCoverSteal();},
-  "maint-link-identities":async function(){
-    try{
-      var dbs=await indexedDB.databases();
-      if(!dbs.some(function(d){return d.name==="anansi-forge";})){alert("Forge DB not found in this browser.");return;}
-      var db=await new Promise(function(res,rej){var r=indexedDB.open("anansi-forge");r.onsuccess=function(){res(r.result);};r.onerror=function(){rej(r.error);};});
-      if(!db.objectStoreNames.contains("identities")){alert("No identities store yet — open Forge registry first.");db.close();return;}
-      var ids=await new Promise(function(res,rej){var q=db.transaction("identities","readonly").objectStore("identities").getAll();q.onsuccess=function(){res(q.result||[]);};q.onerror=function(){rej(q.error);};});
-      db.close();
-      var byName={};ids.forEach(function(i){(byName[i.name.toLowerCase()]=byName[i.name.toLowerCase()]||[]).push(i);});
-      var linked=0,amb=0,none=0;
-      cat().characters.forEach(function(c){
-        var m=byName[String(c.name||"").toLowerCase()]||[];
-        if(m.length===1){c.forgeIdentity={uuid:m[0].uuid,slug:m[0].slug};linked++;}
-        else if(m.length>1)amb++;else none++;});
-      await saveCatalogue();renderAll();
-      alert("🪪 Identities: "+ids.length+" in Forge · ✓ linked "+linked+" · ⚠ ambiguous skipped "+amb+" · ○ no match "+none+"\nCatalogue saved.");
-    }catch(e){alert("⛔ Identity link failed: "+e.message);}
-  },
+  "maint-link-identities":function(){previewIdentityLinksFromForge();},
   "maint-forge-steal-apply":function(){applyForgeCoverSteal();},
   "maint-cover-references-download":function(){downloadCoverReferences();},
   "maint-scan-orphans":function(){maintRun("Orphan scan",function(){
@@ -18108,7 +18626,8 @@ var actions={
       "<p>Apply safe fixes for <strong>"+r.fixable+" issue(s)</strong>: drop dangling "+
       "placements/cast/category/member links, remove duplicate rows, clear dead cover/recipe/"+
       "universe references, and restore exactly one primary placement per asset.</p>"+
-      "<p>No assets or files are deleted. "+r.unfixable+" manual issue(s) are left untouched.</p>",
+      "<p>No assets or files are deleted. "+r.unfixable+" manual issue(s) are left untouched.</p>"+
+      "<p><strong>⚠ Backup first:</strong> export a catalogue backup before applying if you have not just done so; saving also keeps timestamped backup generations.</p>",
       "Apply safe fixes",false).then(function(ok){
       if(!ok)return;
       maintRun("Integrity fix",function(){
@@ -18690,7 +19209,7 @@ window.AnansiGallery={state:state,renderAll:renderAll,newCatalogue:newCatalogue,
   changeAssetCategory:changeAssetCategory,changeReferenceCategory:changeReferenceCategory,
   trashSummary:trashSummary,clearDeletedRecords:clearDeletedRecords,
   clearDeletedProjects:clearDeletedProjects,assetPromptLightHtml:assetPromptLightHtml,
-  sidebarHtml:sidebarHtml,overviewCounts:overviewCounts,artDepartmentHtml:artDepartmentHtml,artDeptTab:artDeptTab,artDeptState:artDeptState,artDeptCounts:artDeptCounts,intakeStubsHtml:intakeStubsHtml,openBuilderHtml:openBuilderHtml,generationReviewHtml:generationReviewHtml,queueStateSummaryHtml:queueStateSummaryHtml,normalizeArtStubs:normalizeArtStubs,artStubs:artStubs,artStubById:artStubById,createArtStub:createArtStub,patchArtStub:patchArtStub,saveOpenBuilder:saveOpenBuilder,syncOpenBuilderFromDom:syncOpenBuilderFromDom,promptNeedsRecordCount:promptNeedsRecordCount,overviewHtml:overviewHtml,shellTopbarHtml:shellTopbarHtml,libraryRailHtml:libraryRailHtml,entitiesHtml:entitiesHtml,shellNavigate:shellNavigate,sortedUniverses:sortedUniverses,
+  sidebarHtml:sidebarHtml,overviewCounts:overviewCounts,artDepartmentHtml:artDepartmentHtml,artDeptTab:artDeptTab,artDeptState:artDeptState,artDeptCounts:artDeptCounts,intakeStubsHtml:intakeStubsHtml,openBuilderHtml:openBuilderHtml,generationReviewHtml:generationReviewHtml,queueStateSummaryHtml:queueStateSummaryHtml,normalizeArtStubs:normalizeArtStubs,artStubs:artStubs,artStubById:artStubById,createArtStub:createArtStub,patchArtStub:patchArtStub,saveOpenBuilder:saveOpenBuilder,syncOpenBuilderFromDom:syncOpenBuilderFromDom,promptNeedsRecordCount:promptNeedsRecordCount,promptNeedsRecords:promptNeedsRecords,auditSettingsHtml:auditSettingsHtml,auditG5State:auditG5State,creativeReadinessRows:creativeReadinessRows,coverageGapRows:coverageGapRows,frozenCreativeReadiness:frozenCreativeReadiness,refreshCreativeReadiness:refreshCreativeReadiness,libraryHealthFindings:libraryHealthFindings,identityLinkPreviewRows:identityLinkPreviewRows,applyIdentityLinks:applyIdentityLinks,previewIdentityLinksFromForge:previewIdentityLinksFromForge,overviewHtml:overviewHtml,shellTopbarHtml:shellTopbarHtml,libraryRailHtml:libraryRailHtml,entitiesHtml:entitiesHtml,shellNavigate:shellNavigate,sortedUniverses:sortedUniverses,
   ensembleHtml:ensembleHtml,ensembleUiFor:ensembleUiFor,memberRecordsOf:memberRecordsOf,
   institutionById:institutionById,institutionsHtml:institutionsHtml,
   institutionHtml:institutionHtml,institutionUiFor:institutionUiFor,
