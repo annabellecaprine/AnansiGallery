@@ -3583,7 +3583,10 @@ function metricsSummary(c){
   var covers=0;try{covers=coverShelfItems(c).length;}catch(e){}
   return {tool:"gallery",generatedAt:nowIso(),
     sourceVersion:"catalogue-r"+(c.revision||0),
-    counts:{characters:chars.length,assets:assets.length,
+    counts:{characters:chars.length,
+      charactersWithCostume:charactersWithCategory(c,"costume"),
+      charactersWithCivilian:charactersWithCategory(c,"casual"),
+      assets:assets.length,
       ensembles:(c.ensembles||[]).length,
       institutions:(c.institutions||[]).length,covers:covers,
       projects:(c.projects||[]).length,identityLinked:linked,
@@ -4062,24 +4065,42 @@ function promptNeedsRecords(c){
   return rows.sort(function(a,b){
     return a.name.localeCompare(b.name)||a.kind.localeCompare(b.kind);});}
 function promptNeedsRecordCount(c){return promptNeedsRecords(c).length;}
+/* Costume/Civilian unit (fix Jan 1, 2027): distinct EXISTING
+   characters with at least one EXISTING asset placed in the
+   category — a character with 2 costume assets counts once.
+   Orphan placements (deleted/merged character, deleted asset)
+   are excluded: counting raw placement collectionIds inflated
+   Overview to with-Costume 350 against Total 332. Invariant:
+   characters >= withCostume/withCivilian, always. */
+function charactersWithCategory(c,key){
+  c=c||cat();if(!c)return 0;
+  var charIds={},assetIds={},catKey={},set={};
+  (c.characters||[]).forEach(function(ch){charIds[ch.id]=true;});
+  (c.assets||[]).forEach(function(a){assetIds[a.id]=true;});
+  (c.categoryDefs||[]).forEach(function(d){catKey[d.id]=d.key;});
+  (c.placements||[]).forEach(function(pl){
+    if(pl.collectionType==="character"&&catKey[pl.categoryId]===key&&
+       charIds[pl.collectionId]&&assetIds[pl.assetId])
+      set[pl.collectionId]=true;});
+  return Object.keys(set).length;}
 function overviewCounts(c){
   c=c||cat();
   var chars=c.characters||[],placements=c.placements||[],assets=c.assets||[];
-  var catKey={};(c.categoryDefs||[]).forEach(function(d){catKey[d.id]=d.key;});
-  function charsWith(key){var set={};placements.forEach(function(pl){
-    if(pl.collectionType==="character"&&catKey[pl.categoryId]===key)set[pl.collectionId]=true;});
-    return Object.keys(set).length;}
   var profile=null;
   try{var pc=profileReadinessAudit(c).counts;profile=pc.needs+pc.missing;}catch(e){profile=null;}
   return {
     openStubs:normalizeArtStubs(c.artStubs).filter(function(x){return x.status==="open";}).length,
     inbox:placements.filter(function(pl){return pl.collectionType==="inbox";}).length,
     characters:chars.length,
-    withCostume:charsWith("costume"),
-    withCivilian:charsWith("casual"),
+    withCostume:charactersWithCategory(c,"costume"),
+    withCivilian:charactersWithCategory(c,"casual"),
     ensembles:(c.ensembles||[]).length,
-    ensemblesWithArt:(function(){var set={};placements.forEach(function(pl){
-      if(pl.collectionType==="ensemble")set[pl.collectionId]=true;});
+    ensemblesWithArt:(function(){var set={},ensIds={},assetIds={};
+      (c.ensembles||[]).forEach(function(e){ensIds[e.id]=true;});
+      assets.forEach(function(a){assetIds[a.id]=true;});
+      placements.forEach(function(pl){
+        if(pl.collectionType==="ensemble"&&ensIds[pl.collectionId]&&
+           assetIds[pl.assetId])set[pl.collectionId]=true;});
       return Object.keys(set).length;})(),
     institutions:(c.institutions||[]).length,
     covers:coverShelfItems(c).length,
@@ -4137,10 +4158,11 @@ function overviewHtml(){
   overviewCard("open-inbox","📥 Intake",['🎟 Open stubs <span class="big">'+countText(n.openStubs)+'</span>',
     '📥 Inbox unassigned <b>'+n.inbox+'</b>','<span class="muted">Import → Inbox for processing</span>'])+
   overviewCard("nav-coverage","👤 Characters",['👤 Total <span class="big">'+n.characters+'</span>',
-    '🦸 with Costume <b>'+n.withCostume+'</b>','👕 with Civilian <b>'+n.withCivilian+'</b>',
+    '🦸 Characters with Costume art <b>'+n.withCostume+'</b>',
+    '👕 Characters with Civilian art <b>'+n.withCivilian+'</b>',
     '<span class="muted">▦ Open Coverage</span>'])+
   overviewCard("entity-tab","👥 Ensembles",['👥 Total <span class="big">'+n.ensembles+'</span>',
-    '🖼 with group art <b>'+n.ensemblesWithArt+'</b>'],"ensembles")+
+    '🖼 Ensembles with group art <b>'+n.ensemblesWithArt+'</b>'],"ensembles")+
   overviewCard("entity-tab","🏛 Institutions",['🏛 Total <span class="big">'+countText(n.institutions)+'</span>',
     '<span class="muted">Places + props</span>'],"institutions")+
   overviewCard("entity-tab","🖼 Covers / Bio Art",['🖼 Shelf items <span class="big">'+countText(n.covers)+'</span>',
@@ -4401,9 +4423,10 @@ function coverageGapRows(c){
   c=c||cat();
   var defaults=(c.categoryDefs||[]).filter(function(d){return d.isDefault;})
     .sort(function(a,b){return (a.sortOrder||0)-(b.sortOrder||0);});
-  var present={};
+  var present={},assetIds={};
+  (c.assets||[]).forEach(function(a){assetIds[a.id]=true;});
   (c.placements||[]).forEach(function(pl){
-    if(pl.collectionType==="character"&&pl.categoryId)
+    if(pl.collectionType==="character"&&pl.categoryId&&assetIds[pl.assetId])
       present[pl.collectionId+"|"+pl.categoryId]=true;});
   return (c.characters||[]).map(function(ch){
     var missing=defaults.filter(function(d){
@@ -5378,12 +5401,15 @@ function rosterFrozenNoteHtml(){
     '↻ Refresh order, search, filter, or sort re-orders; leaving and '+
     'returning also refreshes.</p>';}
 function characterCoverageRows(list){
-  var catKey={};cat().categoryDefs.forEach(function(d){catKey[d.id]=d.key;});
+  var catKey={},assetIds={};
+  cat().categoryDefs.forEach(function(d){catKey[d.id]=d.key;});
+  (cat().assets||[]).forEach(function(a){assetIds[a.id]=true;});
   var counts={},totals={};
   cat().placements.forEach(function(pl){
-    if(pl.collectionType!=="character")return;
+    if(pl.collectionType!=="character"||!assetIds[pl.assetId])return;
     var k=pl.collectionId+"|"+(catKey[pl.categoryId]||"");
-    counts[k]=(counts[k]||0)+1;
+    if(!counts[k])counts[k]={};
+    counts[k][pl.assetId]=true;
     if(!totals[pl.collectionId])totals[pl.collectionId]={};
     totals[pl.collectionId][pl.assetId]=true;});
   var profiles={};
@@ -5393,8 +5419,8 @@ function characterCoverageRows(list){
     var prof=profiles[ch.id]||auditCharacterProfile(ch,cat());
     return {id:ch.id,character:ch,name:ch.name,
       universe:u?u.name:"Unassigned",
-      costume:counts[ch.id+"|costume"]||0,
-      civilian:counts[ch.id+"|casual"]||0,
+      costume:Object.keys(counts[ch.id+"|costume"]||{}).length,
+      civilian:Object.keys(counts[ch.id+"|casual"]||{}).length,
       total:Object.keys(totals[ch.id]||{}).length,
       profileStatus:prof.status,profileLabel:prof.label,
       profileScore:prof.score,profileTotal:prof.total,
@@ -10605,9 +10631,10 @@ function coverageColumns(){
    secondary/reference alike — art counts where it is usable, not only
    where its file lives. Distinct assets per cell. */
 function coverageCounts(){
-  var map={};
+  var map={},assetIds={};
+  (cat().assets||[]).forEach(function(a){assetIds[a.id]=true;});
   cat().placements.forEach(function(p){
-    if(p.collectionType!=="character"||!p.categoryId)return;
+    if(p.collectionType!=="character"||!p.categoryId||!assetIds[p.assetId])return;
     var key=p.collectionId+"|"+p.categoryId;
     if(!map[key])map[key]={};
     map[key][p.assetId]=true;});
@@ -19364,7 +19391,7 @@ window.AnansiGallery={state:state,renderAll:renderAll,newCatalogue:newCatalogue,
   changeAssetCategory:changeAssetCategory,changeReferenceCategory:changeReferenceCategory,
   trashSummary:trashSummary,clearDeletedRecords:clearDeletedRecords,
   clearDeletedProjects:clearDeletedProjects,assetPromptLightHtml:assetPromptLightHtml,
-  sidebarHtml:sidebarHtml,overviewCounts:overviewCounts,artDepartmentHtml:artDepartmentHtml,artDeptTab:artDeptTab,artDeptState:artDeptState,artDeptCounts:artDeptCounts,intakeStubsHtml:intakeStubsHtml,openBuilderHtml:openBuilderHtml,generationReviewHtml:generationReviewHtml,queueStateSummaryHtml:queueStateSummaryHtml,normalizeArtStubs:normalizeArtStubs,artStubs:artStubs,artStubById:artStubById,createArtStub:createArtStub,patchArtStub:patchArtStub,saveOpenBuilder:saveOpenBuilder,syncOpenBuilderFromDom:syncOpenBuilderFromDom,promptNeedsRecordCount:promptNeedsRecordCount,promptNeedsRecords:promptNeedsRecords,auditSettingsHtml:auditSettingsHtml,auditG5State:auditG5State,creativeReadinessRows:creativeReadinessRows,coverageGapRows:coverageGapRows,frozenCreativeReadiness:frozenCreativeReadiness,refreshCreativeReadiness:refreshCreativeReadiness,libraryHealthFindings:libraryHealthFindings,identityLinkPreviewRows:identityLinkPreviewRows,applyIdentityLinks:applyIdentityLinks,previewIdentityLinksFromForge:previewIdentityLinksFromForge,overviewHtml:overviewHtml,shellTopbarHtml:shellTopbarHtml,dashboardUrl:dashboardUrl,dashboardLinkHtml:dashboardLinkHtml,metricsSummary:metricsSummary,stubReceipts:stubReceipts,federationPointers:federationPointers,publishMetricsSummary:publishMetricsSummary,characterForgeUuid:characterForgeUuid,applyProfileProposalImport:applyProfileProposalImport,profileProposalPreview:profileProposalPreview,libraryRailHtml:libraryRailHtml,entitiesHtml:entitiesHtml,shellNavigate:shellNavigate,sortedUniverses:sortedUniverses,
+  sidebarHtml:sidebarHtml,overviewCounts:overviewCounts,charactersWithCategory:charactersWithCategory,artDepartmentHtml:artDepartmentHtml,artDeptTab:artDeptTab,artDeptState:artDeptState,artDeptCounts:artDeptCounts,intakeStubsHtml:intakeStubsHtml,openBuilderHtml:openBuilderHtml,generationReviewHtml:generationReviewHtml,queueStateSummaryHtml:queueStateSummaryHtml,normalizeArtStubs:normalizeArtStubs,artStubs:artStubs,artStubById:artStubById,createArtStub:createArtStub,patchArtStub:patchArtStub,saveOpenBuilder:saveOpenBuilder,syncOpenBuilderFromDom:syncOpenBuilderFromDom,promptNeedsRecordCount:promptNeedsRecordCount,promptNeedsRecords:promptNeedsRecords,auditSettingsHtml:auditSettingsHtml,auditG5State:auditG5State,creativeReadinessRows:creativeReadinessRows,coverageGapRows:coverageGapRows,frozenCreativeReadiness:frozenCreativeReadiness,refreshCreativeReadiness:refreshCreativeReadiness,libraryHealthFindings:libraryHealthFindings,identityLinkPreviewRows:identityLinkPreviewRows,applyIdentityLinks:applyIdentityLinks,previewIdentityLinksFromForge:previewIdentityLinksFromForge,overviewHtml:overviewHtml,shellTopbarHtml:shellTopbarHtml,dashboardUrl:dashboardUrl,dashboardLinkHtml:dashboardLinkHtml,metricsSummary:metricsSummary,stubReceipts:stubReceipts,federationPointers:federationPointers,publishMetricsSummary:publishMetricsSummary,characterForgeUuid:characterForgeUuid,applyProfileProposalImport:applyProfileProposalImport,profileProposalPreview:profileProposalPreview,libraryRailHtml:libraryRailHtml,entitiesHtml:entitiesHtml,shellNavigate:shellNavigate,sortedUniverses:sortedUniverses,
   ensembleHtml:ensembleHtml,ensembleUiFor:ensembleUiFor,memberRecordsOf:memberRecordsOf,
   institutionById:institutionById,institutionsHtml:institutionsHtml,
   institutionHtml:institutionHtml,institutionUiFor:institutionUiFor,
