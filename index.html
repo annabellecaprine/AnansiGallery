@@ -8765,6 +8765,11 @@ function normalizeGenerationConfig(v){
     ?c.courierUrl.trim().replace(/\/+$/,""):"http://127.0.0.1:8765";
   return {courierUrl:url,
     token:typeof c.token==="string"&&c.token?c.token:"mock-local",
+    guestTerms:(c.guestTerms&&typeof c.guestTerms==="object"&&
+      typeof c.guestTerms.hash==="string")
+      ?{version:String(c.guestTerms.version||""),hash:c.guestTerms.hash,
+        acceptedAt:String(c.guestTerms.acceptedAt||""),
+        label:String(c.guestTerms.label||"")}:null,
     promptEnhanceSingle:c.promptEnhanceSingle===true,
     promptEnhanceProp:c.promptEnhanceProp===true,
     defaultAspectRatio:normalizeGenerationAspectRatio(c.defaultAspectRatio)};}
@@ -9093,6 +9098,8 @@ function generationEnvelope(job){
     selection:{registryEntryId:job.registryEntryId,
       selectionSource:job.selectionSource},
     package:job.package,
+    terms:(function(){var gt=generationConfig().guestTerms;
+      return gt?{version:gt.version,hash:gt.hash,acceptedAt:gt.acceptedAt}:undefined;})(),
     privacy:{classification:"local-only",containsSideB:true},
     requestedAt:job.createdAt};}
 function stageGenerationTake(job,result){
@@ -9649,10 +9656,88 @@ function generationBridgePanelHtml(){
     'data-action="generation-config-save">✓ Save bridge config</button>'+
     '<button type="button" class="secondary small" data-action="generation-health">'+
     '● Check courier health</button>'+
+    '<label class="secondary small" style="cursor:pointer">🎟 Import guest pass'+
+    '<input type="file" id="generation-guest-pass-file" accept=".anansipass,.json" hidden></label>'+
     '<button type="button" class="ghost small" data-action="generation-purge-expired">'+
     '🗑 Purge expired generation trash</button></div>'+
+    (cfg.guestTerms?'<p class="muted small-text">🎟 Guest pass accepted for '+
+      esc(cfg.guestTerms.label||"guest")+' · terms '+esc(cfg.guestTerms.hash.slice(0,8))+
+      ' ('+esc(cfg.guestTerms.version)+')</p>':"")+
+    '<div id="generation-guest-pass-slot"></div>'+
     '<p class="muted small-text" role="status">'+
     esc(state.generation.health||state.generation.feedback||"")+'</p></section>';}
+
+/* ===== Guest pass import (Slice A) =====
+   Encrypted .anansipass from Dashboard Guest Keys: credentials + terms
+   under a passphrase shared separately. Decline / wrong passphrase store
+   nothing; Accept configures the bridge and records terms acceptance. */
+function guestPassUnb64(str){var s=atob(str),a=new Uint8Array(s.length);
+  for(var i=0;i<s.length;i++)a[i]=s.charCodeAt(i);return a;}
+function decryptGuestPass(envelope,passphrase){
+  var env=envelope;
+  if(typeof env==="string"){try{env=JSON.parse(env);}catch(e){
+    return Promise.reject(new Error("That file is not a guest pass."));}}
+  if(!env||env.kind!=="anansi-guest-pass"||!env.salt||!env.iv||!env.ciphertext)
+    return Promise.reject(new Error("That file is not a guest pass."));
+  if(!passphrase)return Promise.reject(new Error("Enter the pass passphrase."));
+  return crypto.subtle.importKey("raw",new TextEncoder().encode(passphrase),
+      "PBKDF2",false,["deriveKey"])
+    .then(function(base){return crypto.subtle.deriveKey(
+      {name:"PBKDF2",salt:guestPassUnb64(env.salt),
+       iterations:env.iterations||310000,hash:"SHA-256"},
+      base,{name:"AES-GCM",length:256},false,["decrypt"]);})
+    .then(function(key){return crypto.subtle.decrypt(
+      {name:"AES-GCM",iv:guestPassUnb64(env.iv)},key,guestPassUnb64(env.ciphertext));})
+    .then(function(pt){
+      var payload=JSON.parse(new TextDecoder().decode(pt));
+      if(!payload||!payload.guestSecret||!payload.transportUrl||!payload.terms)
+        throw new Error("Guest pass is missing its credentials or terms.");
+      return payload;})
+    .catch(function(e){
+      if(e&&/missing/.test(e.message))throw e;
+      throw new Error("Could not open that pass — wrong passphrase or damaged file. Nothing was changed.");});}
+var pendingGuestPass=null;
+function guestPassSummaryHtml(p){
+  var until=p.expiresAt?new Date(p.expiresAt).toLocaleDateString():"revoked";
+  var jobs=p.allowance==null?"unlimited jobs":("up to "+p.allowance+" jobs");
+  return '<div class="card"><h3>🎟 Guest pass for '+esc(p.label||"guest")+'</h3>'+
+    '<p><strong>You are invited to '+(p.lane==="song"?"generate music":"generate images")+
+    '</strong> on the operator\'s computer, until '+esc(until)+', '+esc(jobs)+'.</p>'+
+    '<p class="small-text" style="white-space:pre-wrap">'+esc(p.terms.text)+'</p>'+
+    '<label><input type="checkbox" id="generation-guest-pass-agree"> I understand and agree</label>'+
+    '<div class="btn-row"><button type="button" class="secondary small" '+
+    'data-action="generation-guest-pass-accept">✓ Accept + configure automatically</button>'+
+    '<button type="button" class="ghost small" data-action="generation-guest-pass-decline">Decline</button></div>'+
+    '<p class="muted small-text">Declining stores nothing.</p></div>';}
+function importGuestPassFile(file){
+  if(!file)return;
+  var phrase=prompt("Pass passphrase (shared with you separately):");
+  if(phrase==null)return;
+  file.text().then(function(text){return decryptGuestPass(text,phrase);})
+    .then(function(payload){
+      pendingGuestPass=payload;
+      var slot=$("generation-guest-pass-slot");
+      if(slot)slot.innerHTML=guestPassSummaryHtml(payload);
+    }).catch(function(err){
+      pendingGuestPass=null;
+      state.generation.feedback="✕ "+errText(err);renderAll();});}
+function acceptGuestPass(){
+  var p=pendingGuestPass;if(!p)return;
+  var agree=$("generation-guest-pass-agree");
+  if(!agree||!agree.checked){
+    state.generation.feedback="Tick \u201CI understand and agree\u201D to accept the guest pass.";
+    renderAll();return;}
+  saveGenerationConfig({courierUrl:p.transportUrl,token:p.guestSecret,
+    guestTerms:{version:p.terms.version||"",hash:p.terms.hash||"",
+      acceptedAt:new Date().toISOString(),label:p.label||""}});
+  pendingGuestPass=null;
+  state.generation.feedback="✓ Guest pass accepted — bridge configured for "+
+    (p.label||"guest")+". Terms "+String(p.terms.hash||"").slice(0,8)+" recorded.";
+  renderAll();}
+function declineGuestPass(){
+  pendingGuestPass=null;
+  state.generation.feedback="Guest pass declined — nothing configured, nothing stored.";
+  renderAll();}
 function generationTakeThumbPath(take){
   if(!take)return "";
   if(take.stagedRelativePath)return take.stagedRelativePath;
@@ -18646,6 +18731,8 @@ var actions={
       "✕ Could not save bridge config to local storage.";
     renderAll();},
   "generation-health":function(){checkGenerationCourierHealth();},
+  "generation-guest-pass-accept":function(){acceptGuestPass();},
+  "generation-guest-pass-decline":function(){declineGuestPass();},
   "generation-setup-copy":function(el){
     copyText(GENERATION_SETUP_SNIPPETS[el.getAttribute("data-snippet")]||"",null,el);},
   "generation-generate":function(el){generateQueueItemLocally(el.getAttribute("data-id"));},
@@ -19675,6 +19762,8 @@ document.addEventListener("input",function(ev){
   if(ev.target.id==="new-universe-name")dialogUniverse.name=ev.target.value;
 });
 document.addEventListener("change",function(ev){
+  if(ev.target.id==="generation-guest-pass-file"){
+    importGuestPassFile(ev.target.files&&ev.target.files[0]);return;}
   if(ev.target.id==="ep-graph"){
     handleEngineProfileWorkflowFile(ev.target.files&&ev.target.files[0]);return;}
   if(ev.target.id==="ep-visual"){
