@@ -9024,8 +9024,12 @@ function courierRequest(path,options){
       var body=null;
       try{body=text?JSON.parse(text):null;}catch(e){}
       if(!res.ok){
-        var msg=body&&body.error?body.error.code+": "+body.error.message:
-          "Courier returned HTTP "+res.status+".";
+        // Courier errors are {error:{code,message}}; Transport guest
+        // refusals are {error:"code",message}. Read both, never undefined.
+        var msg=body&&body.error&&typeof body.error==="object"
+          ?body.error.code+": "+body.error.message
+          :body&&body.error?body.error+(body.message?": "+body.message:"")
+          :"Courier returned HTTP "+res.status+".";
         var err=new Error(msg);err.code=body&&body.error?body.error.code:"unknown";
         err.status=res.status;err.body=body;throw err;}
       return body;});});}
@@ -9033,9 +9037,10 @@ function checkGenerationCourierHealth(){
   return courierRequest("/v1/health").then(function(body){
     state.generation.adapter=body.adapter||null;
     state.generation.registryEntry=body.registryEntry||null;
-    state.generation.health="✓ Courier ready · "+body.registryEntry.displayName+
+    state.generation.health="✓ Courier ready · "+
+      ((body.registryEntry&&body.registryEntry.displayName)||body.executable||"fixed lane")+
       " · "+generationAdapterLabel()+
-      " · workflow "+body.workflow.id+" v"+body.workflow.version;
+      (body.workflow?" · workflow "+body.workflow.id+" v"+body.workflow.version:"");
     state.generation.feedback=state.generation.health;renderAll();return body;
   }).catch(function(err){
     if(err.body&&err.body.adapter){

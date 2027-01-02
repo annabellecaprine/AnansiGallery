@@ -455,6 +455,11 @@ function envelope(jobId, prompt, aspectRatio) {
         "GitHub Pages", "data-action=\"generation-setup-copy\""
       ]) assert(html.includes(text), "missing setup text: " + text);
       assert(AG.GENERATION_SETUP_SNIPPETS.lan.includes("ANANSI_COURIER_HOST"));
+      // Transport guest shape: string errors + minimal health must not
+      // render undefined (guest rehearsal, Jan 1 2027).
+      const indexSrc=require("fs").readFileSync(require("path").join(__dirname,"..","index.html"),"utf8");
+      assert(indexSrc.includes('typeof body.error==="object"'),"string-error shape read");
+      assert(indexSrc.includes("body.executable||"),"minimal guest health read");
       const fs = require("fs"), path = require("path");
       for (const rel of ["README.md", "courier/README.md"]) {
         const doc = fs.readFileSync(path.join(__dirname, "..", rel), "utf8");
